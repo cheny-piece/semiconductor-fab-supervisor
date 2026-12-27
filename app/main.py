@@ -1,0 +1,631 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import importlib
+import json
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, Optional
+import uuid
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.a2a.client import close_shared_http_clients
+from app.a2a.protocol import build_supervisor_agent_card, format_sse_data
+from app.config import BASE_DIR, get_process_rss_mb, get_settings, reclaim_cold_working_set
+from app.db.sqlite_store import OptimisticLockError, get_sqlite_store
+from app.security import (
+    enforce_demo_delete_guard,
+    evaluate_input_safety,
+    require_min_role,
+)
+from app.supervisor.graph import (
+    bridge_call_mcp_tool,
+    bridge_commit_disposition_with_token,
+    bridge_compile_nl_constraint,
+    bridge_handle_mcp_jsonrpc,
+    bridge_list_mcp_tools,
+    resolve_transport,
+    stream_supervisor_incident,
+)
+
+VALID_REJECT_CATEGORIES = {
+    "wrong_arbitration",
+    "missed_secondary_root",
+    "unrealistic_schedule",
+    "hallucinated_citation",
+}
+
+
+class IncidentStreamRequest(BaseModel):
+    scenario_id: str = "SCEN-01"
+    transport_mode: Optional[str] = None
+    question: str = ""
+    force_deep: bool = False
+    custom_fixtures: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+class ConstraintUpdateRequest(BaseModel):
+    instruction: str
+    expected_version: int = Field(..., ge=1)
+
+
+class ApproveDispositionRequest(BaseModel):
+    decision: str
+    expected_version: int = Field(..., ge=1)
+    reviewer_note: str = ""
+    reject_category: Optional[str] = None
+
+
+@asynccontextmanager
+async def _lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+    cfg = get_settings()
+    get_sqlite_store(cfg.supervisor_db_path)
+    reclaim_cold_working_set(60.0)
+    yield
+    await close_shared_http_clients()
+
+
+app = FastAPI(
+    title="Semiconductor Fab Multi-Agent Supervisor",
+    version="1.0.0",
+    description="Multi-Agent Conflict Arbitration, Blast-Radius Containment & OR-Tools CP-SAT Dispatch Orchestrator",
+    lifespan=_lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _check_cpsat_ready() -> bool:
+    try:
+        from ortools.sat.python import cp_model  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def _check_ocap_kb_ready() -> bool:
+    cfg = get_settings()
+    if cfg.ocap_kb_path.is_file():
+        return True
+    try:
+        importlib.import_module("app.rag.ocap_retriever")
+        return True
+    except Exception:
+        return False
+
+
+def _trace_id_from_request(request: Request) -> str:
+    incoming = (request.headers.get("X-Trace-ID") or "").strip()
+    return incoming if incoming else f"tr-{uuid.uuid4().hex[:12]}"
+
+
+# ---------------- Core Health & A2A Discovery Endpoints ----------------
+
+
+@app.get("/health")
+async def get_health() -> Dict[str, Any]:
+    cfg = get_settings()
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    return {
+        "status": "ok",
+        "transport_mode": cfg.transport_mode,
+        "sqlite_ready": store.ping(),
+        "cpsat_ready": _check_cpsat_ready(),
+        "ocap_kb_ready": _check_ocap_kb_ready(),
+        "rss_mb": get_process_rss_mb(),
+    }
+
+
+@app.get("/.well-known/agent.json")
+async def get_agent_card() -> Dict[str, Any]:
+    return build_supervisor_agent_card()
+
+
+@app.get("/api/supervisor/scenarios")
+async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    cfg = get_settings()
+    transport = resolve_transport(transport_mode=transport_mode, settings=cfg)
+    return {
+        "transport_mode": transport.mode,
+        "scenarios": transport.list_scenarios(),
+    }
+
+
+@app.get("/api/supervisor/mesh")
+async def get_agent_mesh(
+    request: Request,
+    transport_mode: Optional[str] = Query(default=None),
+    probe: bool = Query(default=False),
+) -> Dict[str, Any]:
+    cfg = get_settings()
+    trace_id = _trace_id_from_request(request)
+    transport = resolve_transport(transport_mode=transport_mode, settings=cfg)
+
+    mesh_cfg: Dict[str, Any] = {}
+    if cfg.agent_mesh_path.is_file():
+        try:
+            mesh_cfg = json.loads(cfg.agent_mesh_path.read_text(encoding="utf-8"))
+        except Exception:
+            mesh_cfg = {}
+
+    agents_out = []
+    for ag in mesh_cfg.get("agents") or []:
+        entry = dict(ag)
+        aid = str(entry.get("agent_id") or "")
+        if aid == "dispatch-agent":
+            entry["status"] = "online_inprocess"
+        elif transport.mode == "live" or probe:
+            card = await transport.get_agent_card(aid, trace_id=trace_id)
+            entry["status"] = card.get("status", "unreachable")
+        else:
+            entry["status"] = "ready_snapshot"
+        agents_out.append(entry)
+
+    return {
+        "platform_name": mesh_cfg.get("platform_name", "Semiconductor Fab Multi-Agent Supervisor"),
+        "transport_mode": transport.mode,
+        "supervisor": mesh_cfg.get("supervisor") or build_supervisor_agent_card(),
+        "agents": agents_out,
+        "mcp_tools": bridge_list_mcp_tools(),
+    }
+
+
+# ---------------- Supervisor Streaming Consultation & Incident APIs ----------------
+
+
+@app.post("/api/supervisor/incidents/stream")
+async def stream_incident_consultation(body: IncidentStreamRequest, request: Request) -> StreamingResponse:
+    cfg = get_settings()
+    trace_id = _trace_id_from_request(request)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+
+    # Deterministic pre-LLM guardrail on untrusted question field
+    safety = evaluate_input_safety(body.question)
+    if not safety["safe"]:
+        store.record_audit_event(
+            actor_role=request.headers.get("X-Role") or "approver",
+            action="blocked_unsafe_triage_question",
+            detail={"question": safety["sanitized"], "code": safety["code"], "reason": safety["reason"]},
+            trace_id=trace_id,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": safety["code"],
+                "violated_rule": safety["violated_rule"],
+                "injection_flags": safety["injection_flags"],
+                "reason": safety["reason"],
+            },
+        )
+
+    transport = resolve_transport(
+        transport_mode=body.transport_mode,
+        custom_fixtures=body.custom_fixtures,
+        settings=cfg,
+    )
+    if transport.mode == "snapshot" and transport.get_scenario(body.scenario_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "scenario_not_found",
+                "reason": f"Scenario '{body.scenario_id}' does not exist in snapshot catalog.",
+            },
+        )
+
+    async def _sse_generator() -> AsyncIterator[str]:
+        async for ev in stream_supervisor_incident(
+            scenario_id=body.scenario_id,
+            transport_mode=transport.mode,
+            question=safety["sanitized"],
+            force_deep=body.force_deep,
+            transport=transport,
+            store=store,
+            settings=cfg,
+            trace_id=trace_id,
+        ):
+            yield format_sse_data(ev)
+
+    return StreamingResponse(
+        _sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Trace-ID": trace_id,
+        },
+    )
+
+
+@app.get("/api/supervisor/incidents")
+async def list_incidents(limit: int = Query(default=50, ge=1, le=200)) -> Dict[str, Any]:
+    store = get_sqlite_store()
+    return {"incidents": store.list_incidents(limit=limit)}
+
+
+@app.get("/api/supervisor/incidents/{incident_id}")
+async def get_incident_detail(incident_id: str) -> Dict[str, Any]:
+    store = get_sqlite_store()
+    rec = store.get_incident(incident_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+    return rec
+
+
+@app.get("/api/supervisor/incidents/{incident_id}/events")
+async def get_incident_events_since(
+    incident_id: str,
+    after_seq: int = Query(default=0, ge=0),
+) -> Dict[str, Any]:
+    store = get_sqlite_store()
+    if store.get_incident(incident_id) is None:
+        raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+    return {
+        "incident_id": incident_id,
+        "events": store.list_incident_events(incident_id, after_seq=after_seq),
+    }
+
+
+@app.post("/api/supervisor/incidents/{incident_id}/constraints")
+async def update_incident_nl_constraints(
+    incident_id: str,
+    body: ConstraintUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    cfg = get_settings()
+    role = require_min_role(request, min_role="approver", settings=cfg)
+    trace_id = _trace_id_from_request(request)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+
+    rec = store.get_incident(incident_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+
+    if int(rec["version"]) != int(body.expected_version):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "version_conflict",
+                "expected_version": body.expected_version,
+                "current_version": rec["version"],
+                "reason": "排程方案版本已过期（可能已被其他会话修改），请刷新后重试。",
+            },
+        )
+
+    if rec.get("hitl_status") in {"approved", "rejected"}:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "incident_already_finalized",
+                "hitl_status": rec.get("hitl_status"),
+                "reason": "该工单已完成签批或驳回，禁止继续修改排产约束。",
+            },
+        )
+
+    if int(rec.get("constraint_edit_count") or 0) >= cfg.max_constraint_edits:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "max_constraint_edits_exceeded",
+                "reason": f"单张工单自然语言约束追改次数已达上限（{cfg.max_constraint_edits} 次）。",
+            },
+        )
+
+    compiled = bridge_compile_nl_constraint(
+        instruction=body.instruction,
+        existing_constraints=rec.get("active_constraints"),
+    )
+    if not compiled.get("ok"):
+        store.record_audit_event(
+            actor_role=role,
+            action="blocked_constraint_violation",
+            incident_id=incident_id,
+            expected_version=body.expected_version,
+            detail={"instruction": body.instruction[:300], "violation": compiled},
+            trace_id=trace_id,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": compiled.get("code") or "constraint_violation",
+                "violated_rule": compiled.get("violated_rule") or "qualification_hard_matrix",
+                "reason": compiled.get("reason") or "排程约束违反安全与工艺资质硬红线。",
+            },
+        )
+
+    new_constraints = compiled.get("constraints") or {}
+    parsed_summary = str(compiled.get("parsed_summary") or "已更新排产约束")
+    q_chamber = rec.get("quarantined_chamber")
+    cur_sched = rec.get("schedule") or {}
+    down_min = int(new_constraints.get("down_duration_min") or cur_sched.get("down_duration_min") or (360 if q_chamber else 0))
+
+    new_schedule = bridge_call_mcp_tool(
+        "solve_etch_dispatch_cpsat",
+        {
+            "quarantined_chamber": q_chamber,
+            "down_duration_min": down_min,
+            "extra_constraints": new_constraints,
+            "wip_scenario_id": "default",
+        },
+    )
+    new_schedule["quarantined_chamber"] = q_chamber
+
+    try:
+        updated = store.update_incident_constraints_atomic(
+            incident_id=incident_id,
+            expected_version=body.expected_version,
+            new_constraints=new_constraints,
+            new_schedule=new_schedule,
+            parsed_summary=parsed_summary,
+            actor_role=role,
+            trace_id=trace_id,
+        )
+    except OptimisticLockError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "version_conflict",
+                "expected_version": exc.expected_version,
+                "current_version": exc.current_version,
+                "reason": str(exc),
+            },
+        ) from exc
+
+    return {
+        "ok": True,
+        "incident_id": incident_id,
+        "version": updated["version"],
+        "parsed_summary": parsed_summary,
+        "schedule": updated["schedule"],
+    }
+
+
+@app.post("/api/supervisor/incidents/{incident_id}/approve")
+async def approve_or_reject_incident(
+    incident_id: str,
+    body: ApproveDispositionRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    cfg = get_settings()
+    role = require_min_role(request, min_role="approver", settings=cfg)
+    trace_id = _trace_id_from_request(request)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+
+    decision_val = body.decision.strip().lower()
+    if decision_val not in {"approved", "rejected"}:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_decision", "reason": "decision must be 'approved' or 'rejected'."},
+        )
+
+    rec = store.get_incident(incident_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+
+    if int(rec["version"]) != int(body.expected_version):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "version_conflict",
+                "expected_version": body.expected_version,
+                "current_version": rec["version"],
+                "reason": "审批乐观锁冲突：工单排程版本已变更，请刷新确认最新甘特图后再签批。",
+            },
+        )
+
+    if rec.get("hitl_status") in {"approved", "rejected"}:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "incident_already_finalized",
+                "hitl_status": rec.get("hitl_status"),
+                "reason": "该工单已完成最终签批/驳回，不可重复提交。",
+            },
+        )
+
+    if decision_val == "approved":
+        if rec.get("status") in {"escalated_human_council", "fast_pass_normal"}:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "auto_disposition_not_allowed",
+                    "status": rec.get("status"),
+                    "reason": "弃权会诊或正常快路径工单不存在待签批自动停腔/改派提案。",
+                },
+            )
+
+        # Server-only single-use cryptographic approval_token issuance
+        one_time_token = store.issue_approval_token(
+            incident_id=incident_id,
+            expected_version=body.expected_version,
+            issued_by_role=role,
+        )
+        hold_cnt = int((rec.get("blast_radius") or {}).get("affected_lot_count") or 0)
+        commit_res = bridge_commit_disposition_with_token(
+            store=store,
+            incident_id=incident_id,
+            approval_token=one_time_token,
+            expected_version=body.expected_version,
+            quarantined_chamber=rec.get("quarantined_chamber"),
+            hold_lot_count=hold_cnt,
+        )
+        if not commit_res.get("ok"):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "approval_required",
+                    "reason": commit_res.get("reason") or "HITL approval_token verification failed.",
+                },
+            )
+
+        try:
+            return store.finalize_approval_atomic(
+                incident_id=incident_id,
+                expected_version=body.expected_version,
+                committed_order=commit_res,
+                reviewer_note=body.reviewer_note.strip(),
+                actor_role=role,
+                trace_id=trace_id,
+            )
+        except OptimisticLockError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "version_conflict",
+                    "expected_version": exc.expected_version,
+                    "current_version": exc.current_version,
+                    "reason": str(exc),
+                },
+            ) from exc
+
+    # Rejected branch -> mandatory reject_category -> PITFALL-* bad-case flywheel (never pollutes verified memory)
+    rej_cat = (body.reject_category or "").strip()
+    if rej_cat not in VALID_REJECT_CATEGORIES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_reject_category",
+                "allowed": sorted(VALID_REJECT_CATEGORIES),
+                "reason": "驳回提案必须指定合法 reject_category 分类以驱动离线回放飞轮。",
+            },
+        )
+
+    try:
+        return store.finalize_rejection_atomic(
+            incident_id=incident_id,
+            expected_version=body.expected_version,
+            reject_category=rej_cat,
+            reviewer_note=body.reviewer_note.strip() or f"Rejected ({rej_cat})",
+            actor_role=role,
+            trace_id=trace_id,
+        )
+    except OptimisticLockError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "version_conflict",
+                "expected_version": exc.expected_version,
+                "current_version": exc.current_version,
+                "reason": str(exc),
+            },
+        ) from exc
+
+
+# ---------------- Admin, MCP JSON-RPC, Observability & Bad-Case Export ----------------
+
+
+@app.delete("/api/supervisor/incidents/{incident_id}")
+async def delete_incident_admin(incident_id: str, request: Request) -> Dict[str, Any]:
+    cfg = get_settings()
+    enforce_demo_delete_guard(cfg)
+    role = require_min_role(request, min_role="admin", settings=cfg)
+    trace_id = _trace_id_from_request(request)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+
+    deleted = store.delete_incident(incident_id, actor_role=role, trace_id=trace_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+    return {"ok": True, "deleted_incident_id": incident_id}
+
+
+@app.post("/api/admin/quota/reset")
+async def reset_quota_admin(request: Request) -> Dict[str, Any]:
+    cfg = get_settings()
+    role = require_min_role(request, min_role="admin", settings=cfg)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    quota = store.reset_daily_quota(actor_role=role)
+    return {"ok": True, "quota": quota}
+
+
+@app.post("/api/mcp/rpc")
+async def mcp_jsonrpc_endpoint(payload: Dict[str, Any], request: Request) -> JSONResponse:
+    cfg = get_settings()
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    rpc_resp = bridge_handle_mcp_jsonrpc(payload, store=store)
+    reclaim_cold_working_set(60.0)
+    return JSONResponse(content=rpc_resp, status_code=200)
+
+
+@app.get("/api/observability")
+async def get_observability() -> Dict[str, Any]:
+    cfg = get_settings()
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    stats = store.get_observability_stats(daily_limit=cfg.daily_llm_quota)
+
+    benchmark_summary: Optional[Dict[str, Any]] = None
+    if cfg.benchmark_summary_path.is_file():
+        try:
+            benchmark_summary = json.loads(cfg.benchmark_summary_path.read_text(encoding="utf-8"))
+        except Exception:
+            benchmark_summary = None
+
+    rss_mb = get_process_rss_mb()
+    return {
+        "status": "ok",
+        "transport_mode": cfg.transport_mode,
+        "rss_mb": rss_mb,
+        "rss_budget_mb": cfg.rss_budget_mb,
+        "rss_within_budget": rss_mb <= cfg.rss_budget_mb,
+        "quota": stats["quota"],
+        "routing_breakdown": stats["routing_breakdown"],
+        "conflict_stats": stats["conflict_stats"],
+        "memory_flywheel": stats["memory_flywheel"],
+        "latency_summary": stats["latency_summary"],
+        "recent_incidents": stats["recent_incidents"],
+        "benchmark_summary": benchmark_summary,
+    }
+
+
+@app.get("/api/evals/bad-cases.jsonl")
+async def export_bad_cases_ndjson() -> Response:
+    store = get_sqlite_store()
+    bad_cases = store.export_bad_cases()
+    lines = [json.dumps(item, ensure_ascii=False) for item in bad_cases]
+    body = ("\n".join(lines) + ("\n" if lines else ""))
+    return Response(content=body, media_type="application/x-ndjson")
+
+
+# ---------------- Static Frontend SPA Mount (Registered LAST so API/.well-known always win) ----------------
+
+_DEFAULT_DIST = BASE_DIR / "frontend" / "dist"
+if (_DEFAULT_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_DEFAULT_DIST / "assets")), name="frontend_assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_spa_or_404(full_path: str) -> Response:
+    normalized = full_path.lstrip("/")
+    if normalized.startswith("api/") or normalized == "api" or normalized.startswith(".well-known/"):
+        raise HTTPException(status_code=404, detail={"code": "not_found", "path": f"/{normalized}"})
+
+    dist_dir: Path = get_settings().frontend_dist_dir
+    if dist_dir.is_dir():
+        if normalized:
+            candidate = (dist_dir / normalized).resolve()
+            if str(candidate).startswith(str(dist_dir.resolve())) and candidate.is_file():
+                return FileResponse(str(candidate))
+        index_html = dist_dir / "index.html"
+        if index_html.is_file():
+            return FileResponse(str(index_html))
+
+    if not normalized:
+        return JSONResponse(
+            content={
+                "service": "semiconductor-fab-supervisor",
+                "status": "ok",
+                "docs": "/docs",
+                "agent_card": "/.well-known/agent.json",
+            }
+        )
+    raise HTTPException(status_code=404, detail={"code": "not_found", "path": f"/{normalized}"})

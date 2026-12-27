@@ -1,0 +1,700 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { apiUrl } from "./utils/apiBase.js";
+import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
+import IncidentSidebar from "./components/IncidentSidebar.jsx";
+import ArbitrationSwimlane from "./components/ArbitrationSwimlane.jsx";
+import DispatchGanttPanel from "./components/DispatchGanttPanel.jsx";
+import ProtocolAndEvalView from "./components/ProtocolAndEvalView.jsx";
+
+const NODE_STAGE_INDEX = {
+  ingest: 0,
+  fast_pass: 0,
+  parallel_triage: 1,
+  conflict_check: 2,
+  reverify: 2,
+  arbitration: 3,
+  escalated: 3,
+  dispatch_mcp: 4,
+  hitl_gate: 5,
+};
+
+function parseSseChunks(rawBuffer, onParsedEvent) {
+  const normalized = rawBuffer.replace(/\r\n/g, "\n");
+  const blocks = normalized.split("\n\n");
+  const remainder = blocks.pop() ?? "";
+
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    let headerEvent = "";
+    const dataLines = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) {
+        headerEvent = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length > 0) {
+      try {
+        const parsed = JSON.parse(dataLines.join("\n"));
+        const evType = parsed.event || headerEvent || "message";
+        onParsedEvent(evType, { ...parsed, event: evType });
+      } catch {
+        // Ignore malformed/comment chunk
+      }
+    }
+  }
+  return remainder;
+}
+
+function extractReadableError(payload, httpStatus) {
+  const fallback = httpStatus ? `HTTP ${httpStatus}` : "请求失败";
+  if (!payload) return fallback;
+  if (typeof payload === "string") {
+    try {
+      const obj = JSON.parse(payload);
+      return extractReadableError(obj, httpStatus);
+    } catch {
+      return payload;
+    }
+  }
+  if (typeof payload === "object") {
+    if (typeof payload.detail === "string") return payload.detail;
+    if (payload.detail && typeof payload.detail === "object") {
+      return (
+        payload.detail.reason ||
+        payload.detail.message ||
+        payload.detail.error ||
+        JSON.stringify(payload.detail)
+      );
+    }
+    return payload.reason || payload.message || payload.error || fallback;
+  }
+  return fallback;
+}
+
+function normalizeHistoricalEvents(rec) {
+  if (!rec) return [];
+  if (Array.isArray(rec.swimlane_events) && rec.swimlane_events.length > 0) {
+    return rec.swimlane_events.filter(
+      (e) => e && (e.event === "agent_report" || e.event === "conflict_detected")
+    );
+  }
+  const synth = [];
+  if (Array.isArray(rec.agent_reports)) {
+    rec.agent_reports.forEach((r, idx) => {
+      synth.push({ event: "agent_report", seq_id: idx + 1, ...r });
+    });
+  }
+  if (rec.conflict && rec.conflict.conflict_type) {
+    synth.push({
+      event: "conflict_detected",
+      seq_id: 50,
+      ...rec.conflict,
+    });
+  }
+  return synth;
+}
+
+export default function App() {
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("fab-supervisor-theme") || "dark"
+  );
+  const isDark = theme === "dark";
+  const [activeTab, setActiveTab] = useState("workbench");
+
+  // Platform & Sidebar State
+  const [transportMode, setTransportMode] = useState("snapshot");
+  const [health, setHealth] = useState(null);
+  const [supervisorCard, setSupervisorCard] = useState(null);
+  const [mesh, setMesh] = useState(null);
+  const [observability, setObservability] = useState(null);
+  const [scenarios, setScenarios] = useState([]);
+  const [scenariosLoading, setScenariosLoading] = useState(true);
+  const [selectedScenarioId, setSelectedScenarioId] = useState("");
+  const [forceDeep, setForceDeep] = useState(false);
+  const [incidents, setIncidents] = useState([]);
+  const [refreshingTelemetry, setRefreshingTelemetry] = useState(false);
+
+  // Active Consultation State
+  const [streaming, setStreaming] = useState(false);
+  const [stageMessage, setStageMessage] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [incidentId, setIncidentId] = useState(null);
+  const [version, setVersion] = useState(0);
+  const [latencyMs, setLatencyMs] = useState(null);
+  const [tokenUsage, setTokenUsage] = useState(null);
+  const [swimlaneEvents, setSwimlaneEvents] = useState([]);
+  const [arbitration, setArbitration] = useState(null);
+  const [blastRadius, setBlastRadius] = useState(null);
+  const [schedule, setSchedule] = useState(null);
+  const [hitlStatus, setHitlStatus] = useState(null);
+  const [approvalReceipt, setApprovalReceipt] = useState(null);
+
+  const [pipelineState, setPipelineState] = useState({
+    currentNode: null,
+    maxReachedIdx: -1,
+    isDone: false,
+    hasConflict: false,
+    arbStatus: null,
+    hitlStatus: null,
+  });
+
+  // HITL Constraint & Approval Action States
+  const [constraintBusy, setConstraintBusy] = useState(false);
+  const [constraintViolation, setConstraintViolation] = useState(null);
+  const [constraintSuccessMsg, setConstraintSuccessMsg] = useState("");
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [approveError, setApproveError] = useState("");
+
+  const streamAbortRef = useRef(null);
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) root.classList.add("dark");
+    else root.classList.remove("dark");
+    localStorage.setItem("fab-supervisor-theme", theme);
+  }, [theme, isDark]);
+
+  const fetchTelemetryAndLists = useCallback(async () => {
+    setRefreshingTelemetry(true);
+    try {
+      const [hRes, cardRes, meshRes, incRes, obsRes] = await Promise.all([
+        fetch(apiUrl("/health")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/.well-known/agent.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/supervisor/mesh")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/supervisor/incidents")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/observability")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      if (hRes) setHealth(hRes);
+      if (cardRes) setSupervisorCard(cardRes);
+      if (meshRes) setMesh(meshRes);
+      if (incRes && Array.isArray(incRes.incidents)) setIncidents(incRes.incidents);
+      if (obsRes) setObservability(obsRes);
+    } finally {
+      setRefreshingTelemetry(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchTelemetryAndLists();
+
+    setScenariosLoading(true);
+    fetch(apiUrl("/api/supervisor/scenarios"))
+      .then((r) => (r.ok ? r.json() : { scenarios: [] }))
+      .then((data) => {
+        const list = Array.isArray(data?.scenarios) ? data.scenarios : [];
+        setScenarios(list);
+        if (data?.transport_mode === "live" || data?.transport_mode === "snapshot") {
+          setTransportMode(data.transport_mode);
+        }
+        if (list.length > 0) {
+          const firstFeatured =
+            list.find((s) => s.featured && s.category?.startsWith("conflict_")) ||
+            list.find((s) => s.featured) ||
+            list[0];
+          setSelectedScenarioId(firstFeatured.scenario_id);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setScenariosLoading(false));
+  }, [fetchTelemetryAndLists]);
+
+  const stopElapsedTimer = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopElapsedTimer();
+      if (streamAbortRef.current) streamAbortRef.current.abort();
+    };
+  }, []);
+
+  const resetWorkbenchForNewRun = () => {
+    setErrorMsg("");
+    setStageMessage("正在初始化多 Agent 会诊状态机...");
+    setIncidentId(null);
+    setVersion(0);
+    setLatencyMs(0);
+    setTokenUsage(null);
+    setSwimlaneEvents([]);
+    setArbitration(null);
+    setBlastRadius(null);
+    setSchedule(null);
+    setHitlStatus(null);
+    setApprovalReceipt(null);
+    setConstraintViolation(null);
+    setConstraintSuccessMsg("");
+    setApproveError("");
+    setPipelineState({
+      currentNode: "ingest",
+      maxReachedIdx: 0,
+      isDone: false,
+      hasConflict: false,
+      arbStatus: null,
+      hitlStatus: null,
+    });
+  };
+
+  const hydrateRecordIntoWorkbench = (rec, preserveStreamEvents = false) => {
+    if (!rec) return;
+    const incId = rec.incident_id || rec.id || null;
+    if (incId) setIncidentId(incId);
+    if (rec.version != null) setVersion(rec.version);
+    if (rec.latency_ms != null) setLatencyMs(rec.latency_ms);
+    if (rec.token_usage !== undefined) setTokenUsage(rec.token_usage);
+
+    const arb = rec.arbitration || null;
+    if (arb) setArbitration(arb);
+    if (rec.blast_radius !== undefined) setBlastRadius(rec.blast_radius);
+    if (rec.schedule !== undefined) setSchedule(rec.schedule);
+
+    const nextHitl = rec.hitl_status || null;
+    setHitlStatus(nextHitl);
+    setApprovalReceipt({
+      committed_order: rec.committed_order || null,
+      case_memory_id: rec.case_memory_id || null,
+      pitfall_id: rec.pitfall_id || null,
+    });
+
+    const histEvents = normalizeHistoricalEvents(rec);
+    if (!preserveStreamEvents || histEvents.length > 0) {
+      setSwimlaneEvents((prev) => (preserveStreamEvents && prev.length >= histEvents.length ? prev : histEvents));
+    }
+
+    const arbStatus = arb?.status || rec.status || "resolved";
+    const hadConflict =
+      histEvents.some((e) => e.event === "conflict_detected" || Number(e.round) > 1) ||
+      Boolean(rec.conflict_type);
+
+    const terminalMaxIdx =
+      arbStatus === "fast_pass_normal"
+        ? 0
+        : arbStatus === "escalated_human_council"
+        ? 3
+        : 5;
+
+    setPipelineState((prev) => ({
+      currentNode:
+        arbStatus === "fast_pass_normal"
+          ? "fast_pass"
+          : arbStatus === "escalated_human_council"
+          ? "escalated"
+          : "hitl_gate",
+      maxReachedIdx: Math.max(preserveStreamEvents ? prev.maxReachedIdx : -1, terminalMaxIdx),
+      isDone: true,
+      hasConflict: (preserveStreamEvents && prev.hasConflict) || hadConflict,
+      arbStatus,
+      hitlStatus: nextHitl,
+    }));
+  };
+
+  const handleCancelStream = () => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    stopElapsedTimer();
+    setStreaming(false);
+    setStageMessage("");
+    setErrorMsg("已手动中止当前多 Agent 会诊事件流。");
+  };
+
+  const handleStartConsultation = async () => {
+    if (!selectedScenarioId || streaming) return;
+    setActiveTab("workbench");
+
+    if (streamAbortRef.current) streamAbortRef.current.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    resetWorkbenchForNewRun();
+    setStreaming(true);
+
+    const tStart = performance.now();
+    stopElapsedTimer();
+    timerRef.current = setInterval(() => {
+      setLatencyMs(Math.round(performance.now() - tStart));
+    }, 65);
+
+    try {
+      const resp = await fetch(apiUrl("/api/supervisor/incidents/stream"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scenario_id: selectedScenarioId,
+          transport_mode: transportMode,
+          question: "",
+          force_deep: forceDeep,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!resp.ok) {
+        const rawText = await resp.text().catch(() => "");
+        throw new Error(extractReadableError(rawText, resp.status));
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let sseBuffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || streamAbortRef.current !== controller) break;
+
+        sseBuffer += decoder.decode(value, { stream: true });
+        sseBuffer = parseSseChunks(sseBuffer, (evType, payload) => {
+          if (streamAbortRef.current !== controller) return;
+
+          if (payload.incident_id) {
+            setIncidentId(payload.incident_id);
+          }
+
+          if (evType === "stage") {
+            const node = payload.node || "ingest";
+            const idx = NODE_STAGE_INDEX[node] ?? 0;
+            setStageMessage(payload.message || `执行节点: ${node}`);
+            setPipelineState((prev) => ({
+              ...prev,
+              currentNode: node,
+              maxReachedIdx: Math.max(prev.maxReachedIdx, idx),
+              hasConflict: prev.hasConflict || node === "reverify",
+            }));
+          } else if (evType === "agent_report") {
+            setSwimlaneEvents((prev) => [...prev, payload]);
+            const isRound2 = Number(payload.round) > 1;
+            setPipelineState((prev) => ({
+              ...prev,
+              currentNode: isRound2 ? "reverify" : "parallel_triage",
+              maxReachedIdx: Math.max(prev.maxReachedIdx, isRound2 ? 2 : 1),
+              hasConflict: prev.hasConflict || isRound2,
+            }));
+          } else if (evType === "conflict_detected") {
+            setSwimlaneEvents((prev) => [...prev, payload]);
+            setPipelineState((prev) => ({
+              ...prev,
+              currentNode: "conflict_check",
+              maxReachedIdx: Math.max(prev.maxReachedIdx, 2),
+              hasConflict: true,
+            }));
+          } else if (evType === "arbitration") {
+            const dec = payload.decision || payload.arbitration || null;
+            setArbitration(dec);
+            setPipelineState((prev) => ({
+              ...prev,
+              currentNode: dec?.status === "escalated_human_council" ? "escalated" : "arbitration",
+              maxReachedIdx: Math.max(prev.maxReachedIdx, 3),
+              arbStatus: dec?.status || "resolved",
+            }));
+          } else if (evType === "dispatch_plan") {
+            if (payload.blast_radius !== undefined) setBlastRadius(payload.blast_radius);
+            if (payload.schedule !== undefined) setSchedule(payload.schedule);
+            setPipelineState((prev) => ({
+              ...prev,
+              currentNode: "dispatch_mcp",
+              maxReachedIdx: Math.max(prev.maxReachedIdx, 4),
+            }));
+          } else if (evType === "done") {
+            stopElapsedTimer();
+            const rec = payload.record || payload;
+            if (rec.latency_ms == null) {
+              setLatencyMs(Math.round(performance.now() - tStart));
+            }
+            hydrateRecordIntoWorkbench(rec, true);
+            setStageMessage("");
+          } else if (evType === "error") {
+            setErrorMsg(payload.message || payload.error || "会诊流返回异常");
+          }
+        });
+      }
+    } catch (err) {
+      if (streamAbortRef.current !== controller) return;
+      if (err.name !== "AbortError") {
+        setErrorMsg(`会诊流请求失败：${err.message || err}`);
+      }
+    } finally {
+      stopElapsedTimer();
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+        setStreaming(false);
+        setStageMessage("");
+        fetchTelemetryAndLists();
+      }
+    }
+  };
+
+  const handleSelectHistoricalIncident = async (targetIncId) => {
+    if (!targetIncId) return;
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+      stopElapsedTimer();
+      setStreaming(false);
+    }
+    setActiveTab("workbench");
+    setErrorMsg("");
+    setConstraintViolation(null);
+    setConstraintSuccessMsg("");
+    setApproveError("");
+
+    try {
+      const resp = await fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}`));
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => "");
+        throw new Error(extractReadableError(txt, resp.status));
+      }
+      const rec = await resp.json();
+      if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
+      hydrateRecordIntoWorkbench(rec, false);
+    } catch (err) {
+      setErrorMsg(`加载历史会诊工单失败：${err.message || err}`);
+    }
+  };
+
+  const handleApplyConstraint = async (instructionText) => {
+    if (!incidentId || constraintBusy) return;
+    setConstraintBusy(true);
+    setConstraintViolation(null);
+    setConstraintSuccessMsg("");
+    setApproveError("");
+
+    try {
+      const resp = await fetch(
+        apiUrl(`/api/supervisor/incidents/${encodeURIComponent(incidentId)}/constraints`),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Role": "approver",
+          },
+          body: JSON.stringify({
+            instruction: instructionText,
+            expected_version: version,
+          }),
+        }
+      );
+
+      const body = await resp.json().catch(() => ({}));
+
+      if (resp.status === 422) {
+        const detail =
+          body?.detail && typeof body.detail === "object"
+            ? body.detail
+            : body;
+        setConstraintViolation({
+          status: 422,
+          code: detail?.code || "constraint_violation",
+          violated_rule: detail?.violated_rule || "qualification_hard_matrix",
+          reason:
+            detail?.reason ||
+            (typeof body?.detail === "string" ? body.detail : null) ||
+            "该排产指令违反物理工艺资质矩阵或 HITL 安全红线，已被确定性护栏拒绝！",
+        });
+        return;
+      }
+
+      if (resp.status === 409) {
+        setConstraintViolation({
+          status: 409,
+          code: "optimistic_lock_conflict",
+          violated_rule: `expected_version=v${version}`,
+          reason:
+            extractReadableError(body, 409) ||
+            "乐观锁版本冲突 (409)：当前工单已被其他终端修改，已自动为您同步最新版本。",
+        });
+        handleSelectHistoricalIncident(incidentId);
+        return;
+      }
+
+      if (!resp.ok) {
+        setConstraintViolation({
+          status: resp.status,
+          code: "request_rejected",
+          violated_rule: "rbac_or_input_guard",
+          reason: extractReadableError(body, resp.status),
+        });
+        return;
+      }
+
+      if (body.version != null) setVersion(body.version);
+      if (body.schedule) setSchedule(body.schedule);
+      setConstraintSuccessMsg(
+        `排程已重算并升级至 v${body.version ?? version + 1}：${
+          body.parsed_summary || "已合并约束并刷新 OR-Tools 甘特图"
+        }`
+      );
+      fetchTelemetryAndLists();
+    } catch (err) {
+      setConstraintViolation({
+        status: 500,
+        code: "network_error",
+        violated_rule: "transport",
+        reason: String(err.message || err),
+      });
+    } finally {
+      setConstraintBusy(false);
+    }
+  };
+
+  const handleApproveDecision = async ({ decision, reviewer_note, reject_category }) => {
+    if (!incidentId || approveBusy) return;
+    setApproveBusy(true);
+    setApproveError("");
+
+    try {
+      const resp = await fetch(
+        apiUrl(`/api/supervisor/incidents/${encodeURIComponent(incidentId)}/approve`),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Role": "approver",
+          },
+          body: JSON.stringify({
+            decision,
+            expected_version: version,
+            reviewer_note: reviewer_note || "",
+            reject_category: decision === "rejected" ? reject_category || "wrong_arbitration" : null,
+          }),
+        }
+      );
+
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (resp.status === 409) {
+          setApproveError("乐观锁版本不匹配 (409)，正在重新同步工单最新版本...");
+          handleSelectHistoricalIncident(incidentId);
+        } else {
+          setApproveError(extractReadableError(body, resp.status));
+        }
+        return;
+      }
+
+      const nextVer = body.version ?? version + 1;
+      const nextStatus = body.hitl_status || decision;
+      setVersion(nextVer);
+      setHitlStatus(nextStatus);
+      setApprovalReceipt({
+        committed_order: body.committed_order || null,
+        case_memory_id: body.case_memory_id || null,
+        pitfall_id: body.pitfall_id || null,
+      });
+      setPipelineState((prev) => ({
+        ...prev,
+        currentNode: "hitl_gate",
+        maxReachedIdx: 5,
+        isDone: true,
+        hitlStatus: nextStatus,
+      }));
+      fetchTelemetryAndLists();
+    } catch (err) {
+      setApproveError(String(err.message || err));
+    } finally {
+      setApproveBusy(false);
+    }
+  };
+
+  const currentRssMb =
+    health?.rss_mb ?? observability?.rss_mb ?? observability?.memory?.rss_mb ?? null;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-hidden transition-colors">
+      <PipelineStatusBar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        isDark={isDark}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        pipelineState={pipelineState}
+        rssMb={currentRssMb}
+        latencyMs={latencyMs}
+        tokenUsage={tokenUsage}
+        version={version}
+        incidentId={incidentId}
+        stageMessage={stageMessage}
+        streaming={streaming}
+      />
+
+      {activeTab === "workbench" ? (
+        <main className="flex-1 p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:h-[calc(100vh-7.1rem)] lg:min-h-[640px]">
+            {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
+            <div className="lg:col-span-3 min-w-0 lg:h-full">
+              <IncidentSidebar
+                transportMode={transportMode}
+                onTransportModeChange={setTransportMode}
+                scenarios={scenarios}
+                scenariosLoading={scenariosLoading}
+                selectedScenarioId={selectedScenarioId}
+                onSelectScenario={setSelectedScenarioId}
+                onStartConsultation={handleStartConsultation}
+                onCancelStream={handleCancelStream}
+                streaming={streaming}
+                forceDeep={forceDeep}
+                onToggleForceDeep={setForceDeep}
+                mesh={mesh}
+                health={health}
+                incidents={incidents}
+                activeIncidentId={incidentId}
+                onSelectIncident={handleSelectHistoricalIncident}
+                onRefreshMesh={fetchTelemetryAndLists}
+              />
+            </div>
+
+            {/* Middle Column (4/12): Multi-Agent Evidence & Arbitration Swimlane */}
+            <div className="lg:col-span-4 min-w-0 lg:h-full">
+              <ArbitrationSwimlane
+                swimlaneEvents={swimlaneEvents}
+                arbitration={arbitration}
+                streaming={streaming}
+                stageMessage={stageMessage}
+                errorMsg={errorMsg}
+                isDark={isDark}
+              />
+            </div>
+
+            {/* Right Column (5/12): Blast Radius + 6-Chamber Gantt + HITL Console */}
+            <div className="lg:col-span-5 min-w-0 lg:h-full">
+              <DispatchGanttPanel
+                incidentId={incidentId}
+                version={version}
+                arbitration={arbitration}
+                blastRadius={blastRadius}
+                schedule={schedule}
+                hitlStatus={hitlStatus}
+                approvalReceipt={approvalReceipt}
+                onApplyConstraint={handleApplyConstraint}
+                constraintBusy={constraintBusy}
+                constraintViolation={constraintViolation}
+                constraintSuccessMsg={constraintSuccessMsg}
+                onClearConstraintFeedback={() => {
+                  setConstraintViolation(null);
+                  setConstraintSuccessMsg("");
+                }}
+                onApproveDecision={handleApproveDecision}
+                approveBusy={approveBusy}
+                approveError={approveError}
+              />
+            </div>
+          </div>
+        </main>
+      ) : (
+        <main className="flex-1 overflow-y-auto">
+          <ProtocolAndEvalView
+            supervisorCard={supervisorCard}
+            mesh={mesh}
+            observability={observability}
+            health={health}
+            onRefreshAll={fetchTelemetryAndLists}
+            refreshing={refreshingTelemetry}
+          />
+        </main>
+      )}
+    </div>
+  );
+}

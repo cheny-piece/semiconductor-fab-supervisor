@@ -1,0 +1,1168 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+from app.config import get_settings
+
+
+class OptimisticLockError(Exception):
+    """Raised when expected_version does not match the persisted incident version."""
+
+    def __init__(self, incident_id: str, expected_version: int, current_version: int) -> None:
+        super().__init__(
+            f"Optimistic lock conflict on {incident_id}: expected v{expected_version}, actual v{current_version}"
+        )
+        self.incident_id = incident_id
+        self.expected_version = expected_version
+        self.current_version = current_version
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _today_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+class SQLiteSupervisorStore:
+    """WAL-mode SQLite store for incidents, SSE checkpoints, approval tokens, case memory, pitfalls, and quota."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA foreign_keys=ON;")
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS incidents (
+                        incident_id TEXT PRIMARY KEY,
+                        scenario_id TEXT,
+                        lot_id TEXT,
+                        wafer_id TEXT,
+                        defect_pattern TEXT,
+                        transport_mode TEXT NOT NULL,
+                        version INTEGER NOT NULL DEFAULT 1,
+                        status TEXT NOT NULL,
+                        hitl_status TEXT NOT NULL DEFAULT 'pending',
+                        conflict_type TEXT,
+                        reverify_rounds INTEGER NOT NULL DEFAULT 0,
+                        joint_confidence REAL NOT NULL DEFAULT 0.0,
+                        quarantined_chamber TEXT,
+                        active_constraints_json TEXT NOT NULL DEFAULT '{}',
+                        constraint_edit_count INTEGER NOT NULL DEFAULT 0,
+                        swimlane_events_json TEXT NOT NULL DEFAULT '[]',
+                        arbitration_json TEXT NOT NULL DEFAULT '{}',
+                        blast_radius_json TEXT NOT NULL DEFAULT '{}',
+                        schedule_json TEXT NOT NULL DEFAULT '{}',
+                        committed_order_json TEXT,
+                        latency_ms REAL NOT NULL DEFAULT 0.0,
+                        token_usage_json TEXT NOT NULL DEFAULT '{}',
+                        trace_id TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS incident_events (
+                        incident_id TEXT NOT NULL,
+                        seq_id INTEGER NOT NULL,
+                        event_type TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (incident_id, seq_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS approval_tokens (
+                        token_hash TEXT PRIMARY KEY,
+                        incident_id TEXT NOT NULL,
+                        expected_version INTEGER NOT NULL,
+                        issued_by_role TEXT NOT NULL,
+                        issued_at TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        consumed INTEGER NOT NULL DEFAULT 0,
+                        consumed_at TEXT
+                    );
+
+                    CREATE TABLE IF NOT EXISTS verified_arbitration_cases (
+                        case_memory_id TEXT PRIMARY KEY,
+                        incident_id TEXT NOT NULL UNIQUE,
+                        scenario_id TEXT,
+                        lot_id TEXT,
+                        defect_pattern TEXT,
+                        conflict_type TEXT,
+                        primary_root_json TEXT NOT NULL,
+                        secondary_roots_json TEXT NOT NULL DEFAULT '[]',
+                        falsified_suspects_json TEXT NOT NULL DEFAULT '[]',
+                        joint_confidence REAL NOT NULL,
+                        executive_summary TEXT NOT NULL,
+                        reviewer_note TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS pitfall_cases (
+                        pitfall_id TEXT PRIMARY KEY,
+                        incident_id TEXT NOT NULL,
+                        scenario_id TEXT,
+                        lot_id TEXT,
+                        defect_pattern TEXT,
+                        conflict_type TEXT,
+                        reject_category TEXT NOT NULL,
+                        reviewer_note TEXT NOT NULL,
+                        rejected_arbitration_json TEXT NOT NULL,
+                        rejected_schedule_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS audit_events (
+                        audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        incident_id TEXT,
+                        actor_role TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        expected_version INTEGER,
+                        new_version INTEGER,
+                        detail_json TEXT NOT NULL,
+                        trace_id TEXT,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS daily_llm_quota (
+                        quota_date TEXT PRIMARY KEY,
+                        used_calls INTEGER NOT NULL DEFAULT 0,
+                        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                        completion_tokens INTEGER NOT NULL DEFAULT 0,
+                        blocked_calls INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    );
+                    """
+                )
+            finally:
+                conn.close()
+
+    def ping(self) -> bool:
+        try:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT 1 AS ok;").fetchone()
+                return bool(row and row["ok"] == 1)
+            finally:
+                conn.close()
+        except Exception:
+            return False
+
+    # ---------------- Incident Lifecycle & Event Buffer ----------------
+
+    def create_or_replace_incident(
+        self,
+        record: Dict[str, Any],
+        events: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        created_at = str(record.get("created_at") or now)
+        updated_at = str(record.get("updated_at") or now)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO incidents (
+                        incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
+                        transport_mode, version, status, hitl_status, conflict_type,
+                        reverify_rounds, joint_confidence, quarantined_chamber,
+                        active_constraints_json, constraint_edit_count,
+                        swimlane_events_json, arbitration_json, blast_radius_json,
+                        schedule_json, committed_order_json, latency_ms,
+                        token_usage_json, trace_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        record["incident_id"],
+                        record.get("scenario_id"),
+                        record.get("lot_id"),
+                        record.get("wafer_id"),
+                        record.get("defect_pattern"),
+                        record.get("transport_mode", "snapshot"),
+                        int(record.get("version", 1)),
+                        record.get("status", "running"),
+                        record.get("hitl_status", "pending"),
+                        record.get("conflict_type"),
+                        int(record.get("reverify_rounds", 0)),
+                        float(record.get("joint_confidence", 0.0)),
+                        record.get("quarantined_chamber"),
+                        json.dumps(record.get("active_constraints") or {}, ensure_ascii=False),
+                        int(record.get("constraint_edit_count", 0)),
+                        json.dumps(record.get("swimlane_events") or [], ensure_ascii=False),
+                        json.dumps(record.get("arbitration") or {}, ensure_ascii=False),
+                        json.dumps(record.get("blast_radius") or {}, ensure_ascii=False),
+                        json.dumps(record.get("schedule") or {}, ensure_ascii=False),
+                        json.dumps(record["committed_order"], ensure_ascii=False)
+                        if record.get("committed_order") is not None
+                        else None,
+                        float(record.get("latency_ms", 0.0)),
+                        json.dumps(
+                            record.get("token_usage")
+                            or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "llm_calls": 0},
+                            ensure_ascii=False,
+                        ),
+                        record.get("trace_id"),
+                        created_at,
+                        updated_at,
+                    ),
+                )
+                if events:
+                    conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO incident_events (incident_id, seq_id, event_type, payload_json, created_at)
+                        VALUES (?, ?, ?, ?, ?);
+                        """,
+                        [
+                            (
+                                record["incident_id"],
+                                int(ev["seq_id"]),
+                                str(ev["event"]),
+                                json.dumps(ev, ensure_ascii=False),
+                                now,
+                            )
+                            for ev in events
+                        ],
+                    )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+        return self.get_incident(record["incident_id"]) or record
+
+    def append_incident_event(self, incident_id: str, seq_id: int, event_type: str, payload: Dict[str, Any]) -> None:
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO incident_events (incident_id, seq_id, event_type, payload_json, created_at)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (incident_id, int(seq_id), event_type, json.dumps(payload, ensure_ascii=False), now),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def list_incident_events(self, incident_id: str, after_seq: int = 0) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT seq_id, event_type, payload_json, created_at
+                    FROM incident_events
+                    WHERE incident_id = ? AND seq_id > ?
+                    ORDER BY seq_id ASC;
+                    """,
+                    (incident_id, int(after_seq)),
+                ).fetchall()
+                return [json.loads(r["payload_json"]) for r in rows]
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _row_to_incident(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "incident_id": row["incident_id"],
+            "scenario_id": row["scenario_id"],
+            "lot_id": row["lot_id"],
+            "wafer_id": row["wafer_id"],
+            "defect_pattern": row["defect_pattern"],
+            "transport_mode": row["transport_mode"],
+            "version": int(row["version"]),
+            "status": row["status"],
+            "hitl_status": row["hitl_status"],
+            "conflict_type": row["conflict_type"],
+            "reverify_rounds": int(row["reverify_rounds"]),
+            "joint_confidence": float(row["joint_confidence"]),
+            "quarantined_chamber": row["quarantined_chamber"],
+            "active_constraints": json.loads(row["active_constraints_json"] or "{}"),
+            "constraint_edit_count": int(row["constraint_edit_count"]),
+            "swimlane_events": json.loads(row["swimlane_events_json"] or "[]"),
+            "arbitration": json.loads(row["arbitration_json"] or "{}"),
+            "blast_radius": json.loads(row["blast_radius_json"] or "{}"),
+            "schedule": json.loads(row["schedule_json"] or "{}"),
+            "committed_order": json.loads(row["committed_order_json"]) if row["committed_order_json"] else None,
+            "latency_ms": float(row["latency_ms"]),
+            "token_usage": json.loads(row["token_usage_json"] or "{}"),
+            "trace_id": row["trace_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
+                return self._row_to_incident(row) if row else None
+            finally:
+                conn.close()
+
+    def list_incidents(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM incidents ORDER BY created_at DESC, rowid DESC LIMIT ?;",
+                    (max(1, min(int(limit), 200)),),
+                ).fetchall()
+                return [self._row_to_incident(r) for r in rows]
+            finally:
+                conn.close()
+
+    def delete_incident(self, incident_id: str, actor_role: str = "admin", trace_id: str = "") -> bool:
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute("DELETE FROM incident_events WHERE incident_id = ?;", (incident_id,))
+                cur = conn.execute("DELETE FROM incidents WHERE incident_id = ?;", (incident_id,))
+                deleted = cur.rowcount > 0
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (?, ?, 'delete_incident', NULL, NULL, ?, ?, ?);
+                    """,
+                    (incident_id, actor_role, json.dumps({"deleted": deleted}, ensure_ascii=False), trace_id, now),
+                )
+                conn.execute("COMMIT;")
+                return deleted
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    # ---------------- Optimistic Locking Updates ----------------
+
+    def update_incident_constraints_atomic(
+        self,
+        incident_id: str,
+        expected_version: int,
+        new_constraints: Dict[str, Any],
+        new_schedule: Dict[str, Any],
+        parsed_summary: str,
+        actor_role: str,
+        trace_id: str = "",
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute(
+                    "SELECT version, constraint_edit_count FROM incidents WHERE incident_id = ?;",
+                    (incident_id,),
+                ).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK;")
+                    raise KeyError(incident_id)
+                cur_ver = int(row["version"])
+                if cur_ver != int(expected_version):
+                    conn.execute("ROLLBACK;")
+                    raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+
+                new_ver = cur_ver + 1
+                new_edit_count = int(row["constraint_edit_count"]) + 1
+                cur = conn.execute(
+                    """
+                    UPDATE incidents
+                    SET version = ?,
+                        active_constraints_json = ?,
+                        schedule_json = ?,
+                        constraint_edit_count = ?,
+                        updated_at = ?
+                    WHERE incident_id = ? AND version = ?;
+                    """,
+                    (
+                        new_ver,
+                        json.dumps(new_constraints, ensure_ascii=False),
+                        json.dumps(new_schedule, ensure_ascii=False),
+                        new_edit_count,
+                        now,
+                        incident_id,
+                        cur_ver,
+                    ),
+                )
+                if cur.rowcount != 1:
+                    conn.execute("ROLLBACK;")
+                    raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (?, ?, 'update_nl_constraints', ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        incident_id,
+                        actor_role,
+                        cur_ver,
+                        new_ver,
+                        json.dumps(
+                            {"parsed_summary": parsed_summary, "constraints": new_constraints},
+                            ensure_ascii=False,
+                        ),
+                        trace_id,
+                        now,
+                    ),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+        updated = self.get_incident(incident_id)
+        if updated is None:
+            raise KeyError(incident_id)
+        return updated
+
+    # ---------------- Single-Use HITL Approval Tokens ----------------
+
+    def issue_approval_token(
+        self,
+        incident_id: str,
+        expected_version: int,
+        issued_by_role: str,
+        ttl_seconds: float = 120.0,
+    ) -> str:
+        """Issue a cryptographic one-time HITL approval token bound to (incident_id, expected_version)."""
+        raw_token = f"APPR-{secrets.token_urlsafe(24)}"
+        token_hash = _hash_token(raw_token)
+        now_iso = _utc_now_iso()
+        expires_at = time.time() + float(ttl_seconds)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO approval_tokens (
+                        token_hash, incident_id, expected_version, issued_by_role,
+                        issued_at, expires_at, consumed, consumed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL);
+                    """,
+                    (token_hash, incident_id, int(expected_version), issued_by_role, now_iso, expires_at),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+        return raw_token
+
+    def verify_and_consume_approval_token(
+        self,
+        incident_id: str,
+        approval_token: str,
+        expected_version: int,
+    ) -> bool:
+        """Atomically verify and consume a single-use approval_token. Returns False on forgery, mismatch, expiry, or replay."""
+        if not approval_token or not isinstance(approval_token, str) or not incident_id:
+            return False
+        token_hash = _hash_token(approval_token.strip())
+        now_ts = time.time()
+        now_iso = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                cur = conn.execute(
+                    """
+                    UPDATE approval_tokens
+                    SET consumed = 1,
+                        consumed_at = ?
+                    WHERE token_hash = ?
+                      AND incident_id = ?
+                      AND expected_version = ?
+                      AND consumed = 0
+                      AND expires_at >= ?;
+                    """,
+                    (now_iso, token_hash, incident_id, int(expected_version), now_ts),
+                )
+                ok = cur.rowcount == 1
+                conn.execute("COMMIT;")
+                return ok
+            except Exception:
+                conn.execute("ROLLBACK;")
+                return False
+            finally:
+                conn.close()
+
+    # ---------------- HITL Approval / Rejection & Memory Flywheel ----------------
+
+    def finalize_approval_atomic(
+        self,
+        incident_id: str,
+        expected_version: int,
+        committed_order: Dict[str, Any],
+        reviewer_note: str,
+        actor_role: str,
+        trace_id: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically commit HITL approval, increment version, store verified long-term case memory, and write audit log."""
+        now = _utc_now_iso()
+        case_memory_id = f"CASE-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK;")
+                    raise KeyError(incident_id)
+                cur_ver = int(row["version"])
+                if cur_ver != int(expected_version):
+                    conn.execute("ROLLBACK;")
+                    raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+
+                arb = json.loads(row["arbitration_json"] or "{}")
+                new_ver = cur_ver + 1
+                cur = conn.execute(
+                    """
+                    UPDATE incidents
+                    SET version = ?,
+                        status = 'approved',
+                        hitl_status = 'approved',
+                        committed_order_json = ?,
+                        updated_at = ?
+                    WHERE incident_id = ? AND version = ?;
+                    """,
+                    (new_ver, json.dumps(committed_order, ensure_ascii=False), now, incident_id, cur_ver),
+                )
+                if cur.rowcount != 1:
+                    conn.execute("ROLLBACK;")
+                    raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO verified_arbitration_cases (
+                        case_memory_id, incident_id, scenario_id, lot_id, defect_pattern,
+                        conflict_type, primary_root_json, secondary_roots_json,
+                        falsified_suspects_json, joint_confidence, executive_summary,
+                        reviewer_note, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        case_memory_id,
+                        incident_id,
+                        row["scenario_id"],
+                        row["lot_id"],
+                        row["defect_pattern"],
+                        row["conflict_type"],
+                        json.dumps(arb.get("primary_root") or {}, ensure_ascii=False),
+                        json.dumps(arb.get("secondary_roots") or [], ensure_ascii=False),
+                        json.dumps(arb.get("falsified_suspects") or [], ensure_ascii=False),
+                        float(arb.get("joint_confidence") or row["joint_confidence"] or 0.0),
+                        str(arb.get("executive_summary") or ""),
+                        reviewer_note,
+                        now,
+                    ),
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (?, ?, 'hitl_approved', ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        incident_id,
+                        actor_role,
+                        cur_ver,
+                        new_ver,
+                        json.dumps(
+                            {
+                                "case_memory_id": case_memory_id,
+                                "reviewer_note": reviewer_note,
+                                "committed_order": committed_order,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        trace_id,
+                        now,
+                    ),
+                )
+                conn.execute("COMMIT;")
+                return {
+                    "ok": True,
+                    "incident_id": incident_id,
+                    "version": new_ver,
+                    "hitl_status": "approved",
+                    "committed_order": committed_order,
+                    "case_memory_id": case_memory_id,
+                    "pitfall_id": None,
+                }
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def finalize_rejection_atomic(
+        self,
+        incident_id: str,
+        expected_version: int,
+        reject_category: str,
+        reviewer_note: str,
+        actor_role: str,
+        trace_id: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically reject HITL proposal, NEVER pollute verified_arbitration_cases, and record PITFALL-* bad case."""
+        now = _utc_now_iso()
+        pitfall_id = f"PITFALL-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK;")
+                    raise KeyError(incident_id)
+                cur_ver = int(row["version"])
+                if cur_ver != int(expected_version):
+                    conn.execute("ROLLBACK;")
+                    raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+
+                new_ver = cur_ver + 1
+                cur = conn.execute(
+                    """
+                    UPDATE incidents
+                    SET version = ?,
+                        status = 'rejected',
+                        hitl_status = 'rejected',
+                        updated_at = ?
+                    WHERE incident_id = ? AND version = ?;
+                    """,
+                    (new_ver, now, incident_id, cur_ver),
+                )
+                if cur.rowcount != 1:
+                    conn.execute("ROLLBACK;")
+                    raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+
+                conn.execute(
+                    """
+                    INSERT INTO pitfall_cases (
+                        pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
+                        conflict_type, reject_category, reviewer_note,
+                        rejected_arbitration_json, rejected_schedule_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        pitfall_id,
+                        incident_id,
+                        row["scenario_id"],
+                        row["lot_id"],
+                        row["defect_pattern"],
+                        row["conflict_type"],
+                        reject_category,
+                        reviewer_note,
+                        row["arbitration_json"] or "{}",
+                        row["schedule_json"] or "{}",
+                        now,
+                    ),
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (?, ?, 'hitl_rejected', ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        incident_id,
+                        actor_role,
+                        cur_ver,
+                        new_ver,
+                        json.dumps(
+                            {
+                                "pitfall_id": pitfall_id,
+                                "reject_category": reject_category,
+                                "reviewer_note": reviewer_note,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        trace_id,
+                        now,
+                    ),
+                )
+                conn.execute("COMMIT;")
+                return {
+                    "ok": True,
+                    "incident_id": incident_id,
+                    "version": new_ver,
+                    "hitl_status": "rejected",
+                    "committed_order": None,
+                    "case_memory_id": None,
+                    "pitfall_id": pitfall_id,
+                }
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def get_matching_pitfalls(
+        self,
+        scenario_id: Optional[str] = None,
+        defect_pattern: Optional[str] = None,
+        conflict_type: Optional[str] = None,
+        limit: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve relevant PITFALL-* warnings for automatic pitfall injection in subsequent similar consultations."""
+        clauses: List[str] = []
+        params: List[Any] = []
+        if scenario_id:
+            clauses.append("scenario_id = ?")
+            params.append(scenario_id)
+        if defect_pattern and defect_pattern.lower() not in {"none", "normal", ""}:
+            clauses.append("defect_pattern = ?")
+            params.append(defect_pattern)
+        if conflict_type:
+            clauses.append("conflict_type = ?")
+            params.append(conflict_type)
+        if not clauses:
+            return []
+
+        where_sql = " OR ".join(clauses)
+        params.append(max(1, int(limit)))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
+                           conflict_type, reject_category, reviewer_note, created_at
+                    FROM pitfall_cases
+                    WHERE {where_sql}
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    tuple(params),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_matching_verified_cases(
+        self,
+        defect_pattern: Optional[str] = None,
+        conflict_type: Optional[str] = None,
+        limit: int = 2,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve human-approved historical arbitration cases (strictly excluding rejected/unapproved drafts)."""
+        clauses: List[str] = []
+        params: List[Any] = []
+        if defect_pattern and defect_pattern.lower() not in {"none", "normal", ""}:
+            clauses.append("defect_pattern = ?")
+            params.append(defect_pattern)
+        if conflict_type:
+            clauses.append("conflict_type = ?")
+            params.append(conflict_type)
+        if not clauses:
+            return []
+
+        where_sql = " OR ".join(clauses)
+        params.append(max(1, int(limit)))
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT case_memory_id, incident_id, scenario_id, defect_pattern, conflict_type,
+                       primary_root_json, joint_confidence, executive_summary, reviewer_note, created_at
+                FROM verified_arbitration_cases
+                WHERE {where_sql}
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?;
+                """,
+                tuple(params),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
+                out.append(d)
+            return out
+        finally:
+            conn.close()
+
+    def list_verified_cases(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM verified_arbitration_cases ORDER BY created_at DESC, rowid DESC;"
+                ).fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    d = dict(r)
+                    d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
+                    d["secondary_roots"] = json.loads(d.pop("secondary_roots_json") or "[]")
+                    d["falsified_suspects"] = json.loads(d.pop("falsified_suspects_json") or "[]")
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
+
+    def export_bad_cases(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM pitfall_cases ORDER BY created_at ASC, rowid ASC;"
+                ).fetchall()
+                items: List[Dict[str, Any]] = []
+                for r in rows:
+                    items.append(
+                        {
+                            "pitfall_id": r["pitfall_id"],
+                            "incident_id": r["incident_id"],
+                            "scenario_id": r["scenario_id"],
+                            "lot_id": r["lot_id"],
+                            "defect_pattern": r["defect_pattern"],
+                            "conflict_type": r["conflict_type"],
+                            "reject_category": r["reject_category"],
+                            "reviewer_note": r["reviewer_note"],
+                            "rejected_arbitration": json.loads(r["rejected_arbitration_json"] or "{}"),
+                            "rejected_schedule": json.loads(r["rejected_schedule_json"] or "{}"),
+                            "created_at": r["created_at"],
+                        }
+                    )
+                return items
+            finally:
+                conn.close()
+
+    def record_audit_event(
+        self,
+        actor_role: str,
+        action: str,
+        detail: Dict[str, Any],
+        incident_id: Optional[str] = None,
+        expected_version: Optional[int] = None,
+        new_version: Optional[int] = None,
+        trace_id: str = "",
+    ) -> None:
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        incident_id,
+                        actor_role,
+                        action,
+                        expected_version,
+                        new_version,
+                        json.dumps(detail, ensure_ascii=False),
+                        trace_id,
+                        now,
+                    ),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def list_audit_events(self, incident_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            if incident_id:
+                rows = conn.execute(
+                    "SELECT * FROM audit_events WHERE incident_id = ? ORDER BY audit_id ASC LIMIT ?;",
+                    (incident_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_events ORDER BY audit_id DESC LIMIT ?;",
+                    (int(limit),),
+                ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["detail"] = json.loads(d.pop("detail_json") or "{}")
+                out.append(d)
+            return out
+        finally:
+            conn.close()
+
+    # ---------------- Atomic Daily LLM Quota ----------------
+
+    def try_consume_llm_quota(self, daily_limit: int, quota_date: Optional[str] = None) -> bool:
+        """Atomically increment today's LLM call counter if below daily_limit; otherwise increment blocked_calls."""
+        q_date = quota_date or _today_utc()
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO daily_llm_quota (quota_date, used_calls, prompt_tokens, completion_tokens, blocked_calls, updated_at)
+                    VALUES (?, 0, 0, 0, 0, ?)
+                    ON CONFLICT(quota_date) DO NOTHING;
+                    """,
+                    (q_date, now),
+                )
+                if int(daily_limit) <= 0:
+                    conn.execute(
+                        "UPDATE daily_llm_quota SET blocked_calls = blocked_calls + 1, updated_at = ? WHERE quota_date = ?;",
+                        (now, q_date),
+                    )
+                    conn.execute("COMMIT;")
+                    return False
+
+                cur = conn.execute(
+                    """
+                    UPDATE daily_llm_quota
+                    SET used_calls = used_calls + 1,
+                        updated_at = ?
+                    WHERE quota_date = ? AND used_calls < ?;
+                    """,
+                    (now, q_date, int(daily_limit)),
+                )
+                if cur.rowcount == 1:
+                    conn.execute("COMMIT;")
+                    return True
+
+                conn.execute(
+                    "UPDATE daily_llm_quota SET blocked_calls = blocked_calls + 1, updated_at = ? WHERE quota_date = ?;",
+                    (now, q_date),
+                )
+                conn.execute("COMMIT;")
+                return False
+            except Exception:
+                conn.execute("ROLLBACK;")
+                return False
+            finally:
+                conn.close()
+
+    def record_llm_tokens(self, prompt_tokens: int, completion_tokens: int, quota_date: Optional[str] = None) -> None:
+        q_date = quota_date or _today_utc()
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO daily_llm_quota (quota_date, used_calls, prompt_tokens, completion_tokens, blocked_calls, updated_at)
+                    VALUES (?, 0, ?, ?, 0, ?)
+                    ON CONFLICT(quota_date) DO UPDATE SET
+                        prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+                        completion_tokens = completion_tokens + excluded.completion_tokens,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (q_date, max(0, int(prompt_tokens)), max(0, int(completion_tokens)), now),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+            finally:
+                conn.close()
+
+    def reset_daily_quota(self, actor_role: str = "admin", quota_date: Optional[str] = None) -> Dict[str, Any]:
+        q_date = quota_date or _today_utc()
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO daily_llm_quota (quota_date, used_calls, prompt_tokens, completion_tokens, blocked_calls, updated_at)
+                    VALUES (?, 0, 0, 0, 0, ?)
+                    ON CONFLICT(quota_date) DO UPDATE SET
+                        used_calls = 0,
+                        blocked_calls = 0,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (q_date, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (NULL, ?, 'reset_daily_quota', NULL, NULL, ?, '', ?);
+                    """,
+                    (actor_role, json.dumps({"quota_date": q_date}, ensure_ascii=False), now),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+        return self.get_quota_status(daily_limit=get_settings().daily_llm_quota, quota_date=q_date)
+
+    def get_quota_status(self, daily_limit: int, quota_date: Optional[str] = None) -> Dict[str, Any]:
+        q_date = quota_date or _today_utc()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM daily_llm_quota WHERE quota_date = ?;", (q_date,)).fetchone()
+                used = int(row["used_calls"]) if row else 0
+                p_tok = int(row["prompt_tokens"]) if row else 0
+                c_tok = int(row["completion_tokens"]) if row else 0
+                blocked = int(row["blocked_calls"]) if row else 0
+                limit = max(0, int(daily_limit))
+                return {
+                    "quota_date": q_date,
+                    "daily_limit": limit,
+                    "used_calls": used,
+                    "remaining_calls": max(0, limit - used),
+                    "blocked_calls": blocked,
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok,
+                    "total_tokens": p_tok + c_tok,
+                    "circuit_open": used >= limit,
+                }
+            finally:
+                conn.close()
+
+    def get_observability_stats(self, daily_limit: int) -> Dict[str, Any]:
+        conn = self._connect()
+        try:
+            status_rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM incidents GROUP BY status;"
+            ).fetchall()
+            routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
+
+            conflict_rows = conn.execute(
+                "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents GROUP BY ctype;"
+            ).fetchall()
+            conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
+
+            v_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM verified_arbitration_cases;").fetchone()["c"])
+            p_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM pitfall_cases;").fetchone()["c"])
+            a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
+
+            recent_rows = conn.execute(
+                """
+                SELECT incident_id, scenario_id, status, conflict_type, joint_confidence,
+                       latency_ms, token_usage_json, created_at
+                FROM incidents
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 30;
+                """
+            ).fetchall()
+            trends: List[Dict[str, Any]] = []
+            latencies: List[float] = []
+            for r in recent_rows:
+                tu = json.loads(r["token_usage_json"] or "{}")
+                lat = float(r["latency_ms"])
+                latencies.append(lat)
+                trends.append(
+                    {
+                        "incident_id": r["incident_id"],
+                        "scenario_id": r["scenario_id"],
+                        "status": r["status"],
+                        "conflict_type": r["conflict_type"],
+                        "joint_confidence": float(r["joint_confidence"]),
+                        "latency_ms": round(lat, 2),
+                        "total_tokens": int(tu.get("total_tokens", 0)),
+                        "created_at": r["created_at"],
+                    }
+                )
+            s_lat = sorted(latencies)
+            avg_lat = round(sum(s_lat) / len(s_lat), 2) if s_lat else 0.0
+            p95_lat = (
+                round(s_lat[min(len(s_lat) - 1, int(round(0.95 * (len(s_lat) - 1))))], 2)
+                if s_lat
+                else 0.0
+            )
+            return {
+                "quota": self.get_quota_status(daily_limit=daily_limit),
+                "routing_breakdown": routing_breakdown,
+                "conflict_stats": conflict_stats,
+                "memory_flywheel": {
+                    "verified_cases_count": v_cnt,
+                    "pitfall_cases_count": p_cnt,
+                    "audit_events_count": a_cnt,
+                },
+                "latency_summary": {
+                    "sample_count": len(s_lat),
+                    "avg_latency_ms": avg_lat,
+                    "p95_latency_ms": p95_lat,
+                },
+                "recent_incidents": trends,
+            }
+        finally:
+            conn.close()
+
+
+_STORE_CACHE_LOCK = threading.RLock()
+_STORE_CACHE: Dict[str, SQLiteSupervisorStore] = {}
+
+
+def get_sqlite_store(db_path: Optional[Path] = None) -> SQLiteSupervisorStore:
+    """Return a thread-safe SQLite store keyed by resolved db_path (auto-adapts when SUPERVISOR_DB_PATH changes)."""
+    resolved = str((db_path or get_settings().supervisor_db_path).resolve())
+    with _STORE_CACHE_LOCK:
+        store = _STORE_CACHE.get(resolved)
+        if store is None:
+            store = SQLiteSupervisorStore(Path(resolved))
+            _STORE_CACHE[resolved] = store
+        return store
+
+
+def verify_approval_token(incident_id: str, approval_token: str, expected_version: int) -> bool:
+    """Module-level helper for FastMCP commit_disposition_order token verification."""
+    return get_sqlite_store().verify_and_consume_approval_token(
+        incident_id=incident_id,
+        approval_token=approval_token,
+        expected_version=expected_version,
+    )
+

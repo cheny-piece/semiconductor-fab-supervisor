@@ -1,0 +1,97 @@
+{
+  "platform_name": "Semiconductor Fab Multi-Agent Supervisor",
+  "protocol_version": "a2a-fab-lite-1.0",
+  "supervisor": {
+    "agent_id": "fab-supervisor",
+    "name": "Semiconductor Fab Multi-Agent Supervisor & Containment Orchestrator",
+    "protocol_version": "a2a-fab-lite-1.0",
+    "port": 8003,
+    "stage": "supervisor_arbitration_and_dispatch",
+    "capabilities": [
+      "multi_agent_conflict_detection",
+      "bounded_reverify_1round",
+      "physics_weighted_arbitration",
+      "ortools_cpsat_dispatch",
+      "hitl_optimistic_lock"
+    ],
+    "endpoints": {
+      "agent_card": "/.well-known/agent.json",
+      "incidents_stream": "/api/supervisor/incidents/stream",
+      "mcp_rpc": "/api/mcp/rpc",
+      "health": "/health"
+    },
+    "sla_timeout_ms": 20000
+  },
+  "agents": [
+    {
+      "agent_id": "fdc-agent",
+      "name": "Semiconductor Etch FDC Agent (LAM 9600)",
+      "protocol_version": "a2a-fab-lite-1.0",
+      "role": "EE / PE (In-Process Etch FDC)",
+      "permission": "read_only",
+      "port": 8001,
+      "default_base_url": "http://127.0.0.1:8001",
+      "stage": "in_process_fdc",
+      "dataset": "LAM 9600 Plasma Etch (72D Sensors)",
+      "capabilities": [
+        "sensor_zscore_72d",
+        "pca_t2_spe",
+        "causal_pruning",
+        "stateless_threshold_override",
+        "hybrid_manual_rag"
+      ],
+      "endpoints": {
+        "agent_card": "/.well-known/agent.json",
+        "task_stream": "/a2a/tasks/stream",
+        "health": "/health"
+      },
+      "sla_timeout_ms": 15000
+    },
+    {
+      "agent_id": "yms-agent",
+      "name": "Semiconductor Wafer YMS Root-Cause Agent",
+      "protocol_version": "a2a-fab-lite-1.0",
+      "role": "PIE / YE (Post-Process Wafer Yield)",
+      "permission": "read_only",
+      "port": 8002,
+      "default_base_url": "http://127.0.0.1:8002",
+      "stage": "post_process_yms",
+      "dataset": "WM-811K Wafer Maps + 30-Lot MES/WAT DuckDB",
+      "capabilities": [
+        "wafer_onnx_vlm",
+        "fisher_bh_fdr",
+        "confounder_exclusion_drilldown",
+        "composite_defect_split",
+        "readonly_sqlglot_duckdb"
+      ],
+      "endpoints": {
+        "agent_card": "/.well-known/agent.json",
+        "task_stream": "/a2a/tasks/stream",
+        "health": "/health"
+      },
+      "sla_timeout_ms": 15000
+    },
+    {
+      "agent_id": "dispatch-agent",
+      "name": "Containment & OR-Tools CP-SAT Dispatch Sub-Agent",
+      "protocol_version": "mcp-jsonrpc-2.0",
+      "role": "MFG / Dispatch & Containment",
+      "permission": "hitl_write_gated",
+      "port": 8003,
+      "default_base_url": "in-process://fab_dispatch_mcp",
+      "stage": "containment_and_cpsat_dispatch",
+      "dataset": "6-Chamber Etch Cluster + SMT2020 Qualification Matrix",
+      "capabilities": [
+        "blast_radius_hold_lot",
+        "ocap_hybrid_rag",
+        "ortools_cpsat_6chamber",
+        "nl_constraint_guard",
+        "hitl_token_commit"
+      ],
+      "endpoints": {
+        "mcp_rpc": "/api/mcp/rpc"
+      },
+      "sla_timeout_ms": 5000
+    }
+  ]
+}

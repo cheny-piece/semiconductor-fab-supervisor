@@ -1,0 +1,171 @@
+{
+  "cluster_id": "LAM9600_ETCH_CLUSTER_SMT2020",
+  "description": "Semiconductor Etch 3-Tool x Dual-Chamber Cluster (SMT2020 Benchmark Derived)",
+  "horizon_min": 720,
+  "priority_weights": {
+    "SuperHot": 10,
+    "Hot": 5,
+    "Normal": 1
+  },
+  "reroute_penalty_scaled": 15,
+  "chambers": [
+    {
+      "chamber_id": "ETCH-01:CH-A",
+      "tool_id": "ETCH-01",
+      "sub_chamber": "CH-A",
+      "role": "Trench/Via Workhorse",
+      "qualified_recipes": ["RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_VIA"]
+    },
+    {
+      "chamber_id": "ETCH-01:CH-B",
+      "tool_id": "ETCH-01",
+      "sub_chamber": "CH-B",
+      "role": "High-Sensitivity Gate/Si Certified",
+      "qualified_recipes": ["RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_GATE"]
+    },
+    {
+      "chamber_id": "ETCH-02:CH-A",
+      "tool_id": "ETCH-02",
+      "sub_chamber": "CH-A",
+      "role": "High-Sensitivity Gate/Si Certified",
+      "qualified_recipes": ["RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_GATE"]
+    },
+    {
+      "chamber_id": "ETCH-02:CH-B",
+      "tool_id": "ETCH-02",
+      "sub_chamber": "CH-B",
+      "role": "Fluorocarbon Via/BARC Dedicated",
+      "qualified_recipes": ["RCP_ETCH_BARC", "RCP_ETCH_VIA"]
+    },
+    {
+      "chamber_id": "ETCH-03:CH-A",
+      "tool_id": "ETCH-03",
+      "sub_chamber": "CH-A",
+      "role": "Trench/Via Workhorse",
+      "qualified_recipes": ["RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_VIA"]
+    },
+    {
+      "chamber_id": "ETCH-03:CH-B",
+      "tool_id": "ETCH-03",
+      "sub_chamber": "CH-B",
+      "role": "Golden Full-Matrix Flagship Chamber",
+      "qualified_recipes": ["RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_GATE", "RCP_ETCH_VIA"]
+    }
+  ],
+  "recipes": {
+    "RCP_ETCH_BARC": {
+      "recipe_id": "RCP_ETCH_BARC",
+      "display_name": "Bottom Anti-Reflective Coating Open Etch",
+      "chemistry": "CF4/O2/Ar",
+      "default_duration_min": 45,
+      "sensitivity_tier": "standard",
+      "qualified_chambers": [
+        "ETCH-01:CH-A",
+        "ETCH-01:CH-B",
+        "ETCH-02:CH-A",
+        "ETCH-02:CH-B",
+        "ETCH-03:CH-A",
+        "ETCH-03:CH-B"
+      ]
+    },
+    "RCP_ETCH_SI": {
+      "recipe_id": "RCP_ETCH_SI",
+      "display_name": "Shallow Trench Silicon Main Etch",
+      "chemistry": "Cl2/HBr/O2",
+      "default_duration_min": 65,
+      "sensitivity_tier": "medium",
+      "qualified_chambers": [
+        "ETCH-01:CH-A",
+        "ETCH-01:CH-B",
+        "ETCH-02:CH-A",
+        "ETCH-03:CH-A",
+        "ETCH-03:CH-B"
+      ]
+    },
+    "RCP_ETCH_VIA": {
+      "recipe_id": "RCP_ETCH_VIA",
+      "display_name": "High-Aspect-Ratio Dielectric Via Etch",
+      "chemistry": "C4F8/CF4/Ar/O2",
+      "default_duration_min": 75,
+      "sensitivity_tier": "high",
+      "qualified_chambers": [
+        "ETCH-01:CH-A",
+        "ETCH-02:CH-B",
+        "ETCH-03:CH-A",
+        "ETCH-03:CH-B"
+      ]
+    },
+    "RCP_ETCH_GATE": {
+      "recipe_id": "RCP_ETCH_GATE",
+      "display_name": "Critical Metal/Poly Gate Precision Etch",
+      "chemistry": "BCl3/Cl2/HBr/He",
+      "default_duration_min": 85,
+      "sensitivity_tier": "critical_gate",
+      "qualified_chambers": [
+        "ETCH-01:CH-B",
+        "ETCH-02:CH-A",
+        "ETCH-03:CH-B"
+      ]
+    }
+  },
+  "qualification_matrix": {
+    "RCP_ETCH_BARC": {
+      "ETCH-01:CH-A": true,
+      "ETCH-01:CH-B": true,
+      "ETCH-02:CH-A": true,
+      "ETCH-02:CH-B": true,
+      "ETCH-03:CH-A": true,
+      "ETCH-03:CH-B": true
+    },
+    "RCP_ETCH_SI": {
+      "ETCH-01:CH-A": true,
+      "ETCH-01:CH-B": true,
+      "ETCH-02:CH-A": true,
+      "ETCH-02:CH-B": false,
+      "ETCH-03:CH-A": true,
+      "ETCH-03:CH-B": true
+    },
+    "RCP_ETCH_VIA": {
+      "ETCH-01:CH-A": true,
+      "ETCH-01:CH-B": false,
+      "ETCH-02:CH-A": false,
+      "ETCH-02:CH-B": true,
+      "ETCH-03:CH-A": true,
+      "ETCH-03:CH-B": true
+    },
+    "RCP_ETCH_GATE": {
+      "ETCH-01:CH-A": false,
+      "ETCH-01:CH-B": true,
+      "ETCH-02:CH-A": true,
+      "ETCH-02:CH-B": false,
+      "ETCH-03:CH-A": false,
+      "ETCH-03:CH-B": true
+    }
+  },
+  "setup_matrix_min": {
+    "RCP_ETCH_BARC": {
+      "RCP_ETCH_BARC": 0,
+      "RCP_ETCH_SI": 10,
+      "RCP_ETCH_VIA": 10,
+      "RCP_ETCH_GATE": 20
+    },
+    "RCP_ETCH_SI": {
+      "RCP_ETCH_BARC": 10,
+      "RCP_ETCH_SI": 0,
+      "RCP_ETCH_VIA": 15,
+      "RCP_ETCH_GATE": 15
+    },
+    "RCP_ETCH_VIA": {
+      "RCP_ETCH_BARC": 10,
+      "RCP_ETCH_SI": 15,
+      "RCP_ETCH_VIA": 0,
+      "RCP_ETCH_GATE": 20
+    },
+    "RCP_ETCH_GATE": {
+      "RCP_ETCH_BARC": 10,
+      "RCP_ETCH_SI": 10,
+      "RCP_ETCH_VIA": 15,
+      "RCP_ETCH_GATE": 0
+    }
+  }
+}

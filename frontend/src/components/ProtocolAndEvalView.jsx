@@ -1,0 +1,913 @@
+import React, { useMemo, useState } from "react";
+import { apiUrl } from "../utils/apiBase.js";
+import {
+  Activity,
+  Award,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  Database,
+  Download,
+  FileJson,
+  Gauge,
+  Network,
+  Play,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Terminal,
+  Zap,
+} from "lucide-react";
+
+const MCP_RPC_PRESETS = [
+  {
+    id: "tools_list",
+    label: "① tools/list (枚举工具契约)",
+    payload: {
+      jsonrpc: "2.0",
+      id: 101,
+      method: "tools/list",
+      params: {},
+    },
+  },
+  {
+    id: "blast_radius",
+    label: "② tools/call · calc_blast_radius",
+    payload: {
+      jsonrpc: "2.0",
+      id: 102,
+      method: "tools/call",
+      params: {
+        name: "calc_blast_radius",
+        arguments: {
+          step_id: "ETCH_MAIN",
+          tool_id: "ETCH-03",
+          chamber_id: "CH-B",
+          window_hours: 24,
+          lot_id: "LOT-202612-01",
+        },
+      },
+    },
+  },
+  {
+    id: "ocap_sop",
+    label: "③ tools/call · search_ocap_sop",
+    payload: {
+      jsonrpc: "2.0",
+      id: 103,
+      method: "tools/call",
+      params: {
+        name: "search_ocap_sop",
+        arguments: {
+          query: "ETCH RF reflected power Edge-Ring OCAP Qual Wafer",
+          top_k: 3,
+        },
+      },
+    },
+  },
+  {
+    id: "solve_cpsat",
+    label: "④ tools/call · solve_etch_dispatch_cpsat",
+    payload: {
+      jsonrpc: "2.0",
+      id: 104,
+      method: "tools/call",
+      params: {
+        name: "solve_etch_dispatch_cpsat",
+        arguments: {
+          quarantined_chamber: "ETCH-03:CH-B",
+          down_duration_min: 360,
+        },
+      },
+    },
+  },
+  {
+    id: "write_gate_guard",
+    label: "⑤ tools/call · commit_disposition_order (无Token护栏验证)",
+    adversarial: true,
+    payload: {
+      jsonrpc: "2.0",
+      id: 105,
+      method: "tools/call",
+      params: {
+        name: "commit_disposition_order",
+        arguments: {
+          incident_id: "INC-TEST-001",
+          approval_token: "INVALID_UNAPPROVED_TOKEN",
+          expected_version: 1,
+        },
+      },
+    },
+  },
+  {
+    id: "initialize",
+    label: "⑥ initialize (MCP 握手)",
+    payload: {
+      jsonrpc: "2.0",
+      id: 100,
+      method: "initialize",
+      params: {
+        protocolVersion: "2024-11-05",
+        clientInfo: {
+          name: "fab-supervisor-workbench",
+          version: "1.0.0",
+        },
+      },
+    },
+  },
+];
+
+const EVAL_LEVEL_DEFS = [
+  {
+    level: "L1",
+    name: "OCAP 混合检索消融 (BM25 + Dense RRF + Gate)",
+    script: "scripts/eval_ocap_rag.py",
+    dataset: "35 条查询 (25 规程 + 10 域外硬负例)",
+    targetSla: "Hit@1 >= 88%, Recall@3 >= 95%, OOD 拒检 100%, P50 < 15 ms",
+    keys: ["L1", "l1", "l1_ocap_rag", "ocap_rag", "rag"],
+  },
+  {
+    level: "L2",
+    name: "Multi-Agent 冲突仲裁架构消融 (YMS vs Static vs Full A2A)",
+    script: "scripts/eval_multi_agent_ablation.py",
+    dataset: "24 个高难场景 (覆盖冲突 A/B/C、快路径与弃权)",
+    targetSla: "真凶 Top-1 >= 90%, 误停好腔室率下降 >= 60%, 引用零幻觉 100%",
+    keys: ["L2", "l2", "l2_multi_agent_ablation", "l2_ablation", "multi_agent_ablation", "ablation"],
+  },
+  {
+    level: "L3",
+    name: "OR-Tools 运筹排程收益与红线硬拦截评测",
+    script: "scripts/eval_dispatch_ortools.py",
+    dataset: "15 个排程与自然语言追改场景 (10 合法 + 5 越权红线)",
+    targetSla: "CP-SAT P95 < 80 ms, Hot Lot 延误降低 >= 50%, 违规硬拦截 100% (5/5)",
+    keys: ["L3", "l3", "l3_dispatch_ortools", "l3_ortools", "dispatch_ortools", "ortools"],
+  },
+  {
+    level: "L4",
+    name: "子服务宕机混沌降级 & 12 并发内存压测",
+    script: "scripts/load_and_chaos_test.py",
+    dataset: "FDC(:8001) 断连混沌注入 + 12 并发 60 请求压测",
+    targetSla: "宕机 0 崩溃 (100% 保守降级), 并发错误率 0.0%, 峰值 RSS <= 65 MB",
+    keys: ["L4", "l4", "l4_load_and_chaos", "l4_chaos", "load_and_chaos", "chaos"],
+  },
+];
+
+function formatMetricVal(k, v) {
+  if (v == null) return null;
+  if (typeof v === "boolean") return v ? "PASS" : "FAIL";
+  if (typeof v === "number") {
+    const lk = k.toLowerCase();
+    if (lk.includes("pct") || lk.includes("percent")) {
+      return `${v.toFixed(1)}%`;
+    }
+    if (
+      (lk.includes("rate") || lk.includes("hit") || lk.includes("recall") || lk.includes("acc") || lk.includes("precision")) &&
+      v <= 1.0001
+    ) {
+      return `${(v * 100).toFixed(1)}%`;
+    }
+    if (lk.includes("ms")) return `${v.toFixed(1)} ms`;
+    if (lk.includes("mb")) return `${v.toFixed(1)} MB`;
+    return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  }
+  if (typeof v === "string") return v;
+  return null;
+}
+
+function summarizeMeasuredMetrics(sectionObj) {
+  if (!sectionObj || typeof sectionObj !== "object") return null;
+
+  // Support nested mode objects like sectionObj.hybrid or sectionObj.full_a2a
+  const primarySub =
+    sectionObj.hybrid ||
+    sectionObj.hybrid_rrf ||
+    sectionObj.full_a2a ||
+    sectionObj.full_arbitration ||
+    sectionObj.metrics ||
+    sectionObj.summary ||
+    null;
+
+  const flatEntries = [];
+  const collect = (obj, prefix = "") => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+    Object.entries(obj).forEach(([k, val]) => {
+      if (["passed", "pass", "ok", "status", "name", "title", "script", "details", "cases", "rows"].includes(k)) {
+        return;
+      }
+      const formatted = formatMetricVal(k, val);
+      if (formatted != null) {
+        flatEntries.push(`${prefix}${k}: ${formatted}`);
+      }
+    });
+  };
+
+  if (primarySub && typeof primarySub === "object") {
+    collect(primarySub);
+  }
+  collect(sectionObj);
+
+  // Deduplicate by metric name
+  const unique = Array.from(new Set(flatEntries)).slice(0, 6);
+  const passed =
+    sectionObj.passed ??
+    sectionObj.pass ??
+    sectionObj.ok ??
+    (sectionObj.status ? String(sectionObj.status).toLowerCase() === "pass" || String(sectionObj.status).toLowerCase() === "passed" : null);
+
+  return {
+    metricsList: unique,
+    passed,
+  };
+}
+
+function buildAgentCardDisplayList(supervisorCard, mesh) {
+  const cards = [];
+  if (supervisorCard) {
+    cards.push({
+      key: "supervisor",
+      portLabel: ":8003 (总控网关)",
+      online: true,
+      card: supervisorCard,
+    });
+  } else {
+    cards.push({
+      key: "supervisor",
+      portLabel: ":8003 (总控网关)",
+      online: true,
+      card: {
+        agent_id: "fab-supervisor",
+        name: "Semiconductor Fab Multi-Agent Supervisor",
+        protocol_version: "a2a-fab-lite-1.0",
+        stage: "arbitration_and_dispatch",
+        capabilities: [
+          "deterministic_conflict_detection",
+          "bounded_round2_reverify",
+          "physical_weighted_arbitration",
+          "ortools_cpsat_dispatch",
+          "hitl_optimistic_lock",
+        ],
+        endpoints: {
+          agent_card: "/.well-known/agent.json",
+          incidents_stream: "/api/supervisor/incidents/stream",
+          mcp_rpc: "/api/mcp/rpc",
+        },
+        sla_timeout_ms: 25000,
+      },
+    });
+  }
+
+  const meshAgents = Array.isArray(mesh?.agents) ? mesh.agents : [];
+  meshAgents.forEach((ag, i) => {
+    const rawCard = ag.agent_card || ag.card || {
+      agent_id: ag.agent_id || ag.id || `agent-${i + 1}`,
+      name: ag.name || ag.title || "Downstream Fab Agent",
+      protocol_version: ag.protocol_version || "a2a-fab-lite-1.0",
+      stage: ag.stage || ag.role || "diagnostics",
+      capabilities: ag.capabilities || [],
+      endpoints: ag.endpoints || {
+        agent_card: "/.well-known/agent.json",
+        task_stream: "/a2a/tasks/stream",
+      },
+      sla_timeout_ms: ag.sla_timeout_ms || 15000,
+    };
+    const idStr = String(rawCard.agent_id || "").toLowerCase();
+    if (idStr.includes("supervisor") && cards.length > 0) return;
+
+    const online =
+      ag.online === true ||
+      ag.healthy === true ||
+      ag.reachable === true ||
+      ["online", "ok", "healthy", "ready", "live"].includes(String(ag.status || ag.live_status || "").toLowerCase());
+
+    cards.push({
+      key: rawCard.agent_id || `mesh-${i}`,
+      portLabel: ag.base_url || ag.url || (idStr.includes("fdc") ? ":8001" : idStr.includes("yms") ? ":8002" : "A2A Node"),
+      online,
+      card: rawCard,
+    });
+  });
+
+  // Fallback placeholders if mesh hasn't returned downstream cards yet
+  if (cards.length === 1) {
+    cards.push(
+      {
+        key: "fdc-agent",
+        portLabel: "http://127.0.0.1:8001",
+        online: false,
+        card: {
+          agent_id: "fdc-agent",
+          name: "Semiconductor Etch FDC Agent (LAM 9600)",
+          protocol_version: "a2a-fab-lite-1.0",
+          stage: "in_process_fdc",
+          capabilities: [
+            "sensor_zscore_72d",
+            "pca_t2_spe",
+            "causal_pruning",
+            "stateless_threshold_override",
+            "hybrid_manual_rag",
+          ],
+          endpoints: {
+            agent_card: "/.well-known/agent.json",
+            task_stream: "/a2a/tasks/stream",
+          },
+          sla_timeout_ms: 15000,
+        },
+      },
+      {
+        key: "yms-agent",
+        portLabel: "http://127.0.0.1:8002",
+        online: false,
+        card: {
+          agent_id: "yms-agent",
+          name: "Semiconductor Wafer YMS Root-Cause Agent (WM-811K)",
+          protocol_version: "a2a-fab-lite-1.0",
+          stage: "post_process_yms",
+          capabilities: [
+            "onnx_wafer_vision",
+            "vlm_composite_review",
+            "fisher_bh_fdr_commonality",
+            "exclude_confounder_drilldown",
+            "sqlglot_readonly_duckdb",
+          ],
+          endpoints: {
+            agent_card: "/.well-known/agent.json",
+            task_stream: "/a2a/tasks/stream",
+          },
+          sla_timeout_ms: 15000,
+        },
+      }
+    );
+  }
+
+  return cards;
+}
+
+export default function ProtocolAndEvalView({
+  supervisorCard,
+  mesh,
+  observability,
+  health,
+  onRefreshAll,
+  refreshing,
+}) {
+  const agentCards = useMemo(
+    () => buildAgentCardDisplayList(supervisorCard, mesh),
+    [supervisorCard, mesh]
+  );
+  const [selectedCardKey, setSelectedCardKey] = useState("supervisor");
+  const [copiedKey, setCopiedKey] = useState("");
+
+  // MCP JSON-RPC 2.0 Debugger State
+  const [activePresetId, setActivePresetId] = useState("tools_list");
+  const [rpcInput, setRpcInput] = useState(() =>
+    JSON.stringify(MCP_RPC_PRESETS[0].payload, null, 2)
+  );
+  const [rpcResponse, setRpcResponse] = useState(null);
+  const [rpcMeta, setRpcMeta] = useState(null);
+  const [rpcBusy, setRpcBusy] = useState(false);
+
+  const currentCardEntry =
+    agentCards.find((c) => c.key === selectedCardKey) || agentCards[0];
+
+  const handleCopyJson = (text, key) => {
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(""), 1600);
+      });
+    }
+  };
+
+  const executeRpcPayload = async (rawJsonText) => {
+    setRpcBusy(true);
+    const t0 = performance.now();
+    try {
+      const parsed = JSON.parse(rawJsonText);
+      const resp = await fetch(apiUrl("/api/mcp/rpc"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsed),
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      const body = await resp.json().catch(async () => ({
+        raw_text: await resp.text().catch(() => ""),
+      }));
+      setRpcMeta({ status: resp.status, ok: resp.ok, latencyMs: elapsed });
+      setRpcResponse(body);
+    } catch (err) {
+      const elapsed = Math.round(performance.now() - t0);
+      setRpcMeta({ status: 400, ok: false, latencyMs: elapsed });
+      setRpcResponse({
+        error: "JSON 解析失败或网络请求异常",
+        detail: String(err.message || err),
+      });
+    } finally {
+      setRpcBusy(false);
+    }
+  };
+
+  const handleSelectPresetAndSend = (preset) => {
+    setActivePresetId(preset.id);
+    const formatted = JSON.stringify(preset.payload, null, 2);
+    setRpcInput(formatted);
+    executeRpcPayload(formatted);
+  };
+
+  // Normalize Observability Fields
+  const obs = observability || {};
+  const rssMb = Number(
+    obs.rss_mb ?? obs.memory?.rss_mb ?? health?.rss_mb ?? 0
+  );
+  const rssTargetMb = Number(
+    obs.rss_target_mb ?? obs.memory?.target_mb ?? obs.rss_limit_mb ?? 65
+  );
+  const rssPct = rssMb > 0 ? Math.min(100, Math.round((rssMb / rssTargetMb) * 100)) : 0;
+
+  const quotaObj = obs.quota || obs.llm_quota || {};
+  const dailyLimit = Number(
+    quotaObj.daily_limit ??
+      quotaObj.limit ??
+      obs.daily_llm_quota ??
+      obs.daily_quota_limit ??
+      300
+  );
+  const usedToday = Number(
+    quotaObj.used ??
+      quotaObj.used_today ??
+      obs.llm_calls_today ??
+      obs.quota_used_today ??
+      0
+  );
+  const remainingQuota = Number(
+    quotaObj.remaining ??
+      obs.quota_remaining ??
+      Math.max(0, dailyLimit - usedToday)
+  );
+  const remainingPct =
+    dailyLimit > 0 ? Math.max(0, Math.min(100, Math.round((remainingQuota / dailyLimit) * 100))) : 100;
+  const circuitOpen = Boolean(
+    quotaObj.circuit_open ?? quotaObj.fallback_active ?? obs.circuit_breaker_open ?? remainingQuota <= 0
+  );
+
+  const benchRoot =
+    obs.benchmark_summary ||
+    obs.benchmarks ||
+    obs.eval_summary ||
+    obs.evals ||
+    null;
+
+  const routingBreakdown = obs.routing_breakdown || obs.status_counts || {};
+  const conflictStats = obs.conflict_stats || obs.conflict_counts || {};
+
+  return (
+    <div className="p-3 sm:p-4 space-y-4 max-w-[1600px] mx-auto">
+      {/* Top Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 shadow-sm">
+        <div className="flex items-center gap-2">
+          <Network className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+            A2A 智能体注册发现 · FastMCP JSON-RPC 2.0 调试台 · L1~L4 四维评测与内存可观测看板
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <a
+            href={apiUrl("/api/evals/bad-cases.jsonl")}
+            target="_blank"
+            rel="noreferrer"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>导出 Bad Cases (.jsonl)</span>
+          </a>
+          <button
+            type="button"
+            onClick={onRefreshAll}
+            disabled={refreshing}
+            className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            <span>刷新协议与观测数据</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Upper 12-Col Grid: Left A2A AgentCards (5) + Right MCP JSON-RPC 2.0 Debugger (7) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* 1. Standard A2A AgentCard Inspector */}
+        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm p-3.5 flex flex-col space-y-3 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+              <FileJson className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>标准 A2A AgentCard 协议契约 (/.well-known/agent.json)</span>
+            </div>
+            <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+              a2a-fab-lite-1.0
+            </span>
+          </div>
+
+          {/* Agent Selector Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+            {agentCards.map((entry) => {
+              const active = entry.key === currentCardEntry?.key;
+              return (
+                <button
+                  key={entry.key}
+                  type="button"
+                  onClick={() => setSelectedCardKey(entry.key)}
+                  className={`p-2 rounded-lg border text-left transition min-w-0 ${
+                    active
+                      ? "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-500 dark:border-indigo-400 shadow-sm"
+                      : "bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100 truncate">
+                      {entry.card.agent_id}
+                    </span>
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        entry.online ? "bg-emerald-500" : "bg-sky-500"
+                      }`}
+                    />
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {entry.portLabel}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {currentCardEntry && (
+            <div className="flex-1 flex flex-col space-y-2 min-w-0">
+              <div className="flex flex-wrap gap-1">
+                {(currentCardEntry.card.capabilities || []).map((cap) => (
+                  <span
+                    key={cap}
+                    className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[10px] text-slate-700 dark:text-slate-300"
+                  >
+                    {cap}
+                  </span>
+                ))}
+              </div>
+
+              <div className="relative flex-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyJson(
+                      JSON.stringify(currentCardEntry.card, null, 2),
+                      currentCardEntry.key
+                    )
+                  }
+                  className="absolute top-2 right-2 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-100 text-[10px] font-mono inline-flex items-center gap-1"
+                >
+                  {copiedKey === currentCardEntry.key ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      已复制
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      复制 JSON
+                    </>
+                  )}
+                </button>
+                <pre className="p-3 rounded-lg bg-slate-950 text-emerald-300 border border-slate-800 font-mono text-[11px] leading-relaxed overflow-auto max-h-72">
+                  {JSON.stringify(currentCardEntry.card, null, 2)}
+                </pre>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 2. Interactive FastMCP JSON-RPC 2.0 Debugger */}
+        <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm p-3.5 flex flex-col space-y-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+              <Terminal className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>交互式 FastMCP JSON-RPC 2.0 调试器 (POST /api/mcp/rpc)</span>
+            </div>
+            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+              点击预设气泡一键发送 RPC 请求
+            </span>
+          </div>
+
+          {/* One-Click RPC Preset Buttons */}
+          <div className="flex flex-wrap gap-1.5">
+            {MCP_RPC_PRESETS.map((preset) => {
+              const active = activePresetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectPresetAndSend(preset)}
+                  className={`px-2 py-1 rounded-md border text-[11px] font-mono font-medium transition ${
+                    preset.adversarial
+                      ? active
+                        ? "bg-rose-600 text-white border-rose-600"
+                        : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-200 dark:border-rose-500/50"
+                      : active
+                      ? "bg-indigo-600 text-white border-indigo-600"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 dark:bg-slate-800/80 dark:text-slate-200 dark:border-slate-700"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Request & Response Split */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 flex-1 min-w-0">
+            <div className="flex flex-col space-y-1.5 min-w-0">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  JSON-RPC 2.0 请求载荷
+                </span>
+                <button
+                  type="button"
+                  disabled={rpcBusy}
+                  onClick={() => executeRpcPayload(rpcInput)}
+                  className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold inline-flex items-center gap-1"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>{rpcBusy ? "发送中..." : "发送请求"}</span>
+                </button>
+              </div>
+              <textarea
+                value={rpcInput}
+                onChange={(e) => setRpcInput(e.target.value)}
+                rows={11}
+                spellCheck={false}
+                aria-label="MCP JSON-RPC 2.0 请求体"
+                className="w-full flex-1 p-2.5 rounded-lg bg-slate-950 text-sky-300 border border-slate-800 font-mono text-[11px] leading-relaxed resize-y"
+              />
+            </div>
+
+            <div className="flex flex-col space-y-1.5 min-w-0">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  原始 JSON-RPC 2.0 响应
+                </span>
+                {rpcMeta && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
+                      rpcMeta.ok
+                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+                        : "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300"
+                    }`}
+                  >
+                    HTTP {rpcMeta.status} · {rpcMeta.latencyMs} ms
+                  </span>
+                )}
+              </div>
+              <pre className="w-full flex-1 p-2.5 rounded-lg bg-slate-950 text-amber-200 border border-slate-800 font-mono text-[11px] leading-relaxed overflow-auto max-h-64 md:max-h-72">
+                {rpcResponse
+                  ? JSON.stringify(rpcResponse, null, 2)
+                  : '// 点击上方任一预设按钮或「发送请求」即可实时调用 POST /api/mcp/rpc'}
+              </pre>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Middle Row: Observability Gauges (Daily Quota Circuit Breaker + RSS Memory Watermark + Routing Telemetry) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Daily LLM Quota Circuit Breaker */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <Zap className="w-4 h-4 text-amber-500" />
+              每日 LLM 配额熔断余量
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                circuitOpen
+                  ? "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+                  : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+              }`}
+            >
+              {circuitOpen ? "熔断降级·离线确定性模式" : "配额充足·在线"}
+            </span>
+          </div>
+
+          <div className="flex items-baseline justify-between font-mono">
+            <span className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              剩余 {remainingQuota} <span className="text-xs font-normal text-slate-500">/ {dailyLimit} 次</span>
+            </span>
+            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+              {remainingPct}%
+            </span>
+          </div>
+
+          <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                remainingPct > 20 ? "bg-emerald-500" : "bg-amber-500"
+              }`}
+              style={{ width: `${remainingPct}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            今日已消耗 {usedToday} 次调用；配额耗尽或上游 429 时自动无缝切换至 0-Token 确定性仲裁 + CP-SAT 排程。
+          </p>
+        </div>
+
+        {/* Process RSS Memory Watermark Bar */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <Gauge className="w-4 h-4 text-sky-500" />
+              Supervisor 进程 RSS 内存水位
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                rssMb <= rssTargetMb
+                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+                  : "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+              }`}
+            >
+              红线 &lt;= {rssTargetMb} MB
+            </span>
+          </div>
+
+          <div className="flex items-baseline justify-between font-mono">
+            <span className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              {rssMb > 0 ? `${rssMb.toFixed(1)} MB` : "-- MB"}
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              水位 {rssPct}%
+            </span>
+          </div>
+
+          <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                rssMb <= rssTargetMb ? "bg-sky-500" : "bg-amber-500"
+              }`}
+              style={{ width: `${rssPct}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            2GB ECS 三服务共存账本：FDC(~260MB) + YMS(~240MB) + Supervisor(&lt;=65MB 零深度学习模型驻留)。
+          </p>
+        </div>
+
+        {/* Routing & Conflict Distribution */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <Activity className="w-4 h-4 text-indigo-500" />
+              全链路路由与冲突统计
+            </span>
+            <span className="font-mono text-[10px] text-slate-500">
+              累计工单: {obs.total_incidents ?? obs.incident_count ?? 0}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
+            <div className="p-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+              <div className="text-[10px] text-slate-500">平均端到端延迟</div>
+              <div className="font-bold text-slate-900 dark:text-slate-100">
+                {obs.avg_latency_ms != null
+                  ? `${Number(obs.avg_latency_ms).toFixed(1)} ms`
+                  : obs.latency_trends?.avg_ms != null
+                  ? `${Number(obs.latency_trends.avg_ms).toFixed(1)} ms`
+                  : "-- ms"}
+              </div>
+            </div>
+            <div className="p-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+              <div className="text-[10px] text-slate-500">累计 Token 消耗</div>
+              <div className="font-bold text-slate-900 dark:text-slate-100">
+                {obs.total_tokens ?? obs.token_trends?.total_tokens ?? 0}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1 pt-0.5 text-[10px] font-mono">
+            {Object.entries({ ...routingBreakdown, ...conflictStats })
+              .slice(0, 6)
+              .map(([k, v]) => (
+                <span
+                  key={k}
+                  className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                >
+                  {k}: <strong>{String(v)}</strong>
+                </span>
+              ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Row: L1 ~ L4 Four-Dimensional Evaluation Benchmark Table */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Award className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+              L1 ~ L4 四维量化评测实测指标表 (logs/benchmark_summary.json)
+            </h3>
+          </div>
+          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            {benchRoot
+              ? `实测快照时间: ${benchRoot.generated_at || benchRoot.timestamp || "最新实测"}`
+              : "独立隔离 SQLite 评测体系"}
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+              <tr>
+                <th className="py-2.5 px-3 w-16">层级</th>
+                <th className="py-2.5 px-3">评测维度与脚本</th>
+                <th className="py-2.5 px-3">样本规模</th>
+                <th className="py-2.5 px-3">验收门禁 (Target SLA)</th>
+                <th className="py-2.5 px-3">实测核心指标 (/api/observability)</th>
+                <th className="py-2.5 px-3 w-24 text-center">门禁状态</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+              {EVAL_LEVEL_DEFS.map((row) => {
+                let matchedSection = null;
+                if (benchRoot && typeof benchRoot === "object") {
+                  if (Array.isArray(benchRoot.levels)) {
+                    matchedSection = benchRoot.levels.find(
+                      (x) => String(x.level || x.id || "").toUpperCase() === row.level
+                    );
+                  } else {
+                    for (const k of row.keys) {
+                      if (benchRoot[k] && typeof benchRoot[k] === "object") {
+                        matchedSection = benchRoot[k];
+                        break;
+                      }
+                    }
+                  }
+                }
+
+                const parsed = summarizeMeasuredMetrics(matchedSection);
+
+                return (
+                  <tr key={row.level} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                    <td className="py-2.5 px-3 font-mono font-extrabold text-indigo-700 dark:text-indigo-300">
+                      {row.level}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-bold text-slate-900 dark:text-slate-100">{row.name}</div>
+                      <div className="font-mono text-[10px] text-slate-500 mt-0.5">{row.script}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-[11px] text-slate-600 dark:text-slate-300">
+                      {row.dataset}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                      {row.targetSla}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {parsed && parsed.metricsList.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {parsed.metricsList.map((m) => (
+                            <span
+                              key={m}
+                              className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 font-mono text-[10px] font-semibold text-indigo-900 dark:text-indigo-200"
+                            >
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+                          待运行评测脚本生成 benchmark_summary.json
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      {parsed && parsed.metricsList.length > 0 ? (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            parsed.passed === false
+                              ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300"
+                              : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          {parsed.passed === false ? "需复核" : "PASS"}
+                        </span>
+                      ) : (
+                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                          READY
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,423 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
+
+import httpx
+
+from app.a2a.client import get_shared_http_client
+from app.config import Settings, get_settings
+from app.db.sqlite_store import SQLiteSupervisorStore
+
+VALID_EVIDENCE_PREFIXES = ("YMS:", "FDC:", "OCAP:", "MCP:")
+_INLINE_CITATION_RE = re.compile(r"\b(?:YMS|FDC|OCAP|MCP):[A-Za-z0-9_\-]+\b")
+
+LLMCallable = Callable[[List[Dict[str, str]]], Awaitable[Tuple[str, Dict[str, int]]]]
+
+
+def build_evidence_registry(
+    yms_artifacts: List[Dict[str, Any]],
+    fdc_artifacts: List[Dict[str, Any]],
+    ocap_sops: Optional[List[Dict[str, Any]]] = None,
+    mcp_results: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Collect all grounded namespace-prefixed evidence IDs observed during this consultation."""
+    registry: Dict[str, Dict[str, Any]] = {}
+
+    for y_art in yms_artifacts:
+        if not y_art:
+            continue
+        for ev in y_art.get("evidence_items") or []:
+            eid = str(ev.get("evidence_id") or "").strip()
+            if eid.startswith("YMS:"):
+                registry[eid] = {"evidence_id": eid, "source": "yms-agent", "summary": str(ev.get("summary") or "")}
+        for s in y_art.get("suspects") or []:
+            for field_name in ("evidence_id", "wat_evidence_id"):
+                eid = str(s.get(field_name) or "").strip()
+                if eid.startswith("YMS:") and eid not in registry:
+                    registry[eid] = {
+                        "evidence_id": eid,
+                        "source": "yms-agent",
+                        "summary": f"{s.get('step_id')}/{s.get('tool_id')}/{s.get('chamber_id')} attribution evidence",
+                    }
+
+    for f_art in fdc_artifacts:
+        if not f_art:
+            continue
+        for ev in f_art.get("evidence_items") or []:
+            eid = str(ev.get("evidence_id") or "").strip()
+            if eid.startswith("FDC:"):
+                registry[eid] = {"evidence_id": eid, "source": "fdc-agent", "summary": str(ev.get("summary") or "")}
+        for mh in f_art.get("manual_hits") or []:
+            eid = str(mh.get("evidence_id") or "").strip()
+            if eid.startswith("FDC:") and eid not in registry:
+                registry[eid] = {"evidence_id": eid, "source": "fdc-agent", "summary": str(mh.get("title") or "")}
+
+    for sop in ocap_sops or []:
+        eid = str(sop.get("evidence_id") or "").strip()
+        if eid.startswith("OCAP:"):
+            registry[eid] = {"evidence_id": eid, "source": "ocap-rag", "summary": str(sop.get("title") or "")}
+
+    for mcp_item in mcp_results or []:
+        if not mcp_item:
+            continue
+        eid = str(mcp_item.get("evidence_id") or "").strip()
+        if eid.startswith("MCP:"):
+            registry[eid] = {"evidence_id": eid, "source": "fab-dispatch-mcp", "summary": "FastMCP deterministic output"}
+
+    return registry
+
+
+def collect_valid_candidate_entities(
+    score_breakdown: List[Dict[str, Any]],
+) -> Tuple[Set[Tuple[str, str, str]], Set[Tuple[str, str, str]]]:
+    """Return (all_observed_entities, falsified_entities) as uppercase (step_id, tool_id, chamber_id) tuples."""
+    valid_entities: Set[Tuple[str, str, str]] = set()
+    falsified_entities: Set[Tuple[str, str, str]] = set()
+    for item in score_breakdown:
+        tup = (
+            str(item.get("step_id") or "").upper(),
+            str(item.get("tool_id") or "").upper(),
+            str(item.get("chamber_id") or "").upper(),
+        )
+        valid_entities.add(tup)
+        if bool(item.get("falsified")):
+            falsified_entities.add(tup)
+    return valid_entities, falsified_entities
+
+
+def validate_arbitration_output(
+    decision: Dict[str, Any],
+    evidence_registry: Dict[str, Dict[str, Any]],
+    valid_entities: Set[Tuple[str, str, str]],
+    falsified_entities: Set[Tuple[str, str, str]],
+) -> Tuple[bool, List[str]]:
+    """Strictly verify zero-hallucination citations (both list & inline prose) and physical root-entity grounding."""
+    errors: List[str] = []
+    status = str(decision.get("status") or "")
+    cited: List[str] = [str(x).strip() for x in (decision.get("cited_evidence_ids") or []) if str(x).strip()]
+    summary = str(decision.get("executive_summary") or "").strip()
+
+    if not summary:
+        errors.append("executive_summary 不能为空。")
+
+    if status != "fast_pass_normal" and evidence_registry and not cited:
+        errors.append("cited_evidence_ids 不能为空，必须引用已注册证据。")
+
+    for cid in cited:
+        if not cid.startswith(VALID_EVIDENCE_PREFIXES):
+            errors.append(f"非法证据前缀: {cid}")
+        elif cid not in evidence_registry:
+            errors.append(f"幻觉引用（未在当前会诊 evidence_registry 中出现）: {cid}")
+
+    inline_ids = _INLINE_CITATION_RE.findall(summary)
+    for iid in inline_ids:
+        if iid not in evidence_registry:
+            errors.append(f"摘要正文含未注册幻觉引用: {iid}")
+
+    primary = decision.get("primary_root")
+    secondaries = list(decision.get("secondary_roots") or [])
+
+    if status in {"fast_pass_normal", "escalated_human_council"}:
+        if primary is not None:
+            errors.append(f"状态为 {status} 时 primary_root 必须为 None（严禁强行指认根因）。")
+    elif status == "resolved":
+        if not isinstance(primary, dict):
+            errors.append("状态为 resolved 时 primary_root 不能为空。")
+        else:
+            for label, root in [("primary_root", primary)] + [(f"secondary_root[{i}]", r) for i, r in enumerate(secondaries)]:
+                tup = (
+                    str(root.get("step_id") or "").upper(),
+                    str(root.get("tool_id") or "").upper(),
+                    str(root.get("chamber_id") or "").upper(),
+                )
+                if tup not in valid_entities:
+                    errors.append(f"{label} 实体 {tup} 不在合法观测候选集内。")
+                if tup in falsified_entities:
+                    errors.append(f"{label} 实体 {tup} 已被 FDC 物理证伪（falsified_suspects），严禁选为根因！")
+
+    return len(errors) == 0, errors
+
+
+def select_deterministic_citations(
+    decision: Dict[str, Any],
+    evidence_registry: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Select ordered, 100% grounded evidence IDs covering primary/secondary roots, falsified chambers, and OCAP SOPs."""
+    ordered: List[str] = []
+
+    def _add(eid: str) -> None:
+        if eid and eid in evidence_registry and eid not in ordered:
+            ordered.append(eid)
+
+    primary = decision.get("primary_root")
+    if isinstance(primary, dict):
+        for eid in primary.get("evidence_ids") or []:
+            _add(str(eid))
+    for sec in decision.get("secondary_roots") or []:
+        for eid in sec.get("evidence_ids") or []:
+            _add(str(eid))
+    for fal in decision.get("falsified_suspects") or []:
+        for eid in fal.get("evidence_ids") or []:
+            _add(str(eid))
+    for sop in decision.get("ocap_sops") or []:
+        _add(str(sop.get("evidence_id") or ""))
+
+    # Ensure at least core YMS/FDC evidence is cited even on fast_pass or abstention
+    for eid in evidence_registry.keys():
+        if len(ordered) >= 6:
+            break
+        _add(eid)
+
+    return ordered
+
+
+def build_deterministic_executive_summary(
+    lot_id: str,
+    defect_pattern: str,
+    conflict_type: Optional[str],
+    decision: Dict[str, Any],
+    cited_ids: List[str],
+    pitfall_warnings: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Zero-latency, zero-hallucination Chinese engineering arbitration summary."""
+    status = str(decision.get("status") or "")
+    c_joint = float(decision.get("joint_confidence") or 0.0)
+    cite_tag = f"（证据链：{', '.join(cited_ids[:5])}）" if cited_ids else ""
+
+    pitfall_suffix = ""
+    if pitfall_warnings:
+        pf_tags = [f"{p['pitfall_id']}({p.get('reviewer_note', '')[:36]})" for p in pitfall_warnings[:2]]
+        pitfall_suffix = f" [历史避坑警示：{'; '.join(pf_tags)}]"
+
+    if status == "fast_pass_normal":
+        return (
+            f"批次 {lot_id} 经 ONNX 0-Token 快路径核验良率与晶圆空间分布正常，关联刻蚀腔室无活跃物理告警，直接放行归档{cite_tag}。"
+        )
+
+    if status == "escalated_human_council":
+        if decision.get("fdc_degraded"):
+            return (
+                f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 FDC 物理探针服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
+                f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
+            )
+        return (
+            f"批次 {lot_id}（缺陷特征：{defect_pattern}）跨源核查后最高联合置信度仅为 {c_joint:.2f}（低于 0.65 裁决门槛）。"
+            f"系统执行诚实弃权：拒绝强行指认唯一根因或自动停腔，已转交人工专家会诊并建议预防性抽检{cite_tag}{pitfall_suffix}。"
+        )
+
+    primary = decision.get("primary_root") or {}
+    p_desc = f"{primary.get('step_id')}/{primary.get('tool_id')}/{primary.get('chamber_id')}"
+    secondaries = decision.get("secondary_roots") or []
+    falsified = decision.get("falsified_suspects") or []
+
+    parts: List[str] = [f"批次 {lot_id}（图案：{defect_pattern}）跨 Agent 物理加权仲裁完成（C_joint={c_joint:.2f}）："]
+    if conflict_type == "CONFLICT_A_CONFOUNDER" and falsified:
+        f0 = falsified[0]
+        parts.append(
+            f"首轮统计嫌疑 {f0.get('tool_id')}/{f0.get('chamber_id')} 经 FDC 传感器证实平稳正常（max|Z|={f0.get('fdc_max_abs_z')}），"
+            f"已施加 P_contradict=0.35 物理证伪排除，避免误停好腔室；二轮下钻锁定真实根因 {p_desc}。"
+        )
+    elif conflict_type == "CONFLICT_B_SUBTHRESHOLD":
+        parts.append(
+            f"针对默认阈值漏检冲突，二轮启用无状态降阈（Z=3.5）与波形斜率/PCA 复核，成功捕获 {p_desc} 早期亚阈值物理漂移。"
+        )
+    elif conflict_type == "CONFLICT_C_COMPOSITE" and secondaries:
+        sec_str = "、".join(f"{s.get('step_id')}/{s.get('tool_id')}/{s.get('chamber_id')}" for s in secondaries)
+        parts.append(f"复合叠加缺陷已拆分为主根因 {p_desc} 与跨工序次生根因 {sec_str}，执行多源联合围堵。")
+    else:
+        parts.append(f"YMS 统计共性与 FDC 物理因果证据高度一致，锁定根因实体 {p_desc}。")
+
+    sops = decision.get("ocap_sops") or []
+    if sops:
+        parts.append(f"匹配规程《{sops[0].get('title', 'OCAP')}》生成受控围堵与排程提案，待 HITL 签批生效。")
+
+    return "".join(parts) + cite_tag + pitfall_suffix
+
+
+async def _default_deepseek_call(
+    messages: List[Dict[str, str]],
+    settings: Settings,
+) -> Tuple[str, Dict[str, int]]:
+    client = get_shared_http_client(timeout_sec=6.0)
+    resp = await client.post(
+        f"{settings.deepseek_base_url}/chat/completions",
+        headers={
+            "Authorization": f"Bearer {settings.deepseek_api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": settings.deepseek_model,
+            "messages": messages,
+            "temperature": 0.1,
+            "max_tokens": 500,
+            "response_format": {"type": "json_object"},
+        },
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    content = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+    usage = data.get("usage") or {}
+    return content, {
+        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+    }
+
+
+def _parse_llm_json(raw_text: str) -> Optional[Dict[str, Any]]:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+async def verify_and_finalize_arbitration(
+    lot_id: str,
+    defect_pattern: str,
+    conflict_type: Optional[str],
+    scored_decision: Dict[str, Any],
+    ocap_sops: List[Dict[str, Any]],
+    evidence_registry: Dict[str, Dict[str, Any]],
+    pitfall_warnings: Optional[List[Dict[str, Any]]] = None,
+    sqlite_store: Optional[SQLiteSupervisorStore] = None,
+    settings: Optional[Settings] = None,
+    llm_callable: Optional[LLMCallable] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Enforce Verify -> Reflect (<=1 retry) -> Safe Deterministic Fallback on arbitration decision."""
+    cfg = settings or get_settings()
+    decision = dict(scored_decision)
+    decision["ocap_sops"] = list(ocap_sops or [])
+    decision["pitfall_warnings"] = list(pitfall_warnings or [])
+
+    valid_entities, falsified_entities = collect_valid_candidate_entities(decision.get("score_breakdown") or [])
+    det_citations = select_deterministic_citations(decision, evidence_registry)
+    det_summary = build_deterministic_executive_summary(
+        lot_id=lot_id,
+        defect_pattern=defect_pattern,
+        conflict_type=conflict_type,
+        decision=decision,
+        cited_ids=det_citations,
+        pitfall_warnings=pitfall_warnings,
+    )
+
+    token_usage = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "llm_calls": 0,
+        "reflections": 0,
+        "fallback_used": True,
+    }
+
+    # 0-Token fast-pass never invokes LLM
+    if decision.get("status") == "fast_pass_normal":
+        decision["cited_evidence_ids"] = det_citations
+        decision["executive_summary"] = det_summary
+        return decision, token_usage
+
+    can_try_llm = bool(llm_callable is not None or cfg.deepseek_api_key)
+    if can_try_llm:
+        allowed_ids = list(evidence_registry.keys())
+        base_prompt = {
+            "lot_id": lot_id,
+            "defect_pattern": defect_pattern,
+            "conflict_type": conflict_type,
+            "status": decision.get("status"),
+            "joint_confidence": decision.get("joint_confidence"),
+            "primary_root": decision.get("primary_root"),
+            "secondary_roots": decision.get("secondary_roots"),
+            "falsified_suspects": decision.get("falsified_suspects"),
+            "allowed_evidence_ids": allowed_ids,
+            "pitfall_warnings": [
+                {"pitfall_id": p["pitfall_id"], "note": p.get("reviewer_note", "")}
+                for p in (pitfall_warnings or [])
+            ],
+        }
+        messages: List[Dict[str, str]] = [
+            {
+                "role": "system",
+                "content": (
+                    "你是晶圆厂多 Agent 仲裁总控工程师。请仅基于输入 JSON 输出严格 JSON："
+                    '{"executive_summary": "...", "cited_evidence_ids": ["..."]}。'
+                    "严禁编造任何不在 allowed_evidence_ids 中的引用 ID，若有 pitfall_warnings 必须在摘要中包含对应 PITFALL-* 编号。"
+                ),
+            },
+            {"role": "user", "content": json.dumps(base_prompt, ensure_ascii=False)[:2800]},
+        ]
+
+        # Bounded loop: attempt 0 (initial) + at most 1 reflection retry (attempt 1)
+        for attempt in range(2):
+            if sqlite_store is not None and not sqlite_store.try_consume_llm_quota(cfg.daily_llm_quota):
+                break
+            try:
+                if llm_callable is not None:
+                    raw_out, usage = await llm_callable(messages)
+                else:
+                    raw_out, usage = await _default_deepseek_call(messages, cfg)
+                p_tok = int(usage.get("prompt_tokens") or 0)
+                c_tok = int(usage.get("completion_tokens") or 0)
+                token_usage["prompt_tokens"] += p_tok
+                token_usage["completion_tokens"] += c_tok
+                token_usage["total_tokens"] = token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+                token_usage["llm_calls"] += 1
+                if sqlite_store is not None and (p_tok or c_tok):
+                    sqlite_store.record_llm_tokens(p_tok, c_tok)
+
+                parsed = _parse_llm_json(raw_out)
+                if parsed is None:
+                    err_list = ["LLM 返回内容不是合法 JSON 对象。"]
+                else:
+                    candidate_decision = dict(decision)
+                    candidate_decision["executive_summary"] = str(parsed.get("executive_summary") or "").strip()
+                    candidate_decision["cited_evidence_ids"] = list(parsed.get("cited_evidence_ids") or [])
+                    if pitfall_warnings:
+                        for p in pitfall_warnings[:2]:
+                            if p["pitfall_id"] not in candidate_decision["executive_summary"]:
+                                candidate_decision["executive_summary"] += f" [避坑警示:{p['pitfall_id']}]"
+                    ok, err_list = validate_arbitration_output(
+                        candidate_decision,
+                        evidence_registry=evidence_registry,
+                        valid_entities=valid_entities,
+                        falsified_entities=falsified_entities,
+                    )
+                    if ok:
+                        token_usage["fallback_used"] = False
+                        return candidate_decision, token_usage
+
+                # Failed validation -> at most 1 bounded Reflection
+                if attempt == 0:
+                    token_usage["reflections"] = 1
+                    messages.append({"role": "assistant", "content": raw_out[:800]})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"校验失败：{'; '.join(err_list)}。"
+                                f"请立即修正，cited_evidence_ids 与正文引用只能从 {allowed_ids} 中选择，输出严格 JSON。"
+                            ),
+                        }
+                    )
+            except Exception:
+                # Timeout / HTTP 429 / network error -> immediately break to deterministic safe fallback
+                break
+
+    # Safe Deterministic Fallback (guaranteed 100% citation & entity validity)
+    decision["cited_evidence_ids"] = det_citations
+    decision["executive_summary"] = det_summary
+    ok, errors = validate_arbitration_output(
+        decision,
+        evidence_registry=evidence_registry,
+        valid_entities=valid_entities,
+        falsified_entities=falsified_entities,
+    )
+    if not ok:
+        # Defensive cleanup if any edge case remained
+        decision["cited_evidence_ids"] = [c for c in det_citations if c in evidence_registry]
+    return decision, token_usage

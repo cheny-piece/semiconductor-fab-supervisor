@@ -1,0 +1,19 @@
+services:
+  fab-supervisor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: semiconductor-fab-supervisor
+    ports:
+      - "8003:8003"
+    environment:
+      - APP_HOST=0.0.0.0
+      - APP_PORT=8003
+      - TRANSPORT_MODE=${TRANSPORT_MODE:-snapshot}
+      - FDC_BASE_URL=${FDC_BASE_URL:-http://host.docker.internal:8001}
+      - YMS_BASE_URL=${YMS_BASE_URL:-http://host.docker.internal:8002}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - DAILY_LLM_QUOTA=${DAILY_LLM_QUOTA:-300}
+      - DEMO_PROTECT_DELETE=${DEMO_PROTECT_DELETE:-0}
+    mem_limit: 256m
+    restart: unless-stopped

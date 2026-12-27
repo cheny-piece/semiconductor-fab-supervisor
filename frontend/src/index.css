@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    @apply outline-none ring-2 ring-indigo-500/80 ring-offset-1 ring-offset-white dark:ring-offset-slate-900;
+  }
+}
+
+.gantt-stripe-down {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(239, 68, 68, 0.28),
+    rgba(239, 68, 68, 0.28) 5px,
+    rgba(185, 28, 28, 0.45) 5px,
+    rgba(185, 28, 28, 0.45) 10px
+  );
+}
+
+.dark .gantt-stripe-down {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(239, 68, 68, 0.34),
+    rgba(239, 68, 68, 0.34) 5px,
+    rgba(127, 29, 29, 0.65) 5px,
+    rgba(127, 29, 29, 0.65) 10px
+  );
+}
+
+.gantt-stripe-pm {
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(245, 158, 11, 0.16),
+    rgba(245, 158, 11, 0.16) 4px,
+    rgba(245, 158, 11, 0.3) 4px,
+    rgba(245, 158, 11, 0.3) 8px
+  );
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+.dark ::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}

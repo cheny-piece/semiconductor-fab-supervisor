@@ -1,0 +1,379 @@
+{
+  "scenarios": {
+    "default": {
+      "scenario_id": "default",
+      "description": "15-Lot Etch Cluster WIP Queue with SuperHot/Hot/Normal Mix across 6 Chambers",
+      "lots": [
+        {
+          "lot_id": "LOT-W01",
+          "recipe_id": "RCP_ETCH_GATE",
+          "priority": "SuperHot",
+          "duration_min": 85,
+          "release_min": 0,
+          "due_min": 130,
+          "initial_chamber": "ETCH-03:CH-B",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W02",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Hot",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 165,
+          "initial_chamber": "ETCH-03:CH-B",
+          "wafer_count": 25,
+          "product": "AI-ACCEL-N4"
+        },
+        {
+          "lot_id": "LOT-W03",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Normal",
+          "duration_min": 65,
+          "release_min": 0,
+          "due_min": 330,
+          "initial_chamber": "ETCH-03:CH-B",
+          "wafer_count": 25,
+          "product": "AUTO-MCU-28"
+        },
+        {
+          "lot_id": "LOT-W04",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Hot",
+          "duration_min": 65,
+          "release_min": 0,
+          "due_min": 125,
+          "initial_chamber": "ETCH-03:CH-A",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W05",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Normal",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 210,
+          "initial_chamber": "ETCH-03:CH-A",
+          "wafer_count": 25,
+          "product": "RF-FRONTEND-14"
+        },
+        {
+          "lot_id": "LOT-W06",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 45,
+          "release_min": 10,
+          "due_min": 360,
+          "initial_chamber": "ETCH-03:CH-A",
+          "wafer_count": 25,
+          "product": "CIS-SENSOR-40"
+        },
+        {
+          "lot_id": "LOT-W07",
+          "recipe_id": "RCP_ETCH_GATE",
+          "priority": "SuperHot",
+          "duration_min": 90,
+          "release_min": 0,
+          "due_min": 140,
+          "initial_chamber": "ETCH-02:CH-A",
+          "wafer_count": 25,
+          "product": "AI-ACCEL-N4"
+        },
+        {
+          "lot_id": "LOT-W08",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Normal",
+          "duration_min": 65,
+          "release_min": 10,
+          "due_min": 310,
+          "initial_chamber": "ETCH-02:CH-A",
+          "wafer_count": 25,
+          "product": "AUTO-MCU-28"
+        },
+        {
+          "lot_id": "LOT-W09",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Hot",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 130,
+          "initial_chamber": "ETCH-02:CH-B",
+          "wafer_count": 25,
+          "product": "AI-ACCEL-N4"
+        },
+        {
+          "lot_id": "LOT-W10",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 50,
+          "release_min": 0,
+          "due_min": 290,
+          "initial_chamber": "ETCH-02:CH-B",
+          "wafer_count": 25,
+          "product": "CIS-SENSOR-40"
+        },
+        {
+          "lot_id": "LOT-W11",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Hot",
+          "duration_min": 65,
+          "release_min": 0,
+          "due_min": 125,
+          "initial_chamber": "ETCH-01:CH-A",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W12",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Normal",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 320,
+          "initial_chamber": "ETCH-01:CH-A",
+          "wafer_count": 25,
+          "product": "PMIC-BCD-55"
+        },
+        {
+          "lot_id": "LOT-W13",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 45,
+          "release_min": 15,
+          "due_min": 380,
+          "initial_chamber": "ETCH-01:CH-A",
+          "wafer_count": 25,
+          "product": "CIS-SENSOR-40"
+        },
+        {
+          "lot_id": "LOT-W14",
+          "recipe_id": "RCP_ETCH_GATE",
+          "priority": "Hot",
+          "duration_min": 85,
+          "release_min": 0,
+          "due_min": 140,
+          "initial_chamber": "ETCH-01:CH-B",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W15",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 45,
+          "release_min": 0,
+          "due_min": 300,
+          "initial_chamber": "ETCH-01:CH-B",
+          "wafer_count": 25,
+          "product": "PMIC-BCD-55"
+        }
+      ]
+    },
+    "surge_16": {
+      "scenario_id": "surge_16",
+      "description": "16-Lot Peak Shift WIP Queue with Extra Gate Hot Lot",
+      "lots": [
+        {
+          "lot_id": "LOT-W01",
+          "recipe_id": "RCP_ETCH_GATE",
+          "priority": "SuperHot",
+          "duration_min": 85,
+          "release_min": 0,
+          "due_min": 135,
+          "initial_chamber": "ETCH-03:CH-B",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W02",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Hot",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 170,
+          "initial_chamber": "ETCH-03:CH-B",
+          "wafer_count": 25,
+          "product": "AI-ACCEL-N4"
+        },
+        {
+          "lot_id": "LOT-W03",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Normal",
+          "duration_min": 65,
+          "release_min": 0,
+          "due_min": 340,
+          "initial_chamber": "ETCH-03:CH-B",
+          "wafer_count": 25,
+          "product": "AUTO-MCU-28"
+        },
+        {
+          "lot_id": "LOT-W04",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Hot",
+          "duration_min": 65,
+          "release_min": 0,
+          "due_min": 125,
+          "initial_chamber": "ETCH-03:CH-A",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W05",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Normal",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 220,
+          "initial_chamber": "ETCH-03:CH-A",
+          "wafer_count": 25,
+          "product": "RF-FRONTEND-14"
+        },
+        {
+          "lot_id": "LOT-W06",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 45,
+          "release_min": 10,
+          "due_min": 360,
+          "initial_chamber": "ETCH-03:CH-A",
+          "wafer_count": 25,
+          "product": "CIS-SENSOR-40"
+        },
+        {
+          "lot_id": "LOT-W07",
+          "recipe_id": "RCP_ETCH_GATE",
+          "priority": "SuperHot",
+          "duration_min": 90,
+          "release_min": 0,
+          "due_min": 140,
+          "initial_chamber": "ETCH-02:CH-A",
+          "wafer_count": 25,
+          "product": "AI-ACCEL-N4"
+        },
+        {
+          "lot_id": "LOT-W08",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Normal",
+          "duration_min": 65,
+          "release_min": 10,
+          "due_min": 320,
+          "initial_chamber": "ETCH-02:CH-A",
+          "wafer_count": 25,
+          "product": "AUTO-MCU-28"
+        },
+        {
+          "lot_id": "LOT-W09",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Hot",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 130,
+          "initial_chamber": "ETCH-02:CH-B",
+          "wafer_count": 25,
+          "product": "AI-ACCEL-N4"
+        },
+        {
+          "lot_id": "LOT-W10",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 50,
+          "release_min": 0,
+          "due_min": 290,
+          "initial_chamber": "ETCH-02:CH-B",
+          "wafer_count": 25,
+          "product": "CIS-SENSOR-40"
+        },
+        {
+          "lot_id": "LOT-W11",
+          "recipe_id": "RCP_ETCH_SI",
+          "priority": "Hot",
+          "duration_min": 65,
+          "release_min": 0,
+          "due_min": 125,
+          "initial_chamber": "ETCH-01:CH-A",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W12",
+          "recipe_id": "RCP_ETCH_VIA",
+          "priority": "Normal",
+          "duration_min": 75,
+          "release_min": 0,
+          "due_min": 320,
+          "initial_chamber": "ETCH-01:CH-A",
+          "wafer_count": 25,
+          "product": "PMIC-BCD-55"
+        },
+        {
+          "lot_id": "LOT-W13",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 45,
+          "release_min": 15,
+          "due_min": 380,
+          "initial_chamber": "ETCH-01:CH-A",
+          "wafer_count": 25,
+          "product": "CIS-SENSOR-40"
+        },
+        {
+          "lot_id": "LOT-W14",
+          "recipe_id": "RCP_ETCH_GATE",
+          "priority": "Hot",
+          "duration_min": 85,
+          "release_min": 0,
+          "due_min": 140,
+          "initial_chamber": "ETCH-01:CH-B",
+          "wafer_count": 25,
+          "product": "LOGIC-5NM-CPU"
+        },
+        {
+          "lot_id": "LOT-W15",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 45,
+          "release_min": 0,
+          "due_min": 300,
+          "initial_chamber": "ETCH-01:CH-B",
+          "wafer_count": 25,
+          "product": "PMIC-BCD-55"
+        },
+        {
+          "lot_id": "LOT-W16",
+          "recipe_id": "RCP_ETCH_BARC",
+          "priority": "Normal",
+          "duration_min": 50,
+          "release_min": 20,
+          "due_min": 410,
+          "initial_chamber": "ETCH-02:CH-B",
+          "wafer_count": 25,
+          "product": "PMIC-BCD-55"
+        }
+      ]
+    }
+  },
+  "mes_trackout_history": [
+    {"lot_id": "LOT-202612-01", "step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 1.8, "priority": "Hot", "downstream_step": "ASH_STRIP"},
+    {"lot_id": "LOT-202612-02", "step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 5.4, "priority": "SuperHot", "downstream_step": "WET_CLEAN"},
+    {"lot_id": "LOT-202612-03", "step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 14.2, "priority": "Normal", "downstream_step": "CD_SEM_INSP"},
+    {"lot_id": "LOT-202612-04", "step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 31.0, "priority": "Normal", "downstream_step": "ILD_CVD"},
+    {"lot_id": "LOT-202612-05", "step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 2.6, "priority": "Hot", "downstream_step": "ASH_STRIP"},
+    {"lot_id": "LOT-202612-06", "step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 9.5, "priority": "Normal", "downstream_step": "CD_SEM_INSP"},
+    {"lot_id": "LOT-202612-07", "step_id": "ETCH_MAIN", "tool_id": "ETCH-02", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 3.2, "priority": "SuperHot", "downstream_step": "ASH_STRIP"},
+    {"lot_id": "LOT-202612-08", "step_id": "ETCH_MAIN", "tool_id": "ETCH-02", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 11.0, "priority": "Normal", "downstream_step": "WET_CLEAN"},
+    {"lot_id": "LOT-202612-09", "step_id": "ETCH_MAIN", "tool_id": "ETCH-02", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 4.1, "priority": "Hot", "downstream_step": "ASH_STRIP"},
+    {"lot_id": "LOT-202612-10", "step_id": "ETCH_MAIN", "tool_id": "ETCH-02", "chamber_id": "CH-B", "wafer_count": 13, "hours_ago": 16.5, "priority": "Normal", "downstream_step": "CD_SEM_INSP"},
+    {"lot_id": "LOT-202612-11", "step_id": "ETCH_MAIN", "tool_id": "ETCH-01", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 2.1, "priority": "Hot", "downstream_step": "ASH_STRIP"},
+    {"lot_id": "LOT-202612-12", "step_id": "ETCH_MAIN", "tool_id": "ETCH-01", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 12.8, "priority": "Normal", "downstream_step": "WET_CLEAN"},
+    {"lot_id": "LOT-202612-13", "step_id": "ETCH_MAIN", "tool_id": "ETCH-01", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 3.7, "priority": "Hot", "downstream_step": "ASH_STRIP"},
+    {"lot_id": "LOT-202612-14", "step_id": "ETCH_MAIN", "tool_id": "ETCH-01", "chamber_id": "CH-B", "wafer_count": 25, "hours_ago": 18.4, "priority": "Normal", "downstream_step": "CD_SEM_INSP"},
+    {"lot_id": "LOT-202612-15", "step_id": "CMP_OXIDE", "tool_id": "CMP-01", "chamber_id": "PL-A", "wafer_count": 25, "hours_ago": 4.0, "priority": "Hot", "downstream_step": "POST_CMP_CLEAN"},
+    {"lot_id": "LOT-202612-16", "step_id": "CMP_OXIDE", "tool_id": "CMP-01", "chamber_id": "PL-A", "wafer_count": 25, "hours_ago": 10.2, "priority": "Normal", "downstream_step": "SURFSCAN_DEFECT"},
+    {"lot_id": "LOT-202612-17", "step_id": "CMP_OXIDE", "tool_id": "CMP-02", "chamber_id": "PL-B", "wafer_count": 25, "hours_ago": 6.1, "priority": "Normal", "downstream_step": "POST_CMP_CLEAN"},
+    {"lot_id": "LOT-202612-18", "step_id": "LITHO_GATE", "tool_id": "LITHO-01", "chamber_id": "STG-A", "wafer_count": 25, "hours_ago": 3.5, "priority": "SuperHot", "downstream_step": "ADI_CD_OVERLAY"},
+    {"lot_id": "LOT-202612-19", "step_id": "LITHO_GATE", "tool_id": "LITHO-02", "chamber_id": "STG-B", "wafer_count": 25, "hours_ago": 8.9, "priority": "Normal", "downstream_step": "ADI_CD_OVERLAY"},
+    {"lot_id": "LOT-202612-20", "step_id": "CVD_HARP", "tool_id": "CVD-01", "chamber_id": "CH-A", "wafer_count": 25, "hours_ago": 5.0, "priority": "Hot", "downstream_step": "FILM_THK_METRO"}
+  ]
+}
