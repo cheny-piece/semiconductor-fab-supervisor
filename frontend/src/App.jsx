@@ -179,7 +179,7 @@ export default function App() {
         fetch(apiUrl("/health")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/.well-known/agent.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl(`/api/supervisor/mesh${meshQuery}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl("/api/supervisor/incidents")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/supervisor/incidents?summary=true&limit=20")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/api/observability")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
       if (hRes) setHealth(hRes);

@@ -34,6 +34,7 @@ _LEGACY_WIP_SCENARIOS_PATH = _REPO_ROOT / "data" / "wip_queues" / "etch_wip_scen
 _WIP_SCENARIOS_PATH = _CANONICAL_WIP_PATH if _CANONICAL_WIP_PATH.is_file() else _LEGACY_WIP_SCENARIOS_PATH
 
 _CACHE_LOCK = threading.Lock()
+_SOLVE_LOCK = threading.Lock()
 _CLUSTER_CACHE: dict[str, Any] | None = None
 _WIP_CACHE: dict[str, Any] | None = None
 
@@ -893,7 +894,9 @@ def solve_etch_schedule(
     model.Minimize(sum(obj_terms))
 
     solver = cp_model.CpSolver()
-    solver.parameters.num_search_workers = 2
+    # Single-worker CP-SAT prevents Linux glibc per-thread malloc arena bloat on 2GB ECS
+    # while remaining 100% deterministic and sub-150ms thanks to warm-start hints.
+    solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = 20261228
     solver.parameters.max_time_in_seconds = 0.085
     solver.parameters.relative_gap_limit = 0.03
@@ -901,8 +904,25 @@ def solve_etch_schedule(
     solver.parameters.cp_model_probing_level = 0
     solver.parameters.linearization_level = 0
 
-    status_code = solver.Solve(model)
-    solve_time_ms = round((time.perf_counter() - t_cpsat) * 1000.0, 2)
+    assigned_by_ch: dict[str, list[tuple[int, int, int]]] = {ch: [] for ch in CHAMBER_IDS}
+    try:
+        with _SOLVE_LOCK:
+            status_code = solver.Solve(model)
+            solve_time_ms = round((time.perf_counter() - t_cpsat) * 1000.0, 2)
+            if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                for j, lot in enumerate(lots):
+                    chosen_ch = eligible_by_lot[j][0]
+                    for ch in eligible_by_lot[j]:
+                        if solver.BooleanValue(x_vars[(j, ch)]):
+                            chosen_ch = ch
+                            break
+                    s_val = int(solver.Value(start_vars[j])) * tick
+                    e_val = s_val + int(lot["duration_min"])
+                    assigned_by_ch[chosen_ch].append((s_val, e_val, j))
+    finally:
+        # Release C++ solver & proto buffers immediately so glibc malloc_trim can reclaim pages
+        del solver
+        del model
 
     if status_code not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         reason = _diagnose_infeasibility(lots, qual_matrix, banned_set, baseline_blocks, horizon_min)
@@ -926,18 +946,6 @@ def solve_etch_schedule(
         )
 
     solver_status = "OPTIMAL" if status_code == cp_model.OPTIMAL else "FEASIBLE"
-
-    # Extract per-chamber schedules with OHT-preserving left-shift compaction
-    assigned_by_ch: dict[str, list[tuple[int, int, int]]] = {ch: [] for ch in CHAMBER_IDS}
-    for j, lot in enumerate(lots):
-        chosen_ch = eligible_by_lot[j][0]
-        for ch in eligible_by_lot[j]:
-            if solver.BooleanValue(x_vars[(j, ch)]):
-                chosen_ch = ch
-                break
-        s_val = int(solver.Value(start_vars[j])) * tick
-        e_val = s_val + int(lot["duration_min"])
-        assigned_by_ch[chosen_ch].append((s_val, e_val, j))
 
     blocks_by_ch: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
     for blk in baseline_blocks:

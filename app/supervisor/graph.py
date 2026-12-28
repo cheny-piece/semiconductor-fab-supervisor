@@ -1388,7 +1388,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
         blast["affected_wafer_count"] = sum(int(x.get("wafer_count") or 25) for x in merged_lots)
 
     down_min = 360 if quarantined_chamber else 0
-    schedule = bridge_call_mcp_tool(
+    schedule = await asyncio.to_thread(
+        bridge_call_mcp_tool,
         "solve_etch_dispatch_cpsat",
         {
             "quarantined_chamber": quarantined_chamber,
@@ -1595,6 +1596,29 @@ async def stream_supervisor_incident(
             }
             saved = active_store.create_or_replace_incident(record, events=ctx.persisted_events)
             ctx.emit("done", {"record": saved})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_name = type(exc).__name__
+            err_msg = f"多 Agent 会诊流执行异常（{err_name}）：{exc}"
+            try:
+                active_store.record_audit_event(
+                    actor_role="system",
+                    action="stream_consultation_error",
+                    incident_id=incident_id,
+                    detail={"scenario_id": scenario_id, "error_type": err_name, "error": str(exc)[:300]},
+                    trace_id=active_trace,
+                )
+            except Exception:
+                pass
+            ctx.emit(
+                "error",
+                {
+                    "code": "stream_execution_error",
+                    "error": err_name,
+                    "message": err_msg,
+                },
+            )
         finally:
             ctx.queue.put_nowait(None)
 
@@ -1609,6 +1633,12 @@ async def stream_supervisor_incident(
     finally:
         if not task.done():
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
         with _CTX_LOCK:
             _ACTIVE_CONTEXTS.pop(incident_id, None)
         reclaim_cold_working_set(60.0)

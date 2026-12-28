@@ -6,7 +6,14 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
-from typing import Optional
+import threading
+import time
+from typing import Any, Optional
+
+# Cap BLAS/OpenMP worker pools before numpy/ortools are lazily imported on 2GB ECS
+# to prevent multi-thread arena bloat (32MB+ per OpenBLAS thread on Linux).
+for _blas_env in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_blas_env, "1")
 
 from dotenv import load_dotenv
 
@@ -97,11 +104,47 @@ def get_process_rss_mb() -> float:
         return 0.0
 
 
-def reclaim_cold_working_set(threshold_mb: float = 60.0) -> None:
-    """Release cold one-time import/solver pages when resident memory exceeds threshold_mb."""
+_RECLAIM_LOCK = threading.Lock()
+_LAST_RECLAIM_MONOTONIC = 0.0
+_LIBC_MALLOC_TRIM: Any = None
+_LIBC_PROBED = False
+
+
+def _get_malloc_trim() -> Any:
+    global _LIBC_MALLOC_TRIM, _LIBC_PROBED
+    if _LIBC_PROBED:
+        return _LIBC_MALLOC_TRIM
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        fn = getattr(libc, "malloc_trim", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_size_t]
+            fn.restype = ctypes.c_int
+        _LIBC_MALLOC_TRIM = fn
+    except Exception:
+        _LIBC_MALLOC_TRIM = None
+    _LIBC_PROBED = True
+    return _LIBC_MALLOC_TRIM
+
+
+def reclaim_cold_working_set(
+    threshold_mb: float = 60.0,
+    *,
+    force: bool = False,
+    min_interval_sec: float = 1.0,
+) -> bool:
+    """Release cold one-time import/solver pages when resident memory exceeds threshold_mb (rate-limited under burst load)."""
+    global _LAST_RECLAIM_MONOTONIC
     current = get_process_rss_mb()
     if current <= threshold_mb:
-        return
+        return False
+
+    now_mono = time.monotonic()
+    with _RECLAIM_LOCK:
+        if not force and (now_mono - _LAST_RECLAIM_MONOTONIC) < float(min_interval_sec):
+            return False
+        _LAST_RECLAIM_MONOTONIC = now_mono
+
     import gc
 
     gc.collect()
@@ -118,10 +161,12 @@ def reclaim_cold_working_set(threshold_mb: float = 60.0) -> None:
             pass
     else:
         try:
-            libc = ctypes.CDLL("libc.so.6")
-            libc.malloc_trim(0)
+            trim_fn = _get_malloc_trim()
+            if trim_fn is not None:
+                trim_fn(0)
         except Exception:
             pass
+    return True
 
 
 @dataclass(frozen=True)

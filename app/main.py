@@ -173,7 +173,8 @@ async def get_wip_scenarios() -> Dict[str, Any]:
 @app.post("/api/supervisor/dispatch/preview")
 async def preview_dispatch_schedule(body: DispatchPreviewRequest) -> Dict[str, Any]:
     q_ch = body.quarantined_chamber
-    sched = bridge_call_mcp_tool(
+    sched = await asyncio.to_thread(
+        bridge_call_mcp_tool,
         "solve_etch_dispatch_cpsat",
         {
             "quarantined_chamber": q_ch,
@@ -317,8 +318,13 @@ async def stream_incident_consultation(body: IncidentStreamRequest, request: Req
 
 
 @app.get("/api/supervisor/incidents")
-async def list_incidents(limit: int = Query(default=50, ge=1, le=200)) -> Dict[str, Any]:
+async def list_incidents(
+    limit: int = Query(default=50, ge=1, le=200),
+    summary: bool = Query(default=False),
+) -> Dict[str, Any]:
     store = get_sqlite_store()
+    if summary:
+        return {"incidents": store.list_incidents_summary(limit=limit)}
     return {"incidents": store.list_incidents(limit=limit)}
 
 
@@ -419,7 +425,8 @@ async def update_incident_nl_constraints(
     down_min = int(new_constraints.get("down_duration_min") or cur_sched.get("down_duration_min") or (360 if q_chamber else 0))
     eff_wip_id = (body.wip_scenario_id or rec.get("wip_scenario_id") or "default").strip() or "default"
 
-    new_schedule = bridge_call_mcp_tool(
+    new_schedule = await asyncio.to_thread(
+        bridge_call_mcp_tool,
         "solve_etch_dispatch_cpsat",
         {
             "quarantined_chamber": q_chamber,
@@ -429,6 +436,7 @@ async def update_incident_nl_constraints(
         },
     )
     new_schedule["quarantined_chamber"] = q_chamber
+    reclaim_cold_working_set(60.0)
 
     try:
         updated = store.update_incident_constraints_atomic(
@@ -622,7 +630,7 @@ async def reset_quota_admin(request: Request) -> Dict[str, Any]:
 async def mcp_jsonrpc_endpoint(payload: Dict[str, Any], request: Request) -> JSONResponse:
     cfg = get_settings()
     store = get_sqlite_store(cfg.supervisor_db_path)
-    rpc_resp = bridge_handle_mcp_jsonrpc(payload, store=store)
+    rpc_resp = await asyncio.to_thread(bridge_handle_mcp_jsonrpc, payload, store)
     reclaim_cold_working_set(60.0)
     return JSONResponse(content=rpc_resp, status_code=200)
 

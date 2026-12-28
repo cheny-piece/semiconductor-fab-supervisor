@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import datetime as dt
 import hashlib
 import hmac
@@ -12,10 +13,18 @@ import threading
 from typing import Any, Callable
 
 _TOKEN_LOCK = threading.Lock()
+_MAX_TRACKED_TOKENS = 2048
 _MCP_EPHEMERAL_SECRET = os.environ.get("SUPERVISOR_APPROVER_KEY", "") or secrets.token_hex(32)
-# Maps (incident_id, expected_version) -> single-use token digest; also tracks consumed tokens
-_ISSUED_TOKENS: dict[tuple[str, int], str] = {}
-_CONSUMED_TOKENS: set[str] = set()
+# Bounded FIFO stores mapping (incident_id, expected_version) -> digest and consumed replay keys
+_ISSUED_TOKENS: OrderedDict[tuple[str, int], str] = OrderedDict()
+_CONSUMED_TOKENS: OrderedDict[str, None] = OrderedDict()
+
+
+def _record_consumed_token(replay_key: str) -> None:
+    _CONSUMED_TOKENS[replay_key] = None
+    _CONSUMED_TOKENS.move_to_end(replay_key)
+    while len(_CONSUMED_TOKENS) > _MAX_TRACKED_TOKENS:
+        _CONSUMED_TOKENS.popitem(last=False)
 
 
 def issue_mcp_approval_token(incident_id: str, expected_version: int) -> str:
@@ -27,8 +36,12 @@ def issue_mcp_approval_token(incident_id: str, expected_version: int) -> str:
     sig = hmac.new(_MCP_EPHEMERAL_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:24]
     token = f"hitl_{nonce}_{sig}"
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    key = (incident_id, int(expected_version))
     with _TOKEN_LOCK:
-        _ISSUED_TOKENS[(incident_id, int(expected_version))] = digest
+        _ISSUED_TOKENS[key] = digest
+        _ISSUED_TOKENS.move_to_end(key)
+        while len(_ISSUED_TOKENS) > _MAX_TRACKED_TOKENS:
+            _ISSUED_TOKENS.popitem(last=False)
     return token
 
 
@@ -296,7 +309,7 @@ def commit_disposition_order(
             replay_key = f"{inc_id}:{ver}:{token_digest}"
             if replay_key in _CONSUMED_TOKENS:
                 return _reject_approval("该 approval_token 已单次消费失效，禁止重放提交。")
-            _CONSUMED_TOKENS.add(replay_key)
+            _record_consumed_token(replay_key)
     else:
         with _TOKEN_LOCK:
             replay_key = f"{inc_id}:{ver}:{token_digest}"
@@ -308,7 +321,7 @@ def commit_disposition_order(
                     "未检测到经人类工程师签发的有效 approval_token，严禁智能体越权直写产线状态。"
                 )
             _ISSUED_TOKENS.pop((inc_id, ver), None)
-            _CONSUMED_TOKENS.add(replay_key)
+            _record_consumed_token(replay_key)
 
     committed_at = dt.datetime.now(dt.timezone.utc).isoformat()
     return {

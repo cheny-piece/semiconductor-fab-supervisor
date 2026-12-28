@@ -51,6 +51,8 @@ class SQLiteSupervisorStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA cache_size=-2000;")
+        conn.execute("PRAGMA journal_size_limit=4194304;")
         return conn
 
     def _init_schema(self) -> None:
@@ -174,6 +176,16 @@ class SQLiteSupervisorStore:
                     conn.execute(
                         "ALTER TABLE incidents ADD COLUMN detection_source TEXT NOT NULL DEFAULT 'auto';"
                     )
+                conn.executescript(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_incidents_created_at
+                        ON incidents (created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_audit_events_incident
+                        ON audit_events (incident_id, audit_id);
+                    CREATE INDEX IF NOT EXISTS idx_approval_tokens_expires
+                        ON approval_tokens (expires_at);
+                    """
+                )
             finally:
                 conn.close()
 
@@ -367,6 +379,52 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
+    def list_incidents_summary(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Lightweight sidebar listing avoiding heavy JSON blob deserialization (swimlane/schedule/arbitration)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
+                           transport_mode, version, status, hitl_status, conflict_type,
+                           reverify_rounds, joint_confidence, quarantined_chamber,
+                           wip_scenario_id, detection_source, constraint_edit_count,
+                           latency_ms, trace_id, created_at, updated_at
+                    FROM incidents
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    (max(1, min(int(limit), 200)),),
+                ).fetchall()
+                return [
+                    {
+                        "incident_id": r["incident_id"],
+                        "scenario_id": r["scenario_id"],
+                        "lot_id": r["lot_id"],
+                        "wafer_id": r["wafer_id"],
+                        "defect_pattern": r["defect_pattern"],
+                        "transport_mode": r["transport_mode"],
+                        "version": int(r["version"]),
+                        "status": r["status"],
+                        "hitl_status": r["hitl_status"],
+                        "conflict_type": r["conflict_type"],
+                        "reverify_rounds": int(r["reverify_rounds"]),
+                        "joint_confidence": float(r["joint_confidence"]),
+                        "quarantined_chamber": r["quarantined_chamber"],
+                        "wip_scenario_id": str(r["wip_scenario_id"] or "default"),
+                        "detection_source": str(r["detection_source"] or "auto"),
+                        "constraint_edit_count": int(r["constraint_edit_count"]),
+                        "latency_ms": float(r["latency_ms"]),
+                        "trace_id": r["trace_id"],
+                        "created_at": r["created_at"],
+                        "updated_at": r["updated_at"],
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
     def delete_incident(self, incident_id: str, actor_role: str = "admin", trace_id: str = "") -> bool:
         now = _utc_now_iso()
         with self._lock:
@@ -504,6 +562,11 @@ class SQLiteSupervisorStore:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE;")
+                # Prune stale expired/consumed approval tokens (> 1h old) to keep SQLite compact
+                conn.execute(
+                    "DELETE FROM approval_tokens WHERE expires_at < ?;",
+                    (time.time() - 3600.0,),
+                )
                 conn.execute(
                     """
                     INSERT INTO approval_tokens (
