@@ -190,7 +190,13 @@ def detect_cross_agent_conflict(
 
             # 3. CONFLICT_A_CONFOUNDER: FDC proves top etch suspect is physically normal (max_abs_z < 3.2)
             sibling_ch = "CH-B" if top_ch == "CH-A" else "CH-A"
-            candidate_fdc_keys: List[str] = [top_key, f"{top_tool}:{sibling_ch}"]
+            mapped_upper = {str(k).upper() for k in (fdc_wafer_map or {}).keys()}
+            sibling_key = f"{top_tool}:{sibling_ch}"
+            candidate_fdc_keys: List[str] = [top_key]
+            # Only probe sibling chamber when explicitly mapped for this lot or when no fdc_wafer_map exists,
+            # avoiding spurious 404 probes on unrouted chambers in live multi-service mode.
+            if not mapped_upper or sibling_key in mapped_upper:
+                candidate_fdc_keys.append(sibling_key)
             for s in suspects[1:]:
                 if is_etch_entity(s.get("step_id"), s.get("tool_id")):
                     k = f"{s.get('tool_id')}:{s.get('chamber_id')}".upper()
@@ -215,8 +221,6 @@ def detect_cross_agent_conflict(
                     )
 
             # Check if sibling chamber is explicitly mapped as anomalous candidate; always exclude falsified chamber
-            mapped_upper = {str(k).upper() for k in (fdc_wafer_map or {}).keys()}
-            sibling_key = f"{top_tool}:{sibling_ch}"
             excl_tools = [] if sibling_key in mapped_upper else [top_tool]
 
             actions = [

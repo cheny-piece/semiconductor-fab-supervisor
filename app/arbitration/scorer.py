@@ -188,7 +188,13 @@ def score_and_arbitrate_candidates(
     score_breakdown: List[Dict[str, Any]] = []
     falsified_suspects: List[Dict[str, Any]] = []
     valid_scored: List[Dict[str, Any]] = []
-    any_fdc_degraded = any(str(v.get("status") or "") == "fdc_unreachable" for v in merged_fdc.values())
+    # Only treat FDC degradation as blocking when a candidate etch suspect is degraded
+    # (or when no candidates exist and an FDC probe returned fdc_unreachable).
+    any_fdc_degraded = (
+        any(str(v.get("status") or "") == "fdc_unreachable" for v in merged_fdc.values())
+        if not candidates
+        else False
+    )
 
     for ekey, info in candidates.items():
         step_id = info["step_id"]

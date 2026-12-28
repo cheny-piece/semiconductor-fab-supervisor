@@ -8,10 +8,23 @@ import json
 import re
 import threading
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional, TypedDict
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, TypedDict
 import uuid
+import warnings
 
-from langgraph.graph import END, START, StateGraph
+try:
+    importlib.import_module("langchain_core")
+except ImportError:
+    pass
+
+with warnings.catch_warnings():
+    warnings.filterwarnings(
+        "ignore",
+        message=r"The default value of `allowed_objects` will change in a future version\.",
+        category=PendingDeprecationWarning,
+        module=r"langgraph\.(cache\.base|checkpoint\.serde\.jsonplus)",
+    )
+    from langgraph.graph import END, START, StateGraph
 
 from app.a2a.client import A2ATransport, LiveHttpTransport, SnapshotReplayTransport
 from app.a2a.protocol import A2ATaskRequest
@@ -38,6 +51,24 @@ VALID_ETCH_CHAMBERS = (
     "ETCH-03:CH-A",
     "ETCH-03:CH-B",
 )
+
+_LAM_FDC_WAFER_RE = re.compile(r"^l\d{3,5}$", flags=re.IGNORECASE)
+
+
+def _resolve_fdc_probe_wafer_id(
+    chamber_key: str,
+    fdc_wafer_map: Dict[str, str],
+    fallback_wafer_id: Optional[str],
+    transport_mode: str,
+) -> Optional[str]:
+    """Resolve the LAM 9600 wafer_id for an FDC probe without leaking YMS lot wafer IDs in live mode."""
+    mapped = fdc_wafer_map.get(chamber_key)
+    if mapped:
+        return mapped
+    candidate = (fallback_wafer_id or "").strip()
+    if transport_mode == "live":
+        return candidate if _LAM_FDC_WAFER_RE.match(candidate) else None
+    return candidate or None
 
 
 def _utc_now_iso() -> str:
@@ -720,6 +751,12 @@ async def _node_parallel_triage(state: SupervisorGraphState) -> Dict[str, Any]:
 
     async def _probe_one(target: Dict[str, str]) -> Tuple[str, Dict[str, Any]]:
         ck = f"{target['tool_id']}:{target['chamber_id']}"
+        probe_wafer_id = _resolve_fdc_probe_wafer_id(
+            chamber_key=ck,
+            fdc_wafer_map=fdc_wafer_map,
+            fallback_wafer_id=state.get("wafer_id"),
+            transport_mode=str(state.get("transport_mode") or ctx.transport.mode),
+        )
         req = A2ATaskRequest(
             task_id=f"task-fdc-r1-{uuid.uuid4().hex[:6]}",
             session_id=state["session_id"],
@@ -727,7 +764,7 @@ async def _node_parallel_triage(state: SupervisorGraphState) -> Dict[str, Any]:
             goal=f"Verify 72D etch sensor z-score and PCA health for {ck}",
             parameters={
                 "lot_id": lot_id,
-                "wafer_id": fdc_wafer_map.get(ck, state["wafer_id"]),
+                "wafer_id": probe_wafer_id,
                 "step_id": target["step_id"],
                 "tool_id": target["tool_id"],
                 "chamber_id": target["chamber_id"],
@@ -860,6 +897,12 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
 
     async def _probe_fdc_r2(t: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         ck = f"{t['tool_id']}:{t['chamber_id']}".upper()
+        probe_wafer_id = _resolve_fdc_probe_wafer_id(
+            chamber_key=ck,
+            fdc_wafer_map=fdc_wafer_map,
+            fallback_wafer_id=state.get("wafer_id"),
+            transport_mode=str(state.get("transport_mode") or ctx.transport.mode),
+        )
         req = A2ATaskRequest(
             task_id=f"task-fdc-r2-{uuid.uuid4().hex[:6]}",
             session_id=state["session_id"],
@@ -867,7 +910,7 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
             goal=f"Stateless high-sensitivity re-verification on {ck} with z_threshold_override=3.5",
             parameters={
                 "lot_id": lot_id,
-                "wafer_id": fdc_wafer_map.get(ck, state["wafer_id"]),
+                "wafer_id": probe_wafer_id,
                 "step_id": t.get("step_id") or "ETCH_MAIN",
                 "tool_id": t["tool_id"],
                 "chamber_id": t["chamber_id"],

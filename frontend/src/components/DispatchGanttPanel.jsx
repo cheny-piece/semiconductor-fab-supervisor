@@ -193,136 +193,140 @@ function GanttTimelineSection({
         <span className="text-[10px] text-slate-500 dark:text-slate-400">{subtitle}</span>
       </div>
 
-      {/* Time Axis Header */}
-      <div className="flex items-center gap-1.5 text-[9px] font-mono text-slate-400 dark:text-slate-500">
-        <div className="w-[5.5rem] shrink-0 text-right pr-1">腔室 (0~{Math.round(horizonMin / 60)}h)</div>
-        <div className="flex-1 relative h-3.5">
-          {ticks.map((m) => {
-            const leftPct = Math.min(100, (m / horizonMin) * 100);
-            const alignCls =
-              leftPct === 0
-                ? "translate-x-0"
-                : leftPct >= 99
-                ? "-translate-x-full"
-                : "-translate-x-1/2";
-            return (
-              <span
-                key={m}
-                className={`absolute top-0 ${alignCls}`}
-                style={{ left: `${leftPct}%` }}
-              >
-                {Math.round(m / 60)}h
-              </span>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 6 Chamber Rows */}
-      <div className="space-y-1">
-        {chambers.map((cid) => {
-          const isQuarantined = cid === quarantinedChamber;
-          const rowBlocks = blockedWindows.filter((w) => w.chamberId === cid);
-          const rowBars = bars.filter((b) => b.chamberId === cid);
-
-          return (
-            <div key={cid} className="flex items-center gap-1.5 min-w-0">
-              <div
-                className={`w-[5.5rem] shrink-0 font-mono text-[10px] font-semibold text-right pr-1 truncate ${
-                  isQuarantined
-                    ? "text-rose-600 dark:text-rose-400 font-bold"
-                    : "text-slate-700 dark:text-slate-300"
-                }`}
-                title={cid}
-              >
-                {cid}
-              </div>
-
-              <div className="flex-1 relative h-6 rounded bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden">
-                {/* 2h vertical grid lines */}
-                {ticks.slice(1, -1).map((m) => (
-                  <div
+      {/* Time Axis Header + 6 Chamber Rows (horizontal-scroll safe on 390px viewports) */}
+      <div className="overflow-x-auto pb-0.5">
+        <div className="min-w-[300px] space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[9px] font-mono text-slate-400 dark:text-slate-500">
+            <div className="w-[5.25rem] sm:w-[5.5rem] shrink-0 text-right pr-1">腔室 (0~{Math.round(horizonMin / 60)}h)</div>
+            <div className="flex-1 relative h-3.5">
+              {ticks.map((m) => {
+                const leftPct = Math.min(100, (m / horizonMin) * 100);
+                const alignCls =
+                  leftPct === 0
+                    ? "translate-x-0"
+                    : leftPct >= 99
+                    ? "-translate-x-full"
+                    : "-translate-x-1/2";
+                return (
+                  <span
                     key={m}
-                    className="absolute top-0 bottom-0 w-px bg-slate-200/70 dark:bg-slate-800/80 pointer-events-none"
-                    style={{ left: `${(m / horizonMin) * 100}%` }}
-                  />
-                ))}
-
-                {/* Fault Down & PM Blocked Windows */}
-                {rowBlocks.map((blk, bi) => {
-                  const left = Math.max(0, Math.min(99.5, (blk.startMin / horizonMin) * 100));
-                  const rawW = ((blk.endMin - blk.startMin) / horizonMin) * 100;
-                  const width = Math.max(1.2, Math.min(100 - left, rawW));
-                  const isPm = blk.kind === "pm";
-                  const tip = `${cid} · ${blk.label} (${blk.startMin}m ~ ${blk.endMin}m)`;
-
-                  return (
-                    <div
-                      key={`blk-${bi}`}
-                      title={tip}
-                      onMouseEnter={() =>
-                        onHoverItem({
-                          type: blk.kind,
-                          chamberId: cid,
-                          label: blk.label,
-                          startMin: blk.startMin,
-                          endMin: blk.endMin,
-                        })
-                      }
-                      className={`absolute top-0.5 bottom-0.5 rounded-sm flex items-center justify-center overflow-hidden px-1 text-[9px] font-bold select-none ${
-                        isPm
-                          ? "gantt-stripe-pm border border-dashed border-amber-500 text-amber-900 dark:text-amber-200"
-                          : "gantt-stripe-down border border-red-500/80 text-red-950 dark:text-red-100"
-                      }`}
-                      style={{ left: `${left}%`, width: `${width}%` }}
-                    >
-                      <span className="truncate">{isPm ? "PM保养" : "故障停腔"}</span>
-                    </div>
-                  );
-                })}
-
-                {/* WIP Lot Bars */}
-                {rowBars.map((bar, li) => {
-                  const left = Math.max(0, Math.min(99, (bar.startMin / horizonMin) * 100));
-                  const rawW = ((bar.endMin - bar.startMin) / horizonMin) * 100;
-                  const width = Math.max(1.8, Math.min(100 - left, rawW));
-                  const tip = `${bar.lotId} [${bar.priority}] | 配方: ${bar.recipeId} | ${bar.startMin}m~${bar.endMin}m | ${
-                    bar.rerouted ? `跨认证腔室改派 (原 ${bar.origChamber || "故障腔"})` : "原腔加工"
-                  }`;
-
-                  return (
-                    <button
-                      key={`${bar.lotId}-${li}`}
-                      type="button"
-                      title={tip}
-                      onMouseEnter={() =>
-                        onHoverItem({
-                          type: "lot",
-                          ...bar,
-                        })
-                      }
-                      onFocus={() =>
-                        onHoverItem({
-                          type: "lot",
-                          ...bar,
-                        })
-                      }
-                      className={`absolute top-0.5 bottom-0.5 rounded-sm border px-1 flex items-center justify-center overflow-hidden text-[9px] font-mono font-bold shadow-sm transition ${priorityBarClass(
-                        bar.priority
-                      )} ${bar.rerouted ? "ring-1 ring-amber-300 dark:ring-amber-200" : ""}`}
-                      style={{ left: `${left}%`, width: `${width}%` }}
-                    >
-                      <span className="truncate">
-                        {bar.rerouted ? "⇄" : ""}
-                        {bar.lotId.replace(/^LOT-/, "")}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                    className={`absolute top-0 ${alignCls}`}
+                    style={{ left: `${leftPct}%` }}
+                  >
+                    {Math.round(m / 60)}h
+                  </span>
+                );
+              })}
             </div>
-          );
-        })}
+          </div>
+
+          {/* 6 Chamber Rows */}
+          <div className="space-y-1">
+            {chambers.map((cid) => {
+              const isQuarantined = cid === quarantinedChamber;
+              const rowBlocks = blockedWindows.filter((w) => w.chamberId === cid);
+              const rowBars = bars.filter((b) => b.chamberId === cid);
+
+              return (
+                <div key={cid} className="flex items-center gap-1.5 min-w-0">
+                  <div
+                    className={`w-[5.25rem] sm:w-[5.5rem] shrink-0 font-mono text-[10px] font-semibold text-right pr-1 truncate ${
+                      isQuarantined
+                        ? "text-rose-600 dark:text-rose-400 font-bold"
+                        : "text-slate-700 dark:text-slate-300"
+                    }`}
+                    title={cid}
+                  >
+                    {cid}
+                  </div>
+
+                  <div className="flex-1 relative h-6 rounded bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden">
+                    {/* 2h vertical grid lines */}
+                    {ticks.slice(1, -1).map((m) => (
+                      <div
+                        key={m}
+                        className="absolute top-0 bottom-0 w-px bg-slate-200/70 dark:bg-slate-800/80 pointer-events-none"
+                        style={{ left: `${(m / horizonMin) * 100}%` }}
+                      />
+                    ))}
+
+                    {/* Fault Down & PM Blocked Windows */}
+                    {rowBlocks.map((blk, bi) => {
+                      const left = Math.max(0, Math.min(99.5, (blk.startMin / horizonMin) * 100));
+                      const rawW = ((blk.endMin - blk.startMin) / horizonMin) * 100;
+                      const width = Math.max(1.2, Math.min(100 - left, rawW));
+                      const isPm = blk.kind === "pm";
+                      const tip = `${cid} · ${blk.label} (${blk.startMin}m ~ ${blk.endMin}m)`;
+
+                      return (
+                        <div
+                          key={`blk-${bi}`}
+                          title={tip}
+                          onMouseEnter={() =>
+                            onHoverItem({
+                              type: blk.kind,
+                              chamberId: cid,
+                              label: blk.label,
+                              startMin: blk.startMin,
+                              endMin: blk.endMin,
+                            })
+                          }
+                          className={`absolute top-0.5 bottom-0.5 rounded-sm flex items-center justify-center overflow-hidden px-1 text-[9px] font-bold select-none ${
+                            isPm
+                              ? "gantt-stripe-pm border border-dashed border-amber-500 text-amber-900 dark:text-amber-200"
+                              : "gantt-stripe-down border border-red-500/80 text-red-950 dark:text-red-100"
+                          }`}
+                          style={{ left: `${left}%`, width: `${width}%` }}
+                        >
+                          <span className="truncate">{isPm ? "PM保养" : "故障停腔"}</span>
+                        </div>
+                      );
+                    })}
+
+                    {/* WIP Lot Bars */}
+                    {rowBars.map((bar, li) => {
+                      const left = Math.max(0, Math.min(99, (bar.startMin / horizonMin) * 100));
+                      const rawW = ((bar.endMin - bar.startMin) / horizonMin) * 100;
+                      const width = Math.max(1.8, Math.min(100 - left, rawW));
+                      const tip = `${bar.lotId} [${bar.priority}] | 配方: ${bar.recipeId} | ${bar.startMin}m~${bar.endMin}m | ${
+                        bar.rerouted ? `跨认证腔室改派 (原 ${bar.origChamber || "故障腔"})` : "原腔加工"
+                      }`;
+
+                      return (
+                        <button
+                          key={`${bar.lotId}-${li}`}
+                          type="button"
+                          title={tip}
+                          onMouseEnter={() =>
+                            onHoverItem({
+                              type: "lot",
+                              ...bar,
+                            })
+                          }
+                          onFocus={() =>
+                            onHoverItem({
+                              type: "lot",
+                              ...bar,
+                            })
+                          }
+                          className={`absolute top-0.5 bottom-0.5 rounded-sm border px-1 flex items-center justify-center overflow-hidden text-[9px] font-mono font-bold shadow-sm transition ${priorityBarClass(
+                            bar.priority
+                          )} ${bar.rerouted ? "ring-1 ring-amber-300 dark:ring-amber-200" : ""}`}
+                          style={{ left: `${left}%`, width: `${width}%` }}
+                        >
+                          <span className="truncate">
+                            {bar.rerouted ? "⇄" : ""}
+                            {bar.lotId.replace(/^LOT-/, "")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -470,7 +474,7 @@ export default function DispatchGanttPanel({
           </div>
 
           {holdLots.length > 0 ? (
-            <div className="max-h-28 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <div className="max-h-28 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
               <table className="w-full text-[11px] text-left font-mono">
                 <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
                   <tr>
@@ -545,7 +549,7 @@ export default function DispatchGanttPanel({
             )}
 
             {/* KPI Benefit Cards */}
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="p-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/30">
                 <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
                   挽回总加权延误
@@ -919,7 +923,7 @@ export default function DispatchGanttPanel({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 disabled={!canInteractHitl || approveBusy}
