@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.a2a.client import close_shared_http_clients
 from app.a2a.protocol import build_supervisor_agent_card, format_sse_data
+from app.bff_proxy import router as bff_proxy_router
 from app.config import BASE_DIR, get_process_rss_mb, get_settings, reclaim_cold_working_set
 from app.db.sqlite_store import OptimisticLockError, get_sqlite_store
 from app.security import (
@@ -698,6 +699,64 @@ async def export_bad_cases_ndjson() -> Response:
     lines = [json.dumps(item, ensure_ascii=False) for item in bad_cases]
     body = ("\n".join(lines) + ("\n" if lines else ""))
     return Response(content=body, media_type="application/x-ndjson")
+
+
+# ---------------- Supervisor Knowledge & Memory Flywheel APIs ----------------
+
+
+@app.get("/api/supervisor/knowledge/ocap")
+async def search_supervisor_ocap_knowledge(
+    q: str = Query(default=""),
+    mode: str = Query(default="hybrid"),
+    top_k: int = Query(default=12, ge=1, le=50),
+) -> Dict[str, Any]:
+    """Browse or search OCAP SOPs via BM25 + 112-d SVD LSA hybrid retrieval."""
+    from app.rag.ocap_retriever import get_ocap_index, search_ocap_knowledge
+
+    def _run() -> Dict[str, Any]:
+        idx = get_ocap_index()
+        query = q.strip()
+        if not query:
+            docs = [
+                {
+                    "evidence_id": d["evidence_id"],
+                    "title": d["title"],
+                    "subsystem": d["subsystem"],
+                    "action_type": d["action_type"],
+                    "body": d["body"],
+                    "score": 1.0,
+                }
+                for d in idx.docs[:top_k]
+            ]
+            return {"query": "", "mode": mode, "total_docs": idx.num_docs, "results": docs}
+        safe_mode = mode if mode in {"hybrid", "bm25", "dense"} else "hybrid"
+        hits = search_ocap_knowledge(query=query, mode=safe_mode, top_k=top_k)
+        return {"query": query, "mode": safe_mode, "total_docs": idx.num_docs, "results": hits}
+
+    return await asyncio.to_thread(_run)
+
+
+@app.get("/api/supervisor/knowledge/cases")
+async def list_supervisor_knowledge_cases() -> Dict[str, Any]:
+    """Return human-verified arbitration cases and rejected pitfall cases for unified Knowledge Center."""
+    store = get_sqlite_store()
+
+    def _run() -> Dict[str, Any]:
+        verified = store.list_verified_cases()
+        pitfalls = list(reversed(store.export_bad_cases()))
+        return {
+            "verified_cases": verified,
+            "pitfall_cases": pitfalls,
+            "verified_count": len(verified),
+            "pitfall_count": len(pitfalls),
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+# ---------------- Lightweight BFF Reverse Proxy (/api/yms/* & /api/fdc/*) ----------------
+
+app.include_router(bff_proxy_router)
 
 
 # ---------------- Static Frontend SPA Mount (Registered LAST so API/.well-known always win) ----------------

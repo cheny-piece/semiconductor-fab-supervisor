@@ -259,21 +259,95 @@ def test_frontend_covers_all_score_breakdown_fields_ocap_actions_and_flywheel_la
     assert "省 {" in gantt_src
 
 
-    # 5. Unified Fab AI platform 4-module navbar, shared theme & bidirectional deep-link handoff
+    # 5. Unified Fab AI single-SPA 5-domain navbar, BFF proxy helpers, Keep-Alive & global context handoff
     pipeline_src = (REPO_ROOT / "frontend" / "src" / "components" / "PipelineStatusBar.jsx").read_text(encoding="utf-8")
     api_base_src = (REPO_ROOT / "frontend" / "src" / "utils" / "apiBase.js").read_text(encoding="utf-8")
-    for label in ("总控仲裁", "YMS 良率台", "FDC 波形台", "协议与评测"):
-        assert label in pipeline_src, f"Unified topbar missing nav item '{label}'"
+    yms_wb_src = (REPO_ROOT / "frontend" / "src" / "components" / "YmsWorkbenchView.jsx").read_text(encoding="utf-8")
+    fdc_wb_src = (REPO_ROOT / "frontend" / "src" / "components" / "FdcWorkbenchView.jsx").read_text(encoding="utf-8")
+    kb_center_src = (REPO_ROOT / "frontend" / "src" / "components" / "UnifiedKnowledgeCenter.jsx").read_text(encoding="utf-8")
+    for label in ("总控仲裁", "YMS 良率台", "FDC 波形台", "知识与案例", "协议与评测"):
+        assert label in pipeline_src, f"Unified 5-domain topbar missing nav item '{label}'"
     assert "fab-platform-theme" in api_base_src
-    assert "buildYmsDeepLink" in api_base_src and "buildFdcDeepLink" in api_base_src
-    assert "buildYmsDeepLink" in swimlane_src and "buildFdcDeepLink" in swimlane_src
-    assert "inboundHandoff" in app_src and "qIncidentId" in app_src
+    assert "ymsApiUrl" in api_base_src and "fdcApiUrl" in api_base_src
+    assert "ymsApiUrl" in yms_wb_src and "fdcApiUrl" in fdc_wb_src
+    assert "OCAP 失控规程" in kb_center_src and "YMS 良率工艺机理库" in kb_center_src and "FDC 机台维修手册" in kb_center_src
+    assert "onJumpToYms" in swimlane_src and "onJumpToFdc" in swimlane_src
+    assert "visitedTabs" in app_src and "activeContext" in app_src and "inboundHandoff" in app_src
+    assert "/yms/?view=" not in pipeline_src, "Unified SPA must switch modules in-page rather than jumping to legacy /yms/"
 
     # Verify /api/supervisor/scenarios exposes fdc_wafer_map for FDC -> Fab reverse escalation matching
     scen_resp = api_client.get("/api/supervisor/scenarios")
     assert scen_resp.status_code == 200
     scen_list = scen_resp.json()["scenarios"]
     assert any(isinstance(s.get("fdc_wafer_map"), dict) and s["fdc_wafer_map"] for s in scen_list)
+
+
+def test_bff_proxy_allowlist_hygiene_and_supervisor_knowledge_apis(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify BFF reverse proxy allowlist blocks traversal/unlisted paths, sanitizes FDC payloads, and serves unified knowledge APIs."""
+    from fastapi import HTTPException
+    from app.bff_proxy import _YMS_PROXY_ALLOWLIST, _sanitize_fdc_json, validate_proxy_target
+
+    # 1. Proxy allowlist must reject traversal and disallowed endpoints with 403
+    with pytest.raises(HTTPException) as exc_info:
+        validate_proxy_target("yms", "GET", "../secret", _YMS_PROXY_ALLOWLIST)
+    assert exc_info.value.status_code == 403
+
+    for bad_path in (
+        "/api/yms/admin/drop",
+        "/api/yms/api/yms/%2e%2e/secret",
+        "/api/fdc/api/internal/env",
+        "/api/fdc/api/knowledge/chunks/etch-01",
+    ):
+        resp = api_client.get(bad_path)
+        assert resp.status_code == 403, f"Expected 403 for disallowed proxy path {bad_path}, got {resp.status_code}"
+
+    assert api_client.delete("/api/fdc/api/settings").status_code == 403
+    assert api_client.delete("/api/yms/api/yms/lots").status_code == 403
+
+    # 2. Unreachable upstream on an allowlisted path must return structured 503 JSON cleanly
+    monkeypatch.setenv("YMS_BASE_URL", "http://127.0.0.1:19992")
+    monkeypatch.setenv("FDC_BASE_URL", "http://127.0.0.1:19991")
+    r_yms = api_client.get("/api/yms/api/yms/lots")
+    assert r_yms.status_code == 503
+    assert r_yms.json()["detail"]["code"] == "upstream_unreachable"
+    r_fdc = api_client.get("/api/fdc/api/alarms")
+    assert r_fdc.status_code == 503
+    assert r_fdc.json()["detail"]["code"] == "upstream_unreachable"
+
+    # 3. FDC JSON sanitizer deduplicates alarms & sorts waveform series by ascending time
+    raw_alarms = json.dumps(
+        [{"wafer_id": "l2918", "health_index": 10}, {"wafer_id": "l2918", "health_index": 10}, {"wafer_id": "l3118", "health_index": 20}]
+    ).encode("utf-8")
+    cleaned_alarms = json.loads(_sanitize_fdc_json("api/alarms", raw_alarms).decode("utf-8"))
+    assert [a["wafer_id"] for a in cleaned_alarms] == ["l2918", "l3118"]
+
+    raw_wafer = json.dumps(
+        {"plot_series": {"Pressure": [{"time": 10, "value": 2}, {"time": 2, "value": 1}]}}
+    ).encode("utf-8")
+    cleaned_wafer = json.loads(_sanitize_fdc_json("api/wafers/l2918", raw_wafer).decode("utf-8"))
+    assert [p["time"] for p in cleaned_wafer["plot_series"]["Pressure"]] == [2, 10]
+
+    # 4. Supervisor unified knowledge endpoints (full browse, hybrid search, OOD refusal, cases payload)
+    r_all = api_client.get("/api/supervisor/knowledge/ocap?top_k=10")
+    assert r_all.status_code == 200
+    d_all = r_all.json()
+    assert d_all["total_docs"] >= 20 and len(d_all["results"]) == 10
+
+    r_hit = api_client.get("/api/supervisor/knowledge/ocap?q=Conflict-A%20%E6%B7%B7%E6%9D%82")
+    assert r_hit.status_code == 200
+    assert any(h["evidence_id"] == "OCAP:SOP-24" for h in r_hit.json()["results"])
+
+    r_ood = api_client.get("/api/supervisor/knowledge/ocap?q=%E4%BB%8A%E5%A4%A9%E5%A4%A9%E6%B0%94%E6%80%8E%E4%B9%88%E6%A0%B7")
+    assert r_ood.status_code == 200
+    assert r_ood.json()["results"] == []
+
+    r_cases = api_client.get("/api/supervisor/knowledge/cases")
+    assert r_cases.status_code == 200
+    dc = r_cases.json()
+    assert "verified_cases" in dc and "pitfall_cases" in dc
 
 
 def test_scen10_conflict_a_ocap_sops_exclude_conflicting_b_and_c_and_include_physical_fault(

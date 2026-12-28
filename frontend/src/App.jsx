@@ -1,10 +1,32 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl, readSharedTheme, writeSharedTheme } from "./utils/apiBase.js";
 import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
 import IncidentSidebar from "./components/IncidentSidebar.jsx";
 import ArbitrationSwimlane from "./components/ArbitrationSwimlane.jsx";
 import DispatchGanttPanel from "./components/DispatchGanttPanel.jsx";
-import ProtocolAndEvalView from "./components/ProtocolAndEvalView.jsx";
+
+const YmsWorkbenchView = lazy(() => import("./components/YmsWorkbenchView.jsx"));
+const FdcWorkbenchView = lazy(() => import("./components/FdcWorkbenchView.jsx"));
+const UnifiedKnowledgeCenter = lazy(() => import("./components/UnifiedKnowledgeCenter.jsx"));
+const ProtocolAndEvalView = lazy(() => import("./components/ProtocolAndEvalView.jsx"));
+
+const VALID_MODULES = new Set(["workbench", "yms", "fdc", "knowledge", "protocol"]);
+
+function resolveInitialModule() {
+  if (typeof window === "undefined") return "workbench";
+  const params = new URLSearchParams(window.location.search);
+  const mod = (params.get("module") || params.get("tab") || "").trim().toLowerCase();
+  if (mod === "supervisor") return "workbench";
+  return VALID_MODULES.has(mod) ? mod : "workbench";
+}
+
+function ModuleLoadingFallback({ label }) {
+  return (
+    <div className="flex-1 flex items-center justify-center p-10 text-xs text-slate-500 dark:text-slate-400 animate-pulse">
+      正在加载 {label}...
+    </div>
+  );
+}
 
 const NODE_STAGE_INDEX = {
   ingest: 0,
@@ -99,12 +121,19 @@ function normalizeHistoricalEvents(rec) {
 export default function App() {
   const [theme, setTheme] = useState(() => readSharedTheme());
   const isDark = theme === "dark";
-  const [activeTab, setActiveTab] = useState(() => {
-    if (typeof window === "undefined") return "workbench";
-    const tab = (new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
-    return tab === "protocol" ? "protocol" : "workbench";
-  });
+  const [activeTab, setActiveTab] = useState(() => resolveInitialModule());
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set(["workbench", resolveInitialModule()]));
+  const [knowledgeSubTab, setKnowledgeSubTab] = useState("supervisor");
+  const [ymsReplayAnalysisId, setYmsReplayAnalysisId] = useState(null);
   const [inboundHandoff, setInboundHandoff] = useState(null);
+  const [contextOverride, setContextOverride] = useState({
+    lotId: "",
+    waferId: "",
+    fdcWaferId: "",
+    chamber: "",
+    pattern: "",
+    syncToken: 0,
+  });
 
   // Platform & Sidebar State
   const [transportMode, setTransportMode] = useState("snapshot");
@@ -741,6 +770,137 @@ export default function App() {
     }
   };
 
+  const handleSelectScenario = useCallback((sid) => {
+    setSelectedScenarioId(sid);
+    setContextOverride((prev) => ({
+      lotId: "",
+      waferId: "",
+      fdcWaferId: "",
+      chamber: "",
+      pattern: "",
+      syncToken: (prev.syncToken || 0) + 1,
+    }));
+  }, []);
+
+  const handleSwitchTab = useCallback((nextTab) => {
+    const safeTab = VALID_MODULES.has(nextTab) ? nextTab : "workbench";
+    setActiveTab(safeTab);
+    setVisitedTabs((prev) => {
+      if (prev.has(safeTab)) return prev;
+      const next = new Set(prev);
+      next.add(safeTab);
+      return next;
+    });
+    if (typeof window !== "undefined" && window.history?.replaceState) {
+      const url = new URL(window.location.href);
+      if (safeTab === "workbench") {
+        url.searchParams.delete("module");
+        url.searchParams.delete("tab");
+      } else {
+        url.searchParams.set("module", safeTab);
+        url.searchParams.delete("tab");
+      }
+      window.history.replaceState({}, "", url.toString());
+    }
+  }, []);
+
+  const selectedScenarioObj = useMemo(
+    () => (scenarios || []).find((s) => s.scenario_id === selectedScenarioId) || null,
+    [scenarios, selectedScenarioId]
+  );
+
+  const activeContext = useMemo(() => {
+    const scen = selectedScenarioObj || {};
+    const fdcMap = scen.fdc_wafer_map || {};
+    const targetChamber =
+      arbitration?.primary_root?.tool_id && arbitration?.primary_root?.chamber_id
+        ? `${arbitration.primary_root.tool_id}:${arbitration.primary_root.chamber_id}`
+        : scen.should_quarantine_etch_chamber || Object.keys(fdcMap)[0] || "";
+    const defaultFdcWafer =
+      (targetChamber && fdcMap[targetChamber]) || Object.values(fdcMap)[0] || "l2918";
+
+    return {
+      incidentId: incidentId || "",
+      scenarioId: selectedScenarioId || "",
+      lotId: contextOverride.lotId || scen.lot_id || "",
+      waferId: contextOverride.waferId || scen.wafer_id || "",
+      fdcWaferId: contextOverride.fdcWaferId || defaultFdcWafer,
+      chamber: contextOverride.chamber || targetChamber,
+      pattern: contextOverride.pattern || "",
+      syncToken: contextOverride.syncToken || 0,
+    };
+  }, [selectedScenarioObj, arbitration, incidentId, selectedScenarioId, contextOverride]);
+
+  const handleJumpToYms = useCallback(
+    ({ lotId, waferId } = {}) => {
+      setContextOverride((prev) => ({
+        ...prev,
+        lotId: lotId || prev.lotId,
+        waferId: waferId || prev.waferId,
+        syncToken: (prev.syncToken || 0) + 1,
+      }));
+      handleSwitchTab("yms");
+    },
+    [handleSwitchTab]
+  );
+
+  const handleJumpToFdc = useCallback(
+    ({ fdcWaferId, chamber } = {}) => {
+      setContextOverride((prev) => ({
+        ...prev,
+        fdcWaferId: fdcWaferId || prev.fdcWaferId,
+        chamber: chamber || prev.chamber,
+        syncToken: (prev.syncToken || 0) + 1,
+      }));
+      handleSwitchTab("fdc");
+    },
+    [handleSwitchTab]
+  );
+
+  const handleOpenKnowledge = useCallback(
+    (sub = "supervisor") => {
+      setKnowledgeSubTab(sub);
+      handleSwitchTab("knowledge");
+    },
+    [handleSwitchTab]
+  );
+
+  const handleEscalateToSupervisor = useCallback(
+    ({ lotId, waferId, fdcWaferId, chamber, from } = {}) => {
+      const list = Array.isArray(scenarios) ? scenarios : [];
+      let matched = null;
+      if (lotId) {
+        matched = list.find((s) => String(s.lot_id || "").toUpperCase() === String(lotId).toUpperCase());
+      }
+      if (!matched && waferId) {
+        matched = list.find((s) => String(s.wafer_id || "").toLowerCase() === String(waferId).toLowerCase());
+      }
+      if (!matched && fdcWaferId) {
+        const wLow = String(fdcWaferId).toLowerCase();
+        matched = list.find((s) =>
+          Object.values(s.fdc_wafer_map || {}).some((v) => String(v || "").toLowerCase() === wLow)
+        );
+      }
+      const fallback =
+        matched ||
+        list.find((s) => s.featured && s.category?.startsWith("conflict_")) ||
+        list[0];
+      if (fallback?.scenario_id) {
+        setSelectedScenarioId(fallback.scenario_id);
+        setInboundHandoff({
+          source: from === "fdc" ? "FDC 波形台" : "YMS 良率台",
+          lotId: lotId || fallback.lot_id || "",
+          waferId: waferId || fdcWaferId || "",
+          chamber: chamber || "",
+          scenarioId: fallback.scenario_id,
+          exactMatch: Boolean(matched),
+        });
+      }
+      handleSwitchTab("workbench");
+    },
+    [scenarios, handleSwitchTab]
+  );
+
   const currentRssMb =
     health?.rss_mb ?? observability?.rss_mb ?? observability?.memory?.rss_mb ?? null;
 
@@ -748,10 +908,11 @@ export default function App() {
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-hidden transition-colors">
       <PipelineStatusBar
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleSwitchTab}
         isDark={isDark}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         pipelineState={pipelineState}
+        activeContext={activeContext}
         rssMb={currentRssMb}
         rssBudgetMb={observability?.rss_budget_mb ?? 128}
         latencyMs={latencyMs}
@@ -760,127 +921,207 @@ export default function App() {
         incidentId={incidentId}
         stageMessage={stageMessage}
         streaming={streaming}
+        onEscalateFromContext={(srcTab) => {
+          if (incidentId) {
+            handleSwitchTab("workbench");
+          } else {
+            handleEscalateToSupervisor({
+              lotId: activeContext.lotId,
+              waferId: activeContext.waferId,
+              fdcWaferId: activeContext.fdcWaferId,
+              chamber: activeContext.chamber,
+              from: srcTab,
+            });
+          }
+        }}
       />
 
-      {activeTab === "workbench" ? (
-        <main className="flex-1 lg:min-h-0 lg:overflow-hidden p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto flex flex-col gap-2">
-          {inboundHandoff && (
-            <div className="px-3 py-1.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-950/40 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2 text-indigo-900 dark:text-indigo-100">
-                <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">
-                  来自 {inboundHandoff.source}
-                </span>
-                <span>
-                  {inboundHandoff.lotId ? `批次 ${inboundHandoff.lotId} ` : ""}
-                  {inboundHandoff.waferId ? `晶圆 ${inboundHandoff.waferId} ` : ""}
-                  {inboundHandoff.exactMatch
-                    ? `已自动匹配总控场景 ${inboundHandoff.scenarioId}，可一键启动跨源仲裁与 6 腔室重排`
-                    : `已就绪推荐联合会诊场景 ${inboundHandoff.scenarioId}`}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={streaming}
-                  onClick={() => {
-                    const sid = inboundHandoff.scenarioId;
-                    setInboundHandoff(null);
-                    handleStartConsultation(sid);
-                  }}
-                  className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-bold transition"
-                >
-                  立即启动联合仲裁 ({inboundHandoff.scenarioId})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInboundHandoff(null)}
-                  className="px-2 py-1 rounded-md text-[11px] text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
-                >
-                  关闭
-                </button>
-              </div>
+      {/* Module 1: Supervisor Multi-Agent Arbitration & OR-Tools Workbench (Always Mounted Keep-Alive) */}
+      <main
+        className={
+          activeTab === "workbench"
+            ? "flex-1 lg:min-h-0 lg:overflow-hidden p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto flex flex-col gap-2"
+            : "hidden"
+        }
+      >
+        {inboundHandoff && (
+          <div className="px-3 py-1.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-950/40 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 text-indigo-900 dark:text-indigo-100">
+              <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">
+                来自 {inboundHandoff.source}
+              </span>
+              <span>
+                {inboundHandoff.lotId ? `批次 ${inboundHandoff.lotId} ` : ""}
+                {inboundHandoff.waferId ? `晶圆 ${inboundHandoff.waferId} ` : ""}
+                {inboundHandoff.exactMatch
+                  ? `已自动匹配总控场景 ${inboundHandoff.scenarioId}，可一键启动跨源仲裁与 6 腔室重排`
+                  : `已就绪推荐联合会诊场景 ${inboundHandoff.scenarioId}`}
+              </span>
             </div>
-          )}
-          <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3">
-            {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
-            <div className="lg:col-span-3 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
-              <IncidentSidebar
-                transportMode={transportMode}
-                onTransportModeChange={handleTransportModeChange}
-                scenarios={scenarios}
-                scenariosLoading={scenariosLoading}
-                selectedScenarioId={selectedScenarioId}
-                onSelectScenario={setSelectedScenarioId}
-                onStartConsultation={() => handleStartConsultation()}
-                onCancelStream={handleCancelStream}
-                streaming={streaming}
-                forceDeep={forceDeep}
-                onToggleForceDeep={setForceDeep}
-                mesh={mesh}
-                health={health}
-                incidents={incidents}
-                activeIncidentId={incidentId}
-                onSelectIncident={handleSelectHistoricalIncident}
-                onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
-                isDark={isDark}
-              />
-            </div>
-
-            {/* Middle Column (4/12): Multi-Agent Evidence & Arbitration Swimlane */}
-            <div className="lg:col-span-4 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
-              <ArbitrationSwimlane
-                swimlaneEvents={swimlaneEvents}
-                arbitration={arbitration}
-                streaming={streaming}
-                stageMessage={stageMessage}
-                errorMsg={errorMsg}
-                isDark={isDark}
-                scenarios={scenarios}
-                incidentId={incidentId}
-                onQuickDemoLaunch={(sid) => handleStartConsultation(sid)}
-              />
-            </div>
-
-            {/* Right Column (5/12): Blast Radius + 6-Chamber Gantt + HITL Console */}
-            <div className="lg:col-span-5 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
-              <DispatchGanttPanel
-                incidentId={incidentId}
-                version={version}
-                arbitration={arbitration}
-                blastRadius={blastRadius}
-                schedule={schedule}
-                wipScenarioId={wipScenarioId}
-                wipPreviewBusy={wipPreviewBusy}
-                streaming={streaming}
-                onPreviewWipScenario={handlePreviewWipScenario}
-                hitlStatus={hitlStatus}
-                approvalReceipt={approvalReceipt}
-                onApplyConstraint={handleApplyConstraint}
-                constraintBusy={constraintBusy}
-                constraintViolation={constraintViolation}
-                constraintSuccessMsg={constraintSuccessMsg}
-                onClearConstraintFeedback={() => {
-                  setConstraintViolation(null);
-                  setConstraintSuccessMsg("");
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={streaming}
+                onClick={() => {
+                  const sid = inboundHandoff.scenarioId;
+                  setInboundHandoff(null);
+                  handleStartConsultation(sid);
                 }}
-                onApproveDecision={handleApproveDecision}
-                approveBusy={approveBusy}
-                approveError={approveError}
-              />
+                className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-bold transition"
+              >
+                立即启动联合仲裁 ({inboundHandoff.scenarioId})
+              </button>
+              <button
+                type="button"
+                onClick={() => setInboundHandoff(null)}
+                className="px-2 py-1 rounded-md text-[11px] text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                关闭
+              </button>
             </div>
           </div>
-        </main>
-      ) : (
-        <main className="flex-1 lg:min-h-0 overflow-y-auto">
-          <ProtocolAndEvalView
-            supervisorCard={supervisorCard}
-            mesh={mesh}
-            observability={observability}
-            health={health}
-            onRefreshAll={() => fetchTelemetryAndLists(transportModeRef.current, true)}
-            refreshing={refreshingTelemetry}
-          />
-        </main>
+        )}
+        <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3">
+          {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
+          <div className="lg:col-span-3 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
+            <IncidentSidebar
+              transportMode={transportMode}
+              onTransportModeChange={handleTransportModeChange}
+              scenarios={scenarios}
+              scenariosLoading={scenariosLoading}
+              selectedScenarioId={selectedScenarioId}
+              onSelectScenario={handleSelectScenario}
+              onStartConsultation={() => handleStartConsultation()}
+              onCancelStream={handleCancelStream}
+              streaming={streaming}
+              forceDeep={forceDeep}
+              onToggleForceDeep={setForceDeep}
+              mesh={mesh}
+              health={health}
+              incidents={incidents}
+              activeIncidentId={incidentId}
+              onSelectIncident={handleSelectHistoricalIncident}
+              onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
+              onOpenYms={() => handleSwitchTab("yms")}
+              onOpenFdc={() => handleSwitchTab("fdc")}
+            />
+          </div>
+
+          {/* Middle Column (4/12): Multi-Agent Evidence & Arbitration Swimlane */}
+          <div className="lg:col-span-4 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
+            <ArbitrationSwimlane
+              swimlaneEvents={swimlaneEvents}
+              arbitration={arbitration}
+              streaming={streaming}
+              stageMessage={stageMessage}
+              errorMsg={errorMsg}
+              isDark={isDark}
+              scenarios={scenarios}
+              onQuickDemoLaunch={(sid) => handleStartConsultation(sid)}
+              onJumpToYms={handleJumpToYms}
+              onJumpToFdc={handleJumpToFdc}
+            />
+          </div>
+
+          {/* Right Column (5/12): Blast Radius + 6-Chamber Gantt + HITL Console */}
+          <div className="lg:col-span-5 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
+            <DispatchGanttPanel
+              incidentId={incidentId}
+              version={version}
+              arbitration={arbitration}
+              blastRadius={blastRadius}
+              schedule={schedule}
+              wipScenarioId={wipScenarioId}
+              wipPreviewBusy={wipPreviewBusy}
+              streaming={streaming}
+              onPreviewWipScenario={handlePreviewWipScenario}
+              hitlStatus={hitlStatus}
+              approvalReceipt={approvalReceipt}
+              onApplyConstraint={handleApplyConstraint}
+              constraintBusy={constraintBusy}
+              constraintViolation={constraintViolation}
+              constraintSuccessMsg={constraintSuccessMsg}
+              onClearConstraintFeedback={() => {
+                setConstraintViolation(null);
+                setConstraintSuccessMsg("");
+              }}
+              onApproveDecision={handleApproveDecision}
+              approveBusy={approveBusy}
+              approveError={approveError}
+            />
+          </div>
+        </div>
+      </main>
+
+      {/* Module 2: YMS Wafer Yield Specialist Workbench (Lazy + Keep-Alive) */}
+      {visitedTabs.has("yms") && (
+        <div className={activeTab === "yms" ? "flex-1 lg:min-h-0 overflow-y-auto flex flex-col" : "hidden"}>
+          <Suspense fallback={<ModuleLoadingFallback label="YMS 良率专家台" />}>
+            <YmsWorkbenchView
+              isDark={isDark}
+              active={activeTab === "yms"}
+              activeContext={activeContext}
+              replayAnalysisId={ymsReplayAnalysisId}
+              onClearReplayId={() => setYmsReplayAnalysisId(null)}
+              onContextChange={(patch) =>
+                setContextOverride((prev) => ({ ...prev, ...patch }))
+              }
+              onEscalateToSupervisor={handleEscalateToSupervisor}
+              onJumpToFdc={handleJumpToFdc}
+              onOpenKnowledge={handleOpenKnowledge}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {/* Module 3: FDC 72-D Waveform & Causal Topology Workbench (Lazy + Keep-Alive) */}
+      {visitedTabs.has("fdc") && (
+        <div className={activeTab === "fdc" ? "flex-1 lg:min-h-0 overflow-y-auto flex flex-col" : "hidden"}>
+          <Suspense fallback={<ModuleLoadingFallback label="FDC 波形专家台" />}>
+            <FdcWorkbenchView
+              isDark={isDark}
+              active={activeTab === "fdc"}
+              activeContext={activeContext}
+              onContextChange={(patch) =>
+                setContextOverride((prev) => ({ ...prev, ...patch }))
+              }
+              onEscalateToSupervisor={handleEscalateToSupervisor}
+              onOpenKnowledge={handleOpenKnowledge}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {/* Module 4: Unified Knowledge & Case Flywheel Center (Lazy + Keep-Alive) */}
+      {visitedTabs.has("knowledge") && (
+        <div className={activeTab === "knowledge" ? "flex-1 lg:min-h-0 overflow-y-auto flex flex-col" : "hidden"}>
+          <Suspense fallback={<ModuleLoadingFallback label="知识与案例中心" />}>
+            <UnifiedKnowledgeCenter
+              active={activeTab === "knowledge"}
+              initialSubTab={knowledgeSubTab}
+              onOpenYmsAnalysis={(aid) => {
+                setYmsReplayAnalysisId(aid);
+                handleSwitchTab("yms");
+              }}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {/* Module 5: Protocol & L1~L4 Evaluation Dashboard (Lazy + Keep-Alive) */}
+      {visitedTabs.has("protocol") && (
+        <div className={activeTab === "protocol" ? "flex-1 lg:min-h-0 overflow-y-auto" : "hidden"}>
+          <Suspense fallback={<ModuleLoadingFallback label="协议与评测看板" />}>
+            <ProtocolAndEvalView
+              supervisorCard={supervisorCard}
+              mesh={mesh}
+              observability={observability}
+              health={health}
+              onRefreshAll={() => fetchTelemetryAndLists(transportModeRef.current, true)}
+              refreshing={refreshingTelemetry}
+            />
+          </Suspense>
+        </div>
       )}
     </div>
   );
