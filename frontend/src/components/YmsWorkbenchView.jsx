@@ -12,6 +12,7 @@ import {
   Link2,
   MessageSquare,
   Play,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Square,
@@ -220,9 +221,11 @@ export default function YmsWorkbenchView({
   onOpenKnowledge,
 }) {
   const [initialized, setInitialized] = useState(false);
+  const [lotsLoading, setLotsLoading] = useState(false);
   const [health, setHealth] = useState(null);
   const [lots, setLots] = useState([]);
   const [selectedLot, setSelectedLot] = useState("");
+  const [lotReloadTick, setLotReloadTick] = useState(0);
   const [wafers, setWafers] = useState([]);
   const [selectedWaferId, setSelectedWaferId] = useState("");
   const [waferReloadTick, setWaferReloadTick] = useState(0);
@@ -252,36 +255,91 @@ export default function YmsWorkbenchView({
   const fileInputRef = useRef(null);
   const pendingWaferRef = useRef(null);
   const lastSyncedCtxKeyRef = useRef("");
+  const initAbortRef = useRef(null);
+  const contextAbortRef = useRef(null);
   const abortRef = useRef(null);
   const replayAbortRef = useRef(null);
 
-  // Lazy initialize on first visit
-  useEffect(() => {
-    if (!active || initialized) return;
-    setInitialized(true);
-    fetch(ymsApiUrl("health"))
+  const loadYmsCatalog = () => {
+    if (initAbortRef.current) initAbortRef.current.abort();
+    const controller = new AbortController();
+    initAbortRef.current = controller;
+    setLotsLoading(true);
+    setErrorMsg("");
+
+    fetch(ymsApiUrl("health"), { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : null))
-      .then(setHealth)
+      .then((h) => {
+        if (initAbortRef.current === controller) setHealth(h);
+      })
       .catch(() => {});
-    fetch(ymsApiUrl("api/yms/lots"))
+
+    fetch(ymsApiUrl("api/yms/lots"), { signal: controller.signal })
       .then(async (r) => {
         if (!r.ok) throw new Error(await readHttpError(r));
         return r.json();
       })
       .then((d) => {
+        if (initAbortRef.current !== controller) return;
         const list = d.lots || [];
         setLots(list);
         if (list.length) {
           const ctxLot = activeContext?.lotId;
+          const keepCurrent = selectedLot && list.some((l) => l.lot_id === selectedLot);
           const matched =
-            ctxLot && list.find((l) => String(l.lot_id || "").toUpperCase() === String(ctxLot).toUpperCase());
+            !keepCurrent &&
+            ctxLot &&
+            list.find((l) => String(l.lot_id || "").toUpperCase() === String(ctxLot).toUpperCase());
           if (matched && activeContext?.waferId) {
             pendingWaferRef.current = activeContext.waferId;
           }
-          setSelectedLot(matched ? matched.lot_id : list[0].lot_id);
+          if (keepCurrent) {
+            setLotReloadTick((t) => t + 1);
+            setWaferReloadTick((t) => t + 1);
+          } else {
+            setSelectedLot(matched ? matched.lot_id : list[0].lot_id);
+          }
         }
       })
-      .catch((e) => setErrorMsg(`YMS 专家服务暂不可用：${e.message}`));
+      .catch((e) => {
+        if (e.name === "AbortError" || initAbortRef.current !== controller) return;
+        setErrorMsg(`YMS 专家服务暂不可用：${e.message}`);
+      })
+      .finally(() => {
+        if (initAbortRef.current === controller) {
+          initAbortRef.current = null;
+          setLotsLoading(false);
+        }
+      });
+  };
+
+  // Abort all in-flight streams and fetches cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (initAbortRef.current) {
+        initAbortRef.current.abort();
+        initAbortRef.current = null;
+      }
+      if (contextAbortRef.current) {
+        contextAbortRef.current.abort();
+        contextAbortRef.current = null;
+      }
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      if (replayAbortRef.current) {
+        replayAbortRef.current.abort();
+        replayAbortRef.current = null;
+      }
+    };
+  }, []);
+
+  // Lazy initialize on first visit
+  useEffect(() => {
+    if (!active || initialized) return;
+    setInitialized(true);
+    loadYmsCatalog();
   }, [active, initialized]);
 
   // Sync inbound global context whenever Supervisor updates active lot/wafer (0-Token auto-sync)
@@ -305,9 +363,13 @@ export default function YmsWorkbenchView({
         setSelectedWaferId(ctxWafer);
       }
       // 0-Token historical auto-replay if an existing analysis matches
-      fetch(ymsApiUrl("api/yms/analyses?limit=30"))
+      if (contextAbortRef.current) contextAbortRef.current.abort();
+      const ctxCtrl = new AbortController();
+      contextAbortRef.current = ctxCtrl;
+      fetch(ymsApiUrl("api/yms/analyses?limit=30"), { signal: ctxCtrl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (contextAbortRef.current !== ctxCtrl) return;
           const rows = d?.analyses || [];
           const match =
             (ctxWafer &&
@@ -317,7 +379,10 @@ export default function YmsWorkbenchView({
             handleOpenAnalysisInWorkbench(match.analysis_id);
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (contextAbortRef.current === ctxCtrl) contextAbortRef.current = null;
+        });
     }
   }, [initialized, lots, activeContext?.lotId, activeContext?.waferId, activeContext?.syncToken]);
 
@@ -332,8 +397,8 @@ export default function YmsWorkbenchView({
     if (!selectedLot) return;
     const controller = new AbortController();
     fetch(ymsApiUrl(`api/yms/lots/${encodeURIComponent(selectedLot)}/wafers`), { signal: controller.signal })
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      .then(async (r) => {
+        if (!r.ok) throw new Error(await readHttpError(r));
         return r.json();
       })
       .then((d) => {
@@ -347,20 +412,28 @@ export default function YmsWorkbenchView({
           setSelectedWaferId(firstAbn.wafer_id);
         }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (e.name !== "AbortError") {
+          setErrorMsg(`加载批次晶圆列表失败：${e.message}`);
+        }
+      });
     return () => controller.abort();
-  }, [selectedLot]);
+  }, [selectedLot, lotReloadTick]);
 
   useEffect(() => {
     if (!selectedWaferId) return;
     const controller = new AbortController();
     fetch(ymsApiUrl(`api/yms/wafers/${encodeURIComponent(selectedWaferId)}`), { signal: controller.signal })
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      .then(async (r) => {
+        if (!r.ok) throw new Error(await readHttpError(r));
         return r.json();
       })
       .then((d) => setWaferDetail(d))
-      .catch(() => {});
+      .catch((e) => {
+        if (e.name !== "AbortError") {
+          setErrorMsg(`加载晶圆热力图失败：${e.message}`);
+        }
+      });
     return () => controller.abort();
   }, [selectedWaferId, waferReloadTick]);
 
@@ -668,15 +741,15 @@ export default function YmsWorkbenchView({
     <div className="flex-1 flex flex-col min-h-0">
       {/* Slim Action & Demo Toolbar (NO duplicate platform header or sub-tabs) */}
       <div className="border-b border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900/70 px-4 py-2 flex flex-wrap items-center gap-2.5">
-        <div className="flex items-center gap-1.5">
-          <label htmlFor="yms-lot-select" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <label htmlFor="yms-lot-select" className="text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
             批次
           </label>
           <select
             id="yms-lot-select"
             value={selectedLot}
             onChange={(e) => handleLotChange(e.target.value)}
-            className="max-w-[230px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            className="max-w-[205px] sm:max-w-[230px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           >
             {lots.map((l) => (
               <option key={l.lot_id} value={l.lot_id}>
@@ -686,15 +759,15 @@ export default function YmsWorkbenchView({
           </select>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <label htmlFor="yms-wafer-select" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <label htmlFor="yms-wafer-select" className="text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
             晶圆
           </label>
           <select
             id="yms-wafer-select"
             value={selectedWaferId}
             onChange={(e) => handleWaferChange(e.target.value)}
-            className="max-w-[220px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            className="max-w-[205px] sm:max-w-[220px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           >
             {wafers.map((w) => (
               <option key={w.wafer_id} value={w.wafer_id}>
@@ -767,6 +840,15 @@ export default function YmsWorkbenchView({
         >
           <Download className="w-3.5 h-3.5" />
           导出样例
+        </button>
+        <button
+          type="button"
+          onClick={loadYmsCatalog}
+          disabled={lotsLoading || running}
+          className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${lotsLoading ? "animate-spin" : ""}`} />
+          刷新
         </button>
         <input ref={fileInputRef} type="file" accept=".csv" onChange={handleCsvUpload} className="hidden" />
 
@@ -932,9 +1014,27 @@ export default function YmsWorkbenchView({
           {errorMsg && (
             <div
               role="alert"
-              className="bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-500/50 rounded-xl p-3 text-xs text-red-700 dark:text-red-200"
+              className="bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-500/50 rounded-xl p-3 text-xs text-red-700 dark:text-red-200 flex flex-wrap items-center justify-between gap-2"
             >
-              {errorMsg}
+              <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={loadYmsCatalog}
+                  disabled={lotsLoading}
+                  className="px-2.5 py-1 rounded-lg border border-red-300 dark:border-red-500/50 bg-white dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900/60 disabled:opacity-50 text-red-700 dark:text-red-200 font-semibold inline-flex items-center gap-1 transition"
+                >
+                  <RefreshCw className={`w-3 h-3 ${lotsLoading ? "animate-spin" : ""}`} />
+                  重试连接
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setErrorMsg("")}
+                  className="px-2 py-1 rounded-lg text-red-600/80 dark:text-red-300/80 hover:bg-red-100/70 dark:hover:bg-red-900/40"
+                >
+                  关闭
+                </button>
+              </div>
             </div>
           )}
 

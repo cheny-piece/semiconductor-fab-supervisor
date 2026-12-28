@@ -285,16 +285,16 @@ export default function PipelineStatusBar({
                 A2A + FastMCP
               </span>
             </div>
-            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            <div className="hidden sm:flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
               <span className="truncate">{subtitleByTab[activeTab] || subtitleByTab.workbench}</span>
             </div>
           </div>
         </div>
 
-        {/* Unified 5-Domain Primary SPA Navigation (Zero Page Reload) */}
+        {/* Unified 5-Domain Primary SPA Navigation (Zero Page Reload, touch-friendly horizontal scroll on 390px) */}
         <nav
           aria-label="Fab AI 统一平台主导航"
-          className="inline-flex flex-wrap items-center rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-0.5"
+          className="order-3 lg:order-2 w-full sm:w-auto max-w-full overflow-x-auto flex sm:inline-flex flex-nowrap sm:flex-wrap items-center rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-0.5"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -305,7 +305,7 @@ export default function PipelineStatusBar({
                 type="button"
                 aria-current={isActive ? "page" : undefined}
                 onClick={() => onTabChange(item.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
+                className={`px-2.5 py-1.5 sm:py-1 min-h-[34px] sm:min-h-0 whitespace-nowrap shrink-0 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
                   isActive
                     ? `bg-white dark:bg-slate-900 ${item.activeCls} shadow-sm`
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -319,7 +319,7 @@ export default function PipelineStatusBar({
         </nav>
 
         {/* Right Telemetry + Theme */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="order-2 lg:order-3 flex flex-wrap items-center gap-1.5">
           {/* RSS Memory */}
           <div
             title={`Supervisor 主进程常驻物理内存 (安全水位 <= ${budgetVal} MB / 容器硬限 256 MB)`}
@@ -420,12 +420,12 @@ export default function PipelineStatusBar({
       )}
 
       {(activeTab === "yms" || activeTab === "fdc") && (
-        <div className="px-3 sm:px-4 py-1.5 bg-indigo-50/70 dark:bg-indigo-950/35 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2 text-indigo-950 dark:text-indigo-100 min-w-0">
+        <div className="px-3 sm:px-4 py-1.5 bg-indigo-50/70 dark:bg-indigo-950/35 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-indigo-950 dark:text-indigo-100 min-w-0 flex-1">
             <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold shrink-0">
               全局上下文联动
             </span>
-            <span className="font-mono text-[11px] truncate">
+            <span className="font-mono text-[11px] break-words sm:truncate max-w-full">
               {activeContext?.scenarioId ? `场景 ${activeContext.scenarioId}` : "自由探索模式"}
               {activeContext?.incidentId ? ` · 工单 ${activeContext.incidentId}` : ""}
               {activeContext?.lotId ? ` · 批次 ${activeContext.lotId}` : ""}
@@ -434,12 +434,12 @@ export default function PipelineStatusBar({
               {activeContext?.fdcWaferId ? ` · FDC ${activeContext.fdcWaferId}` : ""}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 w-full sm:w-auto">
             {activeTab === "yms" ? (
               <button
                 type="button"
                 onClick={() => onTabChange("fdc")}
-                className="px-2 py-0.5 rounded border border-sky-300 dark:border-sky-500/40 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition"
+                className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded border border-sky-300 dark:border-sky-500/40 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition"
               >
                 同批切至 FDC 波形台
               </button>
@@ -447,7 +447,7 @@ export default function PipelineStatusBar({
               <button
                 type="button"
                 onClick={() => onTabChange("yms")}
-                className="px-2 py-0.5 rounded border border-indigo-300 dark:border-indigo-500/40 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold transition"
+                className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded border border-indigo-300 dark:border-indigo-500/40 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold transition"
               >
                 同批切至 YMS 良率台
               </button>
@@ -459,7 +459,7 @@ export default function PipelineStatusBar({
                   ? onEscalateFromContext(activeTab)
                   : onTabChange("workbench")
               }
-              className="px-2.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+              className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
             >
               <span>{incidentId ? "回到总控工单" : "送入总控仲裁排程"}</span>
               <ArrowUpRight className="w-3 h-3" />

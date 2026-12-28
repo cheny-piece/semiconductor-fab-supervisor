@@ -281,3 +281,13 @@ def test_unified_knowledge_center_maps_all_enums_and_handles_errors_and_empty_st
     assert "暂无匹配的 FDC 维修手册片段" in src
     assert "当前暂无生效中的 YMS 沉淀案例" in src
     assert "当前暂无生效中的 FDC 案例记忆" in src
+
+
+def test_arbitration_swimlane_executive_first_and_progressive_disclosure_contract() -> None:
+    """Ensure ArbitrationSwimlane places the verdict card first, adds 3-step conflict strip, and collapses verbose trace/SOPs."""
+    src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
+    assert "仲裁核心裁决（结论置顶）" in src
+    assert "ConflictStoryStrip" in src
+    assert "showRawTrace" in src and "展开全过程" in src
+    assert "expandedSopIds" in src and "点击展开详情" in src
+

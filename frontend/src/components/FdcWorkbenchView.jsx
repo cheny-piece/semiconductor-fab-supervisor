@@ -153,6 +153,7 @@ export default function FdcWorkbenchView({
   const [initialized, setInitialized] = useState(false);
   const [alarms, setAlarms] = useState([]);
   const [selectedWafer, setSelectedWafer] = useState("");
+  const [detailReloadTick, setDetailReloadTick] = useState(0);
   const [detail, setDetail] = useState(null);
   const [extraChannel, setExtraChannel] = useState(null);
   const [selectedChannelVar, setSelectedChannelVar] = useState("");
@@ -174,32 +175,73 @@ export default function FdcWorkbenchView({
   const [promoteBusy, setPromoteBusy] = useState(false);
 
   const fileInputRef = useRef(null);
+  const alarmsAbortRef = useRef(null);
   const abortRef = useRef(null);
   const channelAbortRef = useRef(null);
   const uploadDetailAbortRef = useRef(null);
   const lastSyncedFdcRef = useRef("");
 
-  const loadAlarms = () => {
+  const loadAlarms = ({ reloadDetail = false } = {}) => {
+    if (alarmsAbortRef.current) alarmsAbortRef.current.abort();
+    const controller = new AbortController();
+    alarmsAbortRef.current = controller;
     setLoading(true);
     setErr("");
-    fetch(fdcApiUrl("api/alarms"))
+    fetch(fdcApiUrl("api/alarms"), { signal: controller.signal })
       .then(async (r) => {
         if (!r.ok) throw new Error(await readHttpError(r));
         return r.json();
       })
       .then((list) => {
+        if (alarmsAbortRef.current !== controller) return;
         const arr = Array.isArray(list) ? list : [];
         setAlarms(arr);
         const ctxW = String(activeContext?.fdcWaferId || "").trim();
-        if (ctxW) {
+        if (selectedWafer) {
+          if (reloadDetail) setDetailReloadTick((t) => t + 1);
+        } else if (ctxW) {
           setSelectedWafer(ctxW);
-        } else if (arr.length && !selectedWafer) {
+        } else if (arr.length) {
           setSelectedWafer(arr[0].wafer_id);
         }
       })
-      .catch((e) => setErr(`无法连接 FDC 专家服务：${e.message}`))
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (e.name === "AbortError" || alarmsAbortRef.current !== controller) return;
+        setErr(`无法连接 FDC 专家服务：${e.message}`);
+      })
+      .finally(() => {
+        if (alarmsAbortRef.current === controller) {
+          alarmsAbortRef.current = null;
+          setLoading(false);
+        }
+      });
   };
+
+  const handleRetryFdc = () => {
+    loadAlarms({ reloadDetail: true });
+  };
+
+  // Abort all in-flight SSE streams and waveform fetches cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (alarmsAbortRef.current) {
+        alarmsAbortRef.current.abort();
+        alarmsAbortRef.current = null;
+      }
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      if (channelAbortRef.current) {
+        channelAbortRef.current.abort();
+        channelAbortRef.current = null;
+      }
+      if (uploadDetailAbortRef.current) {
+        uploadDetailAbortRef.current.abort();
+        uploadDetailAbortRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (active && !initialized) {
@@ -246,7 +288,7 @@ export default function FdcWorkbenchView({
         if (e.name !== "AbortError") setErr(`加载晶圆波形失败：${e.message}`);
       });
     return () => controller.abort();
-  }, [selectedWafer]);
+  }, [selectedWafer, detailReloadTick]);
 
   const inspectChannel = async (varName) => {
     if (channelAbortRef.current) {
@@ -458,12 +500,20 @@ export default function FdcWorkbenchView({
               } else if (evt.stage === "done") {
                 setAnalysisResult(evt.result);
                 if (evt.result?.wafer_id) {
-                  fetch(fdcApiUrl(`api/wafers/${encodeURIComponent(evt.result.wafer_id)}`))
+                  if (uploadDetailAbortRef.current) uploadDetailAbortRef.current.abort();
+                  const detailCtrl = new AbortController();
+                  uploadDetailAbortRef.current = detailCtrl;
+                  fetch(fdcApiUrl(`api/wafers/${encodeURIComponent(evt.result.wafer_id)}`), {
+                    signal: detailCtrl.signal,
+                  })
                     .then((r) => (r.ok ? r.json() : null))
                     .then((d) => {
-                      if (d) setDetail(d);
+                      if (d && uploadDetailAbortRef.current === detailCtrl) setDetail(d);
                     })
-                    .catch(() => {});
+                    .catch(() => {})
+                    .finally(() => {
+                      if (uploadDetailAbortRef.current === detailCtrl) uploadDetailAbortRef.current = null;
+                    });
                 }
                 setStageMsg("");
               } else if (evt.stage === "error") {
@@ -570,8 +620,8 @@ export default function FdcWorkbenchView({
     <div className="flex-1 flex flex-col min-h-0">
       {/* Slim Action & Demo Toolbar (NO duplicate platform header or sub-tabs) */}
       <div className="border-b border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900/70 px-4 py-2 flex flex-wrap items-center gap-2.5">
-        <div className="flex items-center gap-1.5">
-          <label htmlFor="fdc-wafer-select" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <label htmlFor="fdc-wafer-select" className="text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
             告警晶圆
           </label>
           <select
@@ -581,7 +631,7 @@ export default function FdcWorkbenchView({
               setSelectedWafer(e.target.value);
               onContextChange?.({ fdcWaferId: e.target.value });
             }}
-            className="max-w-[290px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            className="max-w-[230px] sm:max-w-[290px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           >
             {alarms.map((a) => (
               <option key={a.wafer_id} value={a.wafer_id}>
@@ -625,7 +675,7 @@ export default function FdcWorkbenchView({
 
         <button
           type="button"
-          onClick={loadAlarms}
+          onClick={handleRetryFdc}
           disabled={loading}
           className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1"
         >
@@ -674,10 +724,30 @@ export default function FdcWorkbenchView({
       {err && (
         <div
           role="alert"
-          className="mx-4 mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-500/40 text-xs text-red-700 dark:text-red-200 flex items-center gap-2"
+          className="mx-4 mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-500/40 text-xs text-red-700 dark:text-red-200 flex flex-wrap items-center justify-between gap-2"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          {err}
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="break-words">{err}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleRetryFdc}
+              disabled={loading}
+              className="px-2.5 py-1 rounded-lg border border-red-300 dark:border-red-500/50 bg-white dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900/60 disabled:opacity-50 text-red-700 dark:text-red-200 font-semibold inline-flex items-center gap-1 transition"
+            >
+              <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
+              重试连接
+            </button>
+            <button
+              type="button"
+              onClick={() => setErr("")}
+              className="px-2 py-1 rounded-lg text-red-600/80 dark:text-red-300/80 hover:bg-red-100/70 dark:hover:bg-red-900/40"
+            >
+              关闭
+            </button>
+          </div>
         </div>
       )}
 

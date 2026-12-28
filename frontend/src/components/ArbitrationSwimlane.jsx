@@ -1,9 +1,11 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   ExternalLink,
   Eye,
@@ -201,7 +203,7 @@ function formatEntityLabel(item) {
   return parts.join(" / ") || JSON.stringify(item);
 }
 
-function WaferSnapshotCanvas({ snapshot, isDark }) {
+function WaferSnapshotCanvas({ snapshot, isDark, compact = false }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -219,7 +221,7 @@ function WaferSnapshotCanvas({ snapshot, isDark }) {
         ? rawData[0].length
         : 32);
 
-    const size = 92;
+    const size = compact ? 64 : 92;
     const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
     canvas.width = Math.round(size * dpr);
     canvas.height = Math.round(size * dpr);
@@ -239,7 +241,7 @@ function WaferSnapshotCanvas({ snapshot, isDark }) {
     ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
     ctx.stroke();
 
-    const pad = 4;
+    const pad = compact ? 3 : 4;
     const drawSize = size - pad * 2;
     const cellW = drawSize / Math.max(1, cols);
     const cellH = drawSize / Math.max(1, rows);
@@ -261,7 +263,7 @@ function WaferSnapshotCanvas({ snapshot, isDark }) {
         );
       }
     }
-  }, [snapshot, isDark]);
+  }, [snapshot, isDark, compact]);
 
   if (!snapshot || !(snapshot.data || snapshot.grid || snapshot.matrix)) return null;
 
@@ -272,16 +274,18 @@ function WaferSnapshotCanvas({ snapshot, isDark }) {
         aria-label="晶圆缺陷分布缩略图"
         className="rounded"
       />
-      <div className="flex items-center gap-2 mt-1 text-[9px] text-slate-500 dark:text-slate-400">
-        <span className="inline-flex items-center gap-0.5">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-          正常
-        </span>
-        <span className="inline-flex items-center gap-0.5">
-          <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />
-          失效
-        </span>
-      </div>
+      {!compact && (
+        <div className="flex items-center gap-2 mt-1 text-[9px] text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-0.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
+            正常
+          </span>
+          <span className="inline-flex items-center gap-0.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />
+            失效
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -748,7 +752,18 @@ function ConflictDetectedBanner({ eventItem }) {
   );
 }
 
-function ArbitrationDecisionCard({ decision }) {
+function ArbitrationDecisionCard({
+  decision,
+  primaryYmsArtifact,
+  primaryFdcArtifact,
+  conflictEvent,
+  isDark,
+  onJumpToYms,
+  onJumpToFdc,
+}) {
+  const [expandedSopIds, setExpandedSopIds] = useState({});
+  const [showScoreDetail, setShowScoreDetail] = useState(true);
+
   if (!decision) return null;
 
   const status = decision.status || "resolved";
@@ -758,7 +773,7 @@ function ArbitrationDecisionCard({ decision }) {
   const statusConfig =
     status === "fast_pass_normal"
       ? {
-          label: "0-Token 正常放行 (Fast-Pass Normal)",
+          label: "0-Token 正常放行",
           borderCls: "border-emerald-400 dark:border-emerald-500/60",
           headerBg: "bg-emerald-50 dark:bg-emerald-500/15",
           badgeCls: "bg-emerald-600 text-white",
@@ -766,14 +781,14 @@ function ArbitrationDecisionCard({ decision }) {
         }
       : status === "escalated_human_council"
       ? {
-          label: "低置信度诚实弃权 · 升级跨部门人工会诊",
+          label: "低置信度弃权 · 人工会诊",
           borderCls: "border-amber-400 dark:border-amber-500/60",
           headerBg: "bg-amber-50 dark:bg-amber-500/15",
           badgeCls: "bg-amber-600 text-white",
           barCls: "bg-amber-500",
         }
       : {
-          label: "锁定真凶腔室 (物理加权仲裁通过)",
+          label: "锁定真凶 · 物理仲裁通过",
           borderCls: "border-indigo-400 dark:border-indigo-500/60",
           headerBg: "bg-indigo-50/90 dark:bg-indigo-500/15",
           badgeCls: "bg-indigo-600 text-white",
@@ -787,170 +802,222 @@ function ArbitrationDecisionCard({ decision }) {
   const pitfallWarnings = Array.isArray(decision.pitfall_warnings) ? decision.pitfall_warnings : [];
   const citedIds = Array.isArray(decision.cited_evidence_ids) ? decision.cited_evidence_ids : [];
 
+  const cType = conflictEvent?.conflict_type || "";
+  const conflictMeta = cType ? CONFLICT_META[cType] : null;
+  const keySparkline = Array.isArray(primaryFdcArtifact?.sparklines) ? primaryFdcArtifact.sparklines[0] : null;
+  const fdcChamberLabel = primaryFdcArtifact
+    ? [primaryFdcArtifact.tool_id, primaryFdcArtifact.chamber_id].filter(Boolean).join(":")
+    : decision.primary_root?.tool_id && decision.primary_root?.chamber_id
+    ? `${decision.primary_root.tool_id}:${decision.primary_root.chamber_id}`
+    : "";
+
+  const toggleSop = (sopKey) => {
+    setExpandedSopIds((prev) => ({ ...prev, [sopKey]: !prev[sopKey] }));
+  };
+
   return (
     <div
       className={`rounded-xl border-2 ${statusConfig.borderCls} bg-white dark:bg-slate-900 shadow-md overflow-hidden`}
     >
       {/* Card Header */}
-      <div className={`px-3 py-2.5 border-b border-slate-200/80 dark:border-slate-800 ${statusConfig.headerBg} flex flex-wrap items-center justify-between gap-2`}>
+      <div className={`px-3 py-2 border-b border-slate-200/80 dark:border-slate-800 ${statusConfig.headerBg} flex flex-wrap items-center justify-between gap-2`}>
         <div className="flex items-center gap-1.5">
           <Scale className="w-4 h-4 text-indigo-700 dark:text-indigo-300 shrink-0" />
           <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-            物理加权仲裁裁决卡
+            仲裁核心裁决（结论置顶）
           </span>
+          {conflictMeta && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/90 text-amber-950 dark:bg-amber-500/30 dark:text-amber-100 inline-flex items-center gap-0.5">
+              <Zap className="w-2.5 h-2.5 fill-amber-500 text-amber-700 dark:text-amber-300" />
+              {conflictMeta.badge}
+            </span>
+          )}
         </div>
         <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${statusConfig.badgeCls}`}>
           {statusConfig.label}
         </span>
       </div>
 
-      <div className="p-3 space-y-3">
-        {/* Joint Confidence C_joint Progress Bar */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700 dark:text-slate-200">
-              联合后验置信度{" "}
-              <span className="font-mono font-bold">
-                C<sub>joint</sub>
-              </span>
-            </span>
-            <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-              {cJoint.toFixed(3)} ({pct}%)
-              <span className="text-[10px] font-normal text-slate-500 ml-1">
-                [门禁线 0.65]
-              </span>
-            </span>
+      <div className="p-3 space-y-2.5">
+        {/* Hero Verdict Strip: Culprit + Protected Good Chambers + Confidence */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="p-2.5 rounded-lg bg-rose-50/75 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/40 space-y-1">
+            <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+              <span>首要锁定真凶</span>
+              <span className="font-mono font-bold">C_joint {cJoint.toFixed(3)} ({pct}%)</span>
+            </div>
+            <div className="font-mono text-xs font-extrabold text-rose-900 dark:text-rose-100 break-all">
+              {decision.primary_root ? formatEntityLabel(decision.primary_root) : "无异常真凶（正常放行）"}
+            </div>
+            {secondaryRoots.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {secondaryRoots.map((sr, i) => (
+                  <span
+                    key={i}
+                    className="px-1.5 py-0.2 rounded font-mono text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                  >
+                    + {formatEntityLabel(sr)}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
-          <div className="relative h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+
+          {falsified.length > 0 ? (
+            <div className="p-2.5 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-500/40 space-y-1">
+              <div className="flex items-center gap-1 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>物理证伪 · 免于误停保护</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {falsified.map((fs, idx) => {
+                  const label = formatEntityLabel(fs);
+                  const reason = typeof fs === "object" && fs !== null ? fs.reason || fs.note : "";
+                  return (
+                    <span
+                      key={`${label}-${idx}`}
+                      title={reason || "经 FDC 物理探针证伪排除统计混杂，免于误停"}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-500/50 text-emerald-800 dark:text-emerald-300 font-mono text-[11px] font-bold"
+                    >
+                      <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                      <span>{label}</span>
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                FDC 实测平稳，已施加证伪罚分避免误停好机台
+              </div>
+            </div>
+          ) : (
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                <span>联合后验置信度</span>
+                <span className="font-mono">[门禁线 0.65]</span>
+              </div>
+              <div className="relative h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${statusConfig.barCls}`}
+                  style={{ width: `${pct}%` }}
+                />
+                <div
+                  title="自动停腔仲裁门禁阈值 0.65"
+                  className="absolute top-0 bottom-0 w-0.5 bg-slate-900/60 dark:bg-white/70"
+                  style={{ left: "65%" }}
+                />
+              </div>
+              <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                {status === "fast_pass_normal"
+                  ? "高良率无空间缺陷，0-Token 直接放行"
+                  : status === "escalated_human_council"
+                  ? "低于自动停腔置信度门禁，转人工专家会诊"
+                  : "统计、物理与 WAT/PM 多源证据交叉确认"}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Confidence bar when falsified card occupied right slot */}
+        {falsified.length > 0 && (
+          <div className="relative h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-500 ${statusConfig.barCls}`}
               style={{ width: `${pct}%` }}
             />
-            {/* 0.65 threshold marker */}
             <div
               title="自动停腔仲裁门禁阈值 0.65"
               className="absolute top-0 bottom-0 w-0.5 bg-slate-900/60 dark:bg-white/70"
               style={{ left: "65%" }}
             />
           </div>
-        </div>
+        )}
 
-        {/* Primary & Secondary Roots */}
-        {decision.primary_root && (
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                首要锁定真凶实体 (Primary Root)
-              </span>
-              <span className="px-2 py-0.5 rounded font-mono text-xs font-extrabold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40">
-                {formatEntityLabel(decision.primary_root)}
-              </span>
-            </div>
+        {/* Executive Summary (What happened in plain Chinese) */}
+        {decision.executive_summary && (
+          <div className="p-2.5 rounded-lg bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-500/30 text-xs text-slate-800 dark:text-slate-100 leading-relaxed break-words">
+            {decision.executive_summary}
+          </div>
+        )}
 
-            {secondaryRoots.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-1 pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  复合次生根因 (Secondary Roots)
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  {secondaryRoots.map((sr, i) => (
-                    <span
-                      key={i}
-                      className="px-2 py-0.5 rounded font-mono text-[11px] font-bold bg-purple-100 text-purple-800 border border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
-                    >
-                      {formatEntityLabel(sr)}
-                    </span>
-                  ))}
+        {/* Key Visual Proof Pair: Wafer Map + Culprit Waveform + Direct Jump CTAs */}
+        {(primaryYmsArtifact || primaryFdcArtifact) && (
+          <div className="space-y-2">
+            {primaryYmsArtifact && (
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <WaferSnapshotCanvas snapshot={primaryYmsArtifact.wafer_snapshot} isDark={isDark} compact />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                        YMS 晶圆实证
+                      </span>
+                      {primaryYmsArtifact.yield_pct != null && (
+                        <span className="px-1.5 py-0.2 rounded bg-amber-100/80 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-mono font-semibold">
+                          良率 {Number(primaryYmsArtifact.yield_pct).toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                      {formatDefectPattern(primaryYmsArtifact.defect_pattern)}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {primaryYmsArtifact.lot_id || "-"} · {primaryYmsArtifact.wafer_id || "-"}
+                    </div>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToYms?.({
+                      lotId: primaryYmsArtifact.lot_id,
+                      waferId: primaryYmsArtifact.wafer_id,
+                    })
+                  }
+                  className="px-2 py-1 rounded border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 transition"
+                >
+                  <span>YMS 深挖</span>
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </button>
               </div>
             )}
-          </div>
-        )}
 
-        {/* Falsified Good Chambers Protected from False Shutdown */}
-        {falsified.length > 0 && (
-          <div className="p-2.5 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-500/40 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-900 dark:text-emerald-200">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>物理证伪免于误停的好腔室保护 (Falsified Confounders)</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {falsified.map((fs, idx) => {
-                const label = formatEntityLabel(fs);
-                const reason = typeof fs === "object" && fs !== null ? fs.reason || fs.note : "";
-                return (
-                  <span
-                    key={`${label}-${idx}`}
-                    title={reason || "经 FDC 物理探针证伪排除统计混杂，免于误停"}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-500/50 text-emerald-800 dark:text-emerald-300 font-mono text-[11px] font-bold shadow-sm"
+            {primaryFdcArtifact && (
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300 truncate">
+                    FDC 物理实证 · <span className="font-mono">{fdcChamberLabel || "主腔室"}</span>
+                    {primaryFdcArtifact.max_abs_z != null && (
+                      <span className="ml-1 text-rose-600 dark:text-rose-400 font-mono">
+                        max|Z|={Number(primaryFdcArtifact.max_abs_z).toFixed(2)}σ
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onJumpToFdc?.({
+                        fdcWaferId: primaryFdcArtifact.wafer_id,
+                        chamber: fdcChamberLabel,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded border border-sky-300 dark:border-sky-500/40 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-200 text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 transition"
                   >
-                    <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
-                    <span>{label} (免停保护)</span>
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Candidate Chamber Score Breakdown */}
-        {breakdown.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-              候选腔室物理加权得分拆解
-            </div>
-            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-              <table className="w-full text-[10px] font-mono text-left">
-                <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                  <tr>
-                    <th className="py-1.5 px-2">候选实体</th>
-                    <th className="py-1.5 px-1.5 text-right">统计 S_yms</th>
-                    <th className="py-1.5 px-1.5 text-right">物理 S_fdc</th>
-                    <th className="py-1.5 px-1.5 text-right">WAT/PM</th>
-                    <th className="py-1.5 px-1.5 text-right">证伪惩罚</th>
-                    <th className="py-1.5 px-2 text-right">C_joint</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
-                  {breakdown.map((row, idx) => {
-                    const sStat = row.s_stat ?? row.s_yms_stat ?? row.yms_stat_score ?? row.stat_score ?? row.yms_score;
-                    const sPhys = row.s_phys ?? row.s_fdc_phys ?? row.fdc_phys_score ?? row.phys_score ?? row.fdc_score;
-                    const sWat = row.s_wat ?? row.s_wat_pm ?? row.wat_pm_score ?? row.wat_score;
-                    const pen = row.p_contradict ?? row.contradiction_penalty ?? row.penalty ?? 0;
-                    const total = row.joint_confidence ?? row.c_joint ?? row.final_score ?? row.score ?? 0;
-                    return (
-                      <tr key={idx} className="bg-white dark:bg-slate-900">
-                        <td className="py-1.5 px-2 font-bold text-slate-800 dark:text-slate-200">
-                          {formatEntityLabel(row)}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-right text-slate-600 dark:text-slate-300">
-                          {sStat != null ? Number(sStat).toFixed(2) : "--"}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-right text-sky-700 dark:text-sky-300">
-                          {sPhys != null ? Number(sPhys).toFixed(2) : "--"}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-right text-slate-600 dark:text-slate-300">
-                          {sWat != null ? Number(sWat).toFixed(2) : "--"}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-right text-rose-600 dark:text-rose-400">
-                          {Number(pen) > 0 ? `-${Number(pen).toFixed(2)}` : "0.00"}
-                        </td>
-                        <td className="py-1.5 px-2 text-right font-extrabold text-indigo-700 dark:text-indigo-300">
-                          {Number(total).toFixed(3)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* Executive Summary */}
-        {decision.executive_summary && (
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 leading-relaxed break-words">
-            {decision.executive_summary}
+                    <span>FDC 波形</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+                {keySparkline ? (
+                  <FdcSparklineSvg
+                    sparkline={keySparkline}
+                    isAnomaly={Boolean(primaryFdcArtifact.is_anomaly)}
+                  />
+                ) : (
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {primaryFdcArtifact.summary || "点击右上角查看 72 维传感器波形明细"}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -989,36 +1056,115 @@ function ArbitrationDecisionCard({ decision }) {
           </div>
         )}
 
-        {/* OCAP SOPs */}
+        {/* Candidate Chamber Score Breakdown (Compact & Toggleable) */}
+        {breakdown.length > 0 && (
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => setShowScoreDetail((v) => !v)}
+              className="w-full flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300"
+            >
+              <span className="inline-flex items-center gap-1">
+                {showScoreDetail ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                为什么这样判？候选腔室物理加权得分对比（{breakdown.length}）
+              </span>
+            </button>
+            {showScoreDetail && (
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-[10px] font-mono text-left">
+                  <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-1.5 px-2">候选实体</th>
+                      <th className="py-1.5 px-1.5 text-right">统计 S_yms</th>
+                      <th className="py-1.5 px-1.5 text-right">物理 S_fdc</th>
+                      <th className="py-1.5 px-1.5 text-right">WAT/PM</th>
+                      <th className="py-1.5 px-1.5 text-right">证伪惩罚</th>
+                      <th className="py-1.5 px-2 text-right">C_joint</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                    {breakdown.map((row, idx) => {
+                      const sStat = row.s_stat ?? row.s_yms_stat ?? row.yms_stat_score ?? row.stat_score ?? row.yms_score;
+                      const sPhys = row.s_phys ?? row.s_fdc_phys ?? row.fdc_phys_score ?? row.phys_score ?? row.fdc_score;
+                      const sWat = row.s_wat ?? row.s_wat_pm ?? row.wat_pm_score ?? row.wat_score;
+                      const pen = row.p_contradict ?? row.contradiction_penalty ?? row.penalty ?? 0;
+                      const total = row.joint_confidence ?? row.c_joint ?? row.final_score ?? row.score ?? 0;
+                      return (
+                        <tr key={idx} className={idx === 0 ? "bg-indigo-50/40 dark:bg-indigo-950/25" : "bg-white dark:bg-slate-900"}>
+                          <td className="py-1.5 px-2 font-bold text-slate-800 dark:text-slate-200">
+                            {formatEntityLabel(row)}
+                          </td>
+                          <td className="py-1.5 px-1.5 text-right text-slate-600 dark:text-slate-300">
+                            {sStat != null ? Number(sStat).toFixed(2) : "--"}
+                          </td>
+                          <td className="py-1.5 px-1.5 text-right text-sky-700 dark:text-sky-300">
+                            {sPhys != null ? Number(sPhys).toFixed(2) : "--"}
+                          </td>
+                          <td className="py-1.5 px-1.5 text-right text-slate-600 dark:text-slate-300">
+                            {sWat != null ? Number(sWat).toFixed(2) : "--"}
+                          </td>
+                          <td className="py-1.5 px-1.5 text-right text-rose-600 dark:text-rose-400">
+                            {Number(pen) > 0 ? `-${Number(pen).toFixed(2)}` : "0.00"}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-extrabold text-indigo-700 dark:text-indigo-300">
+                            {Number(total).toFixed(3)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* OCAP SOPs (Compact Accordion — Click to expand full procedure body) */}
         {ocapSops.length > 0 && (
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
               <BookOpen className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-              <span>关联 OCAP 失控行动规程</span>
+              <span>关联 OCAP 失控规程（{ocapSops.length} 条 · 点击展开详情）</span>
             </div>
-            {ocapSops.map((sop, idx) => (
-              <div
-                key={`${sop.evidence_id || idx}`}
-                className="p-2 rounded-lg bg-purple-50/70 dark:bg-purple-950/25 border border-purple-200 dark:border-purple-500/30 text-[11px] space-y-0.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="font-bold text-purple-900 dark:text-purple-200">
-                    <span className="font-mono mr-1.5">[{sop.evidence_id}]</span>
-                    {sop.title}
-                  </span>
-                  {sop.action_type && (
-                    <span className="px-1.5 py-0.2 rounded font-mono text-[10px] bg-purple-200/70 dark:bg-purple-500/30 text-purple-900 dark:text-purple-200">
-                      {formatOcapAction(sop.action_type)}
-                    </span>
-                  )}
-                </div>
-                {(sop.body || sop.summary) && (
-                  <p className="text-slate-700 dark:text-slate-300 leading-relaxed break-words">
-                    {sop.body || sop.summary}
-                  </p>
-                )}
-              </div>
-            ))}
+            <div className="space-y-1">
+              {ocapSops.map((sop, idx) => {
+                const sopKey = String(sop.evidence_id || idx);
+                const isOpen = Boolean(expandedSopIds[sopKey]);
+                return (
+                  <div
+                    key={sopKey}
+                    className="rounded-lg bg-purple-50/70 dark:bg-purple-950/25 border border-purple-200 dark:border-purple-500/30 text-[11px] overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSop(sopKey)}
+                      aria-expanded={isOpen}
+                      className="w-full px-2 py-1.5 flex items-center justify-between gap-1.5 text-left hover:bg-purple-100/60 dark:hover:bg-purple-900/30 transition"
+                    >
+                      <span className="font-bold text-purple-900 dark:text-purple-200 flex items-center gap-1 min-w-0">
+                        {isOpen ? (
+                          <ChevronDown className="w-3 h-3 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3 shrink-0" />
+                        )}
+                        <span className="font-mono shrink-0">[{sop.evidence_id}]</span>
+                        <span className="truncate">{sop.title}</span>
+                      </span>
+                      {sop.action_type && (
+                        <span className="px-1.5 py-0.2 rounded font-mono text-[10px] bg-purple-200/70 dark:bg-purple-500/30 text-purple-900 dark:text-purple-200 shrink-0">
+                          {formatOcapAction(sop.action_type)}
+                        </span>
+                      )}
+                    </button>
+                    {isOpen && (sop.body || sop.summary) && (
+                      <p className="px-2.5 pb-2 pt-1 border-t border-purple-200/70 dark:border-purple-500/20 text-slate-700 dark:text-slate-300 leading-relaxed break-words">
+                        {sop.body || sop.summary}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -1047,6 +1193,56 @@ function ArbitrationDecisionCard({ decision }) {
   );
 }
 
+function ConflictStoryStrip({ conflictEvent, decision }) {
+  if (!conflictEvent) return null;
+  const cType = conflictEvent.conflict_type || "CONFLICT_DETECTED";
+  const meta = CONFLICT_META[cType] || {
+    title: `跨 Agent 证据冲突 (${cType})`,
+    badge: "证据冲突",
+    desc: "捕获到跨工序统计与物理证据矛盾。",
+  };
+  const actions = Array.isArray(conflictEvent.followup_actions) ? conflictEvent.followup_actions : [];
+  const rootLabel = decision?.primary_root ? formatEntityLabel(decision.primary_root) : "完成裁决";
+
+  return (
+    <div className="rounded-xl border border-amber-300 dark:border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30 p-2.5 space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-950 dark:text-amber-100">
+          <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-400 shrink-0" />
+          <span>3 步交锋脉络：{meta.badge}</span>
+        </div>
+        <span className="text-[10px] font-mono text-amber-800 dark:text-amber-300">
+          R1 冲突 → R2 反查 → 裁决
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-1 text-[11px] text-amber-950/90 dark:text-amber-100/90">
+        <div className="flex items-start gap-1.5">
+          <span className="px-1 py-0.2 rounded bg-amber-200/80 dark:bg-amber-500/30 font-mono text-[10px] font-bold shrink-0">
+            ① 冲突
+          </span>
+          <span className="leading-snug break-words">{conflictEvent.summary || meta.desc}</span>
+        </div>
+        {actions.length > 0 && (
+          <div className="flex items-start gap-1.5">
+            <span className="px-1 py-0.2 rounded bg-sky-200/80 dark:bg-sky-500/30 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-bold shrink-0">
+              ② 反查
+            </span>
+            <span className="leading-snug break-words">{actions[0]}</span>
+          </div>
+        )}
+        <div className="flex items-start gap-1.5">
+          <span className="px-1 py-0.2 rounded bg-indigo-200/80 dark:bg-indigo-500/30 text-indigo-900 dark:text-indigo-200 font-mono text-[10px] font-bold shrink-0">
+            ③ 结论
+          </span>
+          <span className="leading-snug break-words">
+            物理加权锁定 <strong className="font-mono">{rootLabel}</strong> 并移交右侧 OR-Tools 围堵重排
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ArbitrationSwimlane({
   swimlaneEvents,
   arbitration,
@@ -1060,17 +1256,68 @@ export default function ArbitrationSwimlane({
   onJumpToFdc,
 }) {
   const bottomRef = useRef(null);
+  const topRef = useRef(null);
+  const [showRawTrace, setShowRawTrace] = useState(false);
   const events = Array.isArray(swimlaneEvents) ? swimlaneEvents : [];
 
+  const cardEvents = useMemo(
+    () => events.filter((ev) => ev.event === "agent_report" || ev.event === "conflict_detected"),
+    [events]
+  );
+
+  // Auto-collapse verbose raw cards once final arbitration arrives and scroll top into view
+  const prevHasArbRef = useRef(Boolean(arbitration));
   useEffect(() => {
-    if (streaming && bottomRef.current) {
+    const hasArb = Boolean(arbitration);
+    if (hasArb && !prevHasArbRef.current) {
+      setShowRawTrace(false);
+      if (topRef.current) {
+        topRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+    prevHasArbRef.current = hasArb;
+  }, [arbitration]);
+
+  useEffect(() => {
+    if (streaming && !arbitration && bottomRef.current) {
       bottomRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
-  }, [events.length, Boolean(arbitration), streaming]);
+  }, [cardEvents.length, arbitration, streaming]);
 
-  const cardEvents = events.filter(
-    (ev) => ev.event === "agent_report" || ev.event === "conflict_detected"
-  );
+  // Extract the single best YMS & FDC artifacts for top executive summary card
+  const { primaryYmsArtifact, primaryFdcArtifact, conflictEvent } = useMemo(() => {
+    const ymsCards = cardEvents.filter((e) => e.event === "agent_report" && e.agent_id === "yms-agent");
+    const fdcCards = cardEvents.filter((e) => e.event === "agent_report" && e.agent_id === "fdc-agent");
+    const conf = cardEvents.find((e) => e.event === "conflict_detected") || null;
+
+    const latestYms = ymsCards.length > 0 ? ymsCards[ymsCards.length - 1].artifact : null;
+    const rootTool = arbitration?.primary_root?.tool_id;
+    const rootChamber = arbitration?.primary_root?.chamber_id;
+    const rootKey = rootTool && rootChamber ? `${rootTool}:${rootChamber}` : "";
+
+    let matchedFdc = null;
+    if (rootKey) {
+      for (let i = fdcCards.length - 1; i >= 0; i--) {
+        const art = fdcCards[i].artifact || {};
+        const key = fdcCards[i].target || [art.tool_id, art.chamber_id].filter(Boolean).join(":");
+        if (key === rootKey) {
+          matchedFdc = art;
+          break;
+        }
+      }
+    }
+    if (!matchedFdc) {
+      const anomalyFdc = [...fdcCards].reverse().find((c) => c.artifact?.is_anomaly);
+      matchedFdc = anomalyFdc?.artifact || (fdcCards.length > 0 ? fdcCards[fdcCards.length - 1].artifact : null);
+    }
+    return {
+      primaryYmsArtifact: latestYms,
+      primaryFdcArtifact: matchedFdc,
+      conflictEvent: conf,
+    };
+  }, [cardEvents, arbitration]);
+
+  const showExecutiveFirst = Boolean(arbitration);
 
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
@@ -1079,16 +1326,28 @@ export default function ArbitrationSwimlane({
         <div className="flex items-center gap-2 min-w-0">
           <GitCompare className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-            多 Agent 证据交锋与物理加权仲裁泳道
+            多 Agent 仲裁结论与证据交锋
           </h2>
         </div>
-        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-          {cardEvents.length + (arbitration ? 1 : 0)} 证据节点
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {showExecutiveFirst && cardEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowRawTrace((v) => !v)}
+              className="px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/80 hover:bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-[10px] font-semibold transition"
+            >
+              {showRawTrace ? "收起过程明细" : `展开全过程 (${cardEvents.length})`}
+            </button>
+          )}
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+            {cardEvents.length + (arbitration ? 1 : 0)} 节点
+          </span>
+        </div>
       </div>
 
       {/* Swimlane Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px] lg:min-h-0">
+        <div ref={topRef} />
         {errorMsg && (
           <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
@@ -1139,21 +1398,81 @@ export default function ArbitrationSwimlane({
           </div>
         )}
 
-        {cardEvents.map((ev, index) => {
-          const key = `${ev.event}-${ev.seq_id ?? index}-${ev.agent_id || ""}-${ev.round || ""}`;
-          if (ev.event === "conflict_detected") {
-            return <ConflictDetectedBanner key={key} eventItem={ev} />;
-          }
-          if (ev.event === "agent_report") {
-            if (ev.agent_id === "fdc-agent") {
-              return <FdcReportCard key={key} eventItem={ev} isDark={isDark} onJumpToFdc={onJumpToFdc} />;
-            }
-            return <YmsReportCard key={key} eventItem={ev} isDark={isDark} onJumpToYms={onJumpToYms} />;
-          }
-          return null;
-        })}
+        {/* Executive-First View once Arbitration Verdict is Ready */}
+        {showExecutiveFirst && (
+          <>
+            <ArbitrationDecisionCard
+              decision={arbitration}
+              primaryYmsArtifact={primaryYmsArtifact}
+              primaryFdcArtifact={primaryFdcArtifact}
+              conflictEvent={conflictEvent}
+              isDark={isDark}
+              onJumpToYms={onJumpToYms}
+              onJumpToFdc={onJumpToFdc}
+            />
 
-        {arbitration && <ArbitrationDecisionCard decision={arbitration} />}
+            <ConflictStoryStrip conflictEvent={conflictEvent} decision={arbitration} />
+
+            {cardEvents.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowRawTrace((v) => !v)}
+                  aria-expanded={showRawTrace}
+                  className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-900/70 transition"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    {showRawTrace ? (
+                      <ChevronDown className="w-4 h-4 text-indigo-500 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-indigo-500 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      多 Agent 多轮原始过程证据明细（R1 初查 → 冲突反查 → R2 复核 · 共 {cardEvents.length} 张）
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
+                    {showRawTrace ? "收起" : "点击展开"}
+                  </span>
+                </button>
+
+                {showRawTrace && (
+                  <div className="p-2.5 pt-1 space-y-2.5 border-t border-slate-200/80 dark:border-slate-800">
+                    {cardEvents.map((ev, index) => {
+                      const key = `${ev.event}-${ev.seq_id ?? index}-${ev.agent_id || ""}-${ev.round || ""}`;
+                      if (ev.event === "conflict_detected") {
+                        return <ConflictDetectedBanner key={key} eventItem={ev} />;
+                      }
+                      if (ev.event === "agent_report") {
+                        if (ev.agent_id === "fdc-agent") {
+                          return <FdcReportCard key={key} eventItem={ev} isDark={isDark} onJumpToFdc={onJumpToFdc} />;
+                        }
+                        return <YmsReportCard key={key} eventItem={ev} isDark={isDark} onJumpToYms={onJumpToYms} />;
+                      }
+                      return null;
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Live Streaming Trace BEFORE Arbitration Verdict Arrives */}
+        {!showExecutiveFirst &&
+          cardEvents.map((ev, index) => {
+            const key = `${ev.event}-${ev.seq_id ?? index}-${ev.agent_id || ""}-${ev.round || ""}`;
+            if (ev.event === "conflict_detected") {
+              return <ConflictDetectedBanner key={key} eventItem={ev} />;
+            }
+            if (ev.event === "agent_report") {
+              if (ev.agent_id === "fdc-agent") {
+                return <FdcReportCard key={key} eventItem={ev} isDark={isDark} onJumpToFdc={onJumpToFdc} />;
+              }
+              return <YmsReportCard key={key} eventItem={ev} isDark={isDark} onJumpToYms={onJumpToYms} />;
+            }
+            return null;
+          })}
 
         {streaming && (
           <div className="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-800 dark:text-indigo-200 text-xs flex items-center gap-2 animate-pulse">

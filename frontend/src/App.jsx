@@ -422,6 +422,14 @@ export default function App() {
     if (targetScenarioId !== selectedScenarioId) {
       setSelectedScenarioId(targetScenarioId);
     }
+    setContextOverride((prev) => ({
+      lotId: "",
+      waferId: "",
+      fdcWaferId: "",
+      chamber: "",
+      pattern: "",
+      syncToken: (prev.syncToken || 0) + 1,
+    }));
     setActiveTab("workbench");
 
     if (streamAbortRef.current) streamAbortRef.current.abort();
@@ -572,6 +580,14 @@ export default function App() {
       }
       const rec = await resp.json();
       if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
+      setContextOverride((prev) => ({
+        lotId: "",
+        waferId: "",
+        fdcWaferId: "",
+        chamber: "",
+        pattern: "",
+        syncToken: (prev.syncToken || 0) + 1,
+      }));
       hydrateRecordIntoWorkbench(rec, false);
     } catch (err) {
       setErrorMsg(`加载历史会诊工单失败：${err.message || err}`);
