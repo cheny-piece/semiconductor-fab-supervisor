@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { apiUrl } from "./utils/apiBase.js";
+import { apiUrl, readSharedTheme, writeSharedTheme } from "./utils/apiBase.js";
 import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
 import IncidentSidebar from "./components/IncidentSidebar.jsx";
 import ArbitrationSwimlane from "./components/ArbitrationSwimlane.jsx";
@@ -97,11 +97,14 @@ function normalizeHistoricalEvents(rec) {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem("fab-supervisor-theme") || "dark"
-  );
+  const [theme, setTheme] = useState(() => readSharedTheme());
   const isDark = theme === "dark";
-  const [activeTab, setActiveTab] = useState("workbench");
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window === "undefined") return "workbench";
+    const tab = (new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
+    return tab === "protocol" ? "protocol" : "workbench";
+  });
+  const [inboundHandoff, setInboundHandoff] = useState(null);
 
   // Platform & Sidebar State
   const [transportMode, setTransportMode] = useState("snapshot");
@@ -161,7 +164,7 @@ export default function App() {
     const root = document.documentElement;
     if (isDark) root.classList.add("dark");
     else root.classList.remove("dark");
-    localStorage.setItem("fab-supervisor-theme", theme);
+    writeSharedTheme(theme);
   }, [theme, isDark]);
 
   const fetchTelemetryAndLists = useCallback(async (modeOverride, forceProbe = false) => {
@@ -205,6 +208,25 @@ export default function App() {
   useEffect(() => {
     fetchTelemetryAndLists("snapshot", false);
 
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const qIncidentId = (params.get("incident_id") || "").trim();
+    const qScenarioId = (params.get("scenario_id") || "").trim();
+    const qLotId = (params.get("lot_id") || "").trim();
+    const qWaferId = (params.get("wafer_id") || "").trim();
+    const qFrom = (params.get("from") || "").trim().toLowerCase();
+
+    if (qIncidentId) {
+      fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(qIncidentId)}`))
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rec) => {
+          if (rec && rec.incident_id) {
+            if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
+            hydrateRecordIntoWorkbench(rec, false);
+          }
+        })
+        .catch(() => {});
+    }
+
     setScenariosLoading(true);
     fetch(apiUrl("/api/supervisor/scenarios"))
       .then((r) => (r.ok ? r.json() : { scenarios: [] }))
@@ -219,11 +241,38 @@ export default function App() {
           }
         }
         if (list.length > 0) {
+          let matched = null;
+          if (qScenarioId) {
+            matched = list.find((s) => String(s.scenario_id).toUpperCase() === qScenarioId.toUpperCase());
+          }
+          if (!matched && qLotId) {
+            matched = list.find((s) => String(s.lot_id || "").toUpperCase() === qLotId.toUpperCase());
+          }
+          if (!matched && qWaferId) {
+            const wLow = qWaferId.toLowerCase();
+            matched =
+              list.find((s) => String(s.wafer_id || "").toLowerCase() === wLow) ||
+              list.find((s) =>
+                Object.values(s.fdc_wafer_map || {}).some((v) => String(v || "").toLowerCase() === wLow)
+              );
+          }
           const firstFeatured =
+            matched ||
             list.find((s) => s.featured && s.category?.startsWith("conflict_")) ||
             list.find((s) => s.featured) ||
             list[0];
-          setSelectedScenarioId(firstFeatured.scenario_id);
+          if (!qIncidentId) {
+            setSelectedScenarioId(firstFeatured.scenario_id);
+          }
+          if (!qIncidentId && (qFrom === "yms" || qFrom === "fdc" || qLotId || qWaferId)) {
+            setInboundHandoff({
+              source: qFrom === "fdc" ? "FDC 波形专家台" : "YMS 良率专家台",
+              lotId: qLotId,
+              waferId: qWaferId,
+              scenarioId: firstFeatured.scenario_id,
+              exactMatch: Boolean(matched),
+            });
+          }
         }
       })
       .catch(() => {})
@@ -714,7 +763,44 @@ export default function App() {
       />
 
       {activeTab === "workbench" ? (
-        <main className="flex-1 lg:min-h-0 lg:overflow-hidden p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto flex flex-col">
+        <main className="flex-1 lg:min-h-0 lg:overflow-hidden p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto flex flex-col gap-2">
+          {inboundHandoff && (
+            <div className="px-3 py-1.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-950/40 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 text-indigo-900 dark:text-indigo-100">
+                <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">
+                  来自 {inboundHandoff.source}
+                </span>
+                <span>
+                  {inboundHandoff.lotId ? `批次 ${inboundHandoff.lotId} ` : ""}
+                  {inboundHandoff.waferId ? `晶圆 ${inboundHandoff.waferId} ` : ""}
+                  {inboundHandoff.exactMatch
+                    ? `已自动匹配总控场景 ${inboundHandoff.scenarioId}，可一键启动跨源仲裁与 6 腔室重排`
+                    : `已就绪推荐联合会诊场景 ${inboundHandoff.scenarioId}`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => {
+                    const sid = inboundHandoff.scenarioId;
+                    setInboundHandoff(null);
+                    handleStartConsultation(sid);
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-bold transition"
+                >
+                  立即启动联合仲裁 ({inboundHandoff.scenarioId})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInboundHandoff(null)}
+                  className="px-2 py-1 rounded-md text-[11px] text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          )}
           <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3">
             {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
             <div className="lg:col-span-3 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
@@ -736,6 +822,7 @@ export default function App() {
                 activeIncidentId={incidentId}
                 onSelectIncident={handleSelectHistoricalIncident}
                 onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
+                isDark={isDark}
               />
             </div>
 
@@ -749,6 +836,7 @@ export default function App() {
                 errorMsg={errorMsg}
                 isDark={isDark}
                 scenarios={scenarios}
+                incidentId={incidentId}
                 onQuickDemoLaunch={(sid) => handleStartConsultation(sid)}
               />
             </div>

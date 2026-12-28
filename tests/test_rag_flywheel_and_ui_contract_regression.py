@@ -259,6 +259,23 @@ def test_frontend_covers_all_score_breakdown_fields_ocap_actions_and_flywheel_la
     assert "省 {" in gantt_src
 
 
+    # 5. Unified Fab AI platform 4-module navbar, shared theme & bidirectional deep-link handoff
+    pipeline_src = (REPO_ROOT / "frontend" / "src" / "components" / "PipelineStatusBar.jsx").read_text(encoding="utf-8")
+    api_base_src = (REPO_ROOT / "frontend" / "src" / "utils" / "apiBase.js").read_text(encoding="utf-8")
+    for label in ("总控仲裁", "YMS 良率台", "FDC 波形台", "协议与评测"):
+        assert label in pipeline_src, f"Unified topbar missing nav item '{label}'"
+    assert "fab-platform-theme" in api_base_src
+    assert "buildYmsDeepLink" in api_base_src and "buildFdcDeepLink" in api_base_src
+    assert "buildYmsDeepLink" in swimlane_src and "buildFdcDeepLink" in swimlane_src
+    assert "inboundHandoff" in app_src and "qIncidentId" in app_src
+
+    # Verify /api/supervisor/scenarios exposes fdc_wafer_map for FDC -> Fab reverse escalation matching
+    scen_resp = api_client.get("/api/supervisor/scenarios")
+    assert scen_resp.status_code == 200
+    scen_list = scen_resp.json()["scenarios"]
+    assert any(isinstance(s.get("fdc_wafer_map"), dict) and s["fdc_wafer_map"] for s in scen_list)
+
+
 def test_scen10_conflict_a_ocap_sops_exclude_conflicting_b_and_c_and_include_physical_fault(
     api_client: TestClient,
 ) -> None:

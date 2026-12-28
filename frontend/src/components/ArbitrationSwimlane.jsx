@@ -1,10 +1,12 @@
 import React, { useEffect, useRef } from "react";
+import { buildFdcDeepLink, buildYmsDeepLink } from "../utils/apiBase.js";
 import {
   Activity,
   AlertTriangle,
   BookOpen,
   CheckCircle2,
   Cpu,
+  ExternalLink,
   Eye,
   FileCheck2,
   GitCompare,
@@ -356,7 +358,7 @@ function FdcSparklineSvg({ sparkline, isAnomaly }) {
   );
 }
 
-function YmsReportCard({ eventItem, isDark }) {
+function YmsReportCard({ eventItem, isDark, incidentId }) {
   const art = eventItem.artifact || {};
   const round = eventItem.round || 1;
   const suspects = Array.isArray(art.suspects) ? art.suspects : [];
@@ -366,6 +368,12 @@ function YmsReportCard({ eventItem, isDark }) {
     text: art.vision_route || "A2A 诊断",
     cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
   };
+  const ymsDrillHref = buildYmsDeepLink({
+    lotId: art.lot_id,
+    waferId: art.wafer_id,
+    incidentId,
+    theme: isDark ? "dark" : "light",
+  });
 
   return (
     <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/35 bg-white dark:bg-slate-900 shadow-sm p-3 space-y-2.5">
@@ -388,6 +396,14 @@ function YmsReportCard({ eventItem, isDark }) {
               {Number(art.latency_ms).toFixed(1)}ms
             </span>
           )}
+          <a
+            href={ymsDrillHref}
+            title={`带批次 ${art.lot_id || ""} / 晶圆 ${art.wafer_id || ""} 跳入 YMS 专家台深挖交互晶圆图、DuckDB SQL 与 8D 报告`}
+            className="px-1.5 py-0.5 rounded border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-semibold inline-flex items-center gap-0.5 transition"
+          >
+            <span>YMS 深挖</span>
+            <ExternalLink className="w-2.5 h-2.5" />
+          </a>
         </div>
       </div>
 
@@ -499,11 +515,17 @@ function YmsReportCard({ eventItem, isDark }) {
   );
 }
 
-function FdcReportCard({ eventItem }) {
+function FdcReportCard({ eventItem, isDark, incidentId }) {
   const art = eventItem.artifact || {};
   const round = eventItem.round || 1;
   const targetLabel =
     eventItem.target || [art.tool_id, art.chamber_id].filter(Boolean).join(":") || "刻蚀腔室";
+  const fdcDrillHref = buildFdcDeepLink({
+    waferId: art.wafer_id,
+    chamber: targetLabel,
+    incidentId,
+    theme: isDark ? "dark" : "light",
+  });
   const isAnomaly = Boolean(art.is_anomaly) || art.status === "anomaly" || art.status === "subthreshold_drift";
   const isSubthreshold =
     art.status === "subthreshold_drift" ||
@@ -555,6 +577,14 @@ function FdcReportCard({ eventItem }) {
               {Number(art.latency_ms).toFixed(1)}ms
             </span>
           )}
+          <a
+            href={fdcDrillHref}
+            title={`带晶圆 ${art.wafer_id || ""} 跳入 FDC 专家台查看全量 72 维 2×2 波形与因果拓扑`}
+            className="px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-500/40 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-700 dark:text-sky-200 text-[10px] font-semibold inline-flex items-center gap-0.5 transition"
+          >
+            <span>FDC 波形</span>
+            <ExternalLink className="w-2.5 h-2.5" />
+          </a>
         </div>
       </div>
 
@@ -1036,6 +1066,7 @@ export default function ArbitrationSwimlane({
   errorMsg,
   isDark,
   scenarios,
+  incidentId,
   onQuickDemoLaunch,
 }) {
   const bottomRef = useRef(null);
@@ -1125,9 +1156,9 @@ export default function ArbitrationSwimlane({
           }
           if (ev.event === "agent_report") {
             if (ev.agent_id === "fdc-agent") {
-              return <FdcReportCard key={key} eventItem={ev} />;
+              return <FdcReportCard key={key} eventItem={ev} isDark={isDark} incidentId={incidentId} />;
             }
-            return <YmsReportCard key={key} eventItem={ev} isDark={isDark} />;
+            return <YmsReportCard key={key} eventItem={ev} isDark={isDark} incidentId={incidentId} />;
           }
           return null;
         })}

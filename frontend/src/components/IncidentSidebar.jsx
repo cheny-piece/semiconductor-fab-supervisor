@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from "react";
+import { buildFdcDeepLink, buildYmsDeepLink } from "../utils/apiBase.js";
 import {
   Activity,
   Database,
+  ExternalLink,
   History,
   Play,
   Radio,
@@ -107,6 +109,7 @@ export default function IncidentSidebar({
   activeIncidentId,
   onSelectIncident,
   onRefreshMesh,
+  isDark = true,
 }) {
   const [categoryFilter, setCategoryFilter] = useState("featured");
 
@@ -143,7 +146,7 @@ export default function IncidentSidebar({
     health?.cpsat_ready !== false &&
     (Boolean(health?.cpsat_ready) || (Array.isArray(mesh?.mcp_tools) && mesh.mcp_tools.length > 0) || Boolean(health));
 
-  const renderHeartbeatPill = (label, liveUp, isLocalMcp = false) => {
+  const renderHeartbeatPill = (label, liveUp, isLocalMcp = false, href = null) => {
     if (isLocalMcp) {
       return (
         <div className="flex items-center justify-between px-2 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950/70 border border-slate-200/90 dark:border-slate-800 text-[11px]">
@@ -172,12 +175,24 @@ export default function IncidentSidebar({
     }
 
     return (
-      <div className="flex items-center justify-between px-2 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950/70 border border-slate-200/90 dark:border-slate-800 text-[11px]">
+      <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950/70 border border-slate-200/90 dark:border-slate-800 text-[11px]">
         <span className="font-mono font-medium text-slate-700 dark:text-slate-200 truncate">{label}</span>
-        <span className={`inline-flex items-center gap-1.5 font-medium shrink-0 ${textCls}`}>
-          <span className={`w-2 h-2 rounded-full ${dotCls}`} />
-          {statusLabel}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className={`inline-flex items-center gap-1 font-medium ${textCls}`}>
+            <span className={`w-2 h-2 rounded-full ${dotCls}`} />
+            {statusLabel}
+          </span>
+          {href && (
+            <a
+              href={href}
+              title={`进入 ${label} 专家工作台`}
+              className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-0.5 transition"
+            >
+              <span>进入</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </a>
+          )}
+        </div>
       </div>
     );
   };
@@ -381,8 +396,18 @@ export default function IncidentSidebar({
             </button>
           </div>
           <div className="space-y-1">
-            {renderHeartbeatPill("YMS Agent (:8002)", ymsLiveOnline, false)}
-            {renderHeartbeatPill("FDC Agent (:8001)", fdcLiveOnline, false)}
+            {renderHeartbeatPill(
+              "YMS Agent (:8002)",
+              ymsLiveOnline,
+              false,
+              buildYmsDeepLink({ incidentId: activeIncidentId, theme: isDark ? "dark" : "light" })
+            )}
+            {renderHeartbeatPill(
+              "FDC Agent (:8001)",
+              fdcLiveOnline,
+              false,
+              buildFdcDeepLink({ incidentId: activeIncidentId, theme: isDark ? "dark" : "light" })
+            )}
             {renderHeartbeatPill("FastMCP OR-Tools", true, true)}
           </div>
         </div>

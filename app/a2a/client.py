@@ -729,6 +729,7 @@ class SnapshotReplayTransport(A2ATransport):
                     "description": sc.get("description"),
                     "lot_id": sc.get("lot_id"),
                     "wafer_id": sc.get("wafer_id"),
+                    "fdc_wafer_map": dict(sc.get("fdc_wafer_map") or {}),
                     "should_quarantine_etch_chamber": sc.get("should_quarantine_etch_chamber"),
                     "source_sha256": sc.get("source_sha256", ""),
                 }

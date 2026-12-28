@@ -1,5 +1,5 @@
 import React from "react";
-import { getApiBase } from "../utils/apiBase.js";
+import { buildFdcDeepLink, buildYmsDeepLink, getPlatformUrls } from "../utils/apiBase.js";
 import {
   Activity,
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
   Sparkles,
   Sun,
   TerminalSquare,
+  Waves,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -236,16 +237,20 @@ export default function PipelineStatusBar({
       ? tokenUsage
       : tokenUsage?.total_tokens ?? tokenUsage?.total ?? null;
 
-  const isMountedUnderFab = getApiBase() === "/fab";
+  const platformUrls = getPlatformUrls();
+  const isMountedUnderFab = Boolean(platformUrls.portal);
+  const themeVal = isDark ? "dark" : "light";
+  const ymsNavHref = buildYmsDeepLink({ incidentId, theme: themeVal });
+  const fdcNavHref = buildFdcDeepLink({ incidentId, theme: themeVal });
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur">
-      {/* Row 1: Brand Title + Telemetry Metrics + View Switcher + Theme Button */}
+      {/* Row 1: Unified Brand + 4-Module Platform Nav + Telemetry + Theme */}
       <div className="px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800/80">
         <div className="flex items-center gap-2.5 min-w-0">
           {isMountedUnderFab && (
             <a
-              href="/"
+              href={platformUrls.portal}
               title="返回 AI Agent 作品集门户首页"
               className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition"
             >
@@ -259,10 +264,10 @@ export default function PipelineStatusBar({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <h1 className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
-                Fab AI 多智能体协同仲裁与运筹止损总控台
+                Fab AI 多智能体协同平台
               </h1>
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30">
-                a2a-fab-lite-1.0 + FastMCP
+              <span className="hidden md:inline-block px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30">
+                A2A + FastMCP
               </span>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -270,15 +275,64 @@ export default function PipelineStatusBar({
                 {stageMessage
                   ? `实时流转：${stageMessage}`
                   : incidentId
-                  ? `当前工单：${incidentId}`
-                  : "1 Supervisor + 3 异构专家 (YMS:8002 · FDC:8001 · OR-Tools CP-SAT:8003)"}
+                  ? `总控仲裁与运筹止损 · 当前工单 ${incidentId}`
+                  : "总控仲裁与运筹止损 · 联动 YMS (:8002) 与 FDC (:8001)"}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Right Telemetry + Tabs + Theme */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {/* Unified 4-Module Primary Platform Navigation */}
+        <nav
+          aria-label="Fab AI 统一平台主导航"
+          className="inline-flex flex-wrap items-center rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-0.5"
+        >
+          <button
+            type="button"
+            aria-current={activeTab === "workbench" ? "page" : undefined}
+            onClick={() => onTabChange("workbench")}
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
+              activeTab === "workbench"
+                ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>总控仲裁</span>
+          </button>
+          <a
+            href={ymsNavHref}
+            className="px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/70 hover:text-indigo-700 dark:hover:text-indigo-300"
+            title="切换至 YMS 晶圆良率归因专家工作台（支持保留当前会诊返回链接）"
+          >
+            <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+            <span>YMS 良率台</span>
+          </a>
+          <a
+            href={fdcNavHref}
+            className="px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/70 hover:text-sky-700 dark:hover:text-sky-300"
+            title="切换至 FDC 刻蚀设备 72 维波形专家工作台"
+          >
+            <Waves className="w-3.5 h-3.5 shrink-0 text-sky-500" />
+            <span>FDC 波形台</span>
+          </a>
+          <button
+            type="button"
+            aria-current={activeTab === "protocol" ? "page" : undefined}
+            onClick={() => onTabChange("protocol")}
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
+              activeTab === "protocol"
+                ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <TerminalSquare className="w-3.5 h-3.5 shrink-0" />
+            <span>协议与评测</span>
+          </button>
+        </nav>
+
+        {/* Right Telemetry + Theme */}
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* RSS Memory */}
           <div
             title={`Supervisor 主进程常驻物理内存 (安全水位 <= ${budgetVal} MB / 容器硬限 256 MB)`}
@@ -295,7 +349,7 @@ export default function PipelineStatusBar({
           {/* Latency */}
           <div
             title="本次多 Agent 会诊端到端耗时"
-            className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 text-[11px] font-mono tabular-nums flex items-center gap-1"
+            className="hidden xl:flex px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 text-[11px] font-mono tabular-nums items-center gap-1"
           >
             <Clock className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
             <span>{latencyMs != null ? `${Math.round(latencyMs)} ms` : "-- ms"}</span>
@@ -305,7 +359,7 @@ export default function PipelineStatusBar({
           {totalTokens != null && (
             <div
               title="本次会诊总 Token 消耗 (正常快路径 = 0 Token)"
-              className={`px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums hidden sm:flex items-center gap-1 ${
+              className={`px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums hidden 2xl:flex items-center gap-1 ${
                 totalTokens === 0
                   ? "bg-emerald-50/80 border-emerald-200 text-emerald-800 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-300"
                   : "bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-800/80 dark:border-slate-700 dark:text-slate-300"
@@ -323,42 +377,6 @@ export default function PipelineStatusBar({
           >
             <Lock className="w-3 h-3 shrink-0" />
             <span>{version != null ? `v${version}` : "v0"}</span>
-          </div>
-
-          {/* View Switcher Tabs */}
-          <div
-            role="tablist"
-            aria-label="总控台视图切换"
-            className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "workbench"}
-              onClick={() => onTabChange("workbench")}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
-                activeTab === "workbench"
-                  ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5 shrink-0" />
-              <span>主会诊总控台</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "protocol"}
-              onClick={() => onTabChange("protocol")}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1.5 ${
-                activeTab === "protocol"
-                  ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-              }`}
-            >
-              <TerminalSquare className="w-3.5 h-3.5 shrink-0" />
-              <span>A2A·MCP协议与评测看板</span>
-            </button>
           </div>
 
           {/* Light / Dark Theme Toggle */}
