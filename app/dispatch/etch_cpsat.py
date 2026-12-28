@@ -323,14 +323,14 @@ def solve_etch_schedule(
     reroute_penalty_scaled = int(cluster_cfg.get("reroute_penalty_scaled", 15))
 
     norm_quarantined = normalize_chamber_id(quarantined_chamber)
-    constraints_in = extra_constraints or {}
+    constraints_in = extra_constraints if isinstance(extra_constraints, dict) else {}
 
     if constraints_in.get("down_duration_min") is not None:
         eff_down_min = max(0, int(constraints_in["down_duration_min"]))
     else:
         eff_down_min = max(0, int(down_duration_min)) if norm_quarantined else 0
 
-    raw_pm_windows = list(constraints_in.get("pm_windows") or [])
+    raw_pm_windows = [pm for pm in (constraints_in.get("pm_windows") or []) if isinstance(pm, dict)]
     pm_windows: list[dict[str, Any]] = []
     for pm in raw_pm_windows:
         ch = normalize_chamber_id(str(pm.get("chamber_id", "")))

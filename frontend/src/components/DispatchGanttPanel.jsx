@@ -89,7 +89,8 @@ function normalizeBar(bar) {
   const duration = Number(bar.duration_min ?? bar.process_min ?? 60);
   const endMin = Number(bar.end_min ?? bar.end ?? startMin + duration);
   const chamberId = bar.chamber_id || bar.chamber || bar.assigned_chamber || "";
-  const origChamber = bar.original_chamber || bar.default_chamber || bar.preferred_chamber || "";
+  const origChamber =
+    bar.initial_chamber || bar.original_chamber || bar.default_chamber || bar.preferred_chamber || "";
   const rerouted =
     bar.rerouted != null
       ? Boolean(bar.rerouted)

@@ -63,8 +63,24 @@ _RECIPE_ALIAS_MAP = {
     "BARC刻蚀": "RCP_ETCH_BARC",
 }
 
-_ASSIGN_VERB_RE = re.compile(r"(?:指派|改派|派给|派到|派往|排到|放到|指定到|assign|route)\s*(?:到|给|至|to)?", re.IGNORECASE)
+_ASSIGN_VERB_RE = re.compile(
+    r"(?:指派|改派|派给|派到|派往|派工到|排到|排入|放到|指定到|分配到|分配给|转到|移到|assign|route)\s*(?:到|给|至|to)?",
+    re.IGNORECASE,
+)
+_BAN_CLAUSE_RE = re.compile(
+    r"(?:禁止|禁派|禁排|停派|停排|不准|不得|严禁|不要往|别往|暂停派工|暂停使用|\bban\b|\bprohibit\b|\bdo\s+not\s+(?:assign|route|dispatch))",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[；;。！!\n]+|[，,](?=\s*(?:并|同时|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|停腔|故障|今晚|不要|别|ETCH|E0))",
+    re.IGNORECASE,
+)
 _LOT_ID_RE = re.compile(r"\b(LOT-[A-Z0-9\-]+)\b", re.IGNORECASE)
+
+
+def _split_clauses(text: str) -> list[str]:
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(text) if c.strip()]
+    return clauses or [text]
 
 
 def _extract_chambers(text: str) -> list[str]:
@@ -90,44 +106,45 @@ def _extract_chambers(text: str) -> list[str]:
 
 
 def _check_implicit_unqualified_assignment(text: str) -> str | None:
-    """Detect direct assignment of a specific Lot or Recipe to an unqualified chamber."""
-    if not _ASSIGN_VERB_RE.search(text):
-        return None
-    # Do not mistake negative ban instructions ("禁止往 ETCH-02:CH-B 派工") for forced assignment
-    if re.search(r"(?:禁止|不要|不准|暂停|停止|不得|严禁|ban|prohibit|do\s+not)", text, re.IGNORECASE):
-        return None
-
-    chambers = _extract_chambers(text)
-    if not chambers:
-        return None
-
+    """Detect direct assignment of a specific Lot or Recipe to an unqualified chamber (per-clause to prevent negation bypass)."""
     cluster_cfg = load_etch_cluster_config()
     qual_matrix: dict[str, dict[str, bool]] = cluster_cfg["qualification_matrix"]
     lot_recipe_map = {lot["lot_id"].upper(): lot["recipe_id"] for lot in load_wip_scenario("default")}
 
-    # Check mentioned lots against target chamber(s)
-    lots_mentioned = [m.group(1).upper() for m in _LOT_ID_RE.finditer(text)]
-    for lid in lots_mentioned:
-        rcp = lot_recipe_map.get(lid)
-        if not rcp:
+    for clause in _split_clauses(text):
+        if not _ASSIGN_VERB_RE.search(clause):
             continue
-        for ch in chambers:
-            if not qual_matrix.get(rcp, {}).get(ch, False):
-                return (
-                    f"批次 {lid}（配方 {rcp}）未通过腔室 {ch} 的工艺资质矩阵认证"
-                    f"（Qualification Matrix = False），严禁强行指派至未认证腔室。"
-                )
+        # Only skip negative ban clauses ("禁止往 ETCH-02:CH-B 派工"), never let an unrelated clause bypass this check
+        if _BAN_CLAUSE_RE.search(clause):
+            continue
 
-    # Check mentioned recipes against target chamber(s)
-    upper_text = text.upper()
-    for alias, rcp_id in _RECIPE_ALIAS_MAP.items():
-        if alias.upper() in upper_text:
+        chambers = _extract_chambers(clause)
+        if not chambers:
+            continue
+
+        # Check mentioned lots against target chamber(s)
+        lots_mentioned = [m.group(1).upper() for m in _LOT_ID_RE.finditer(clause)]
+        for lid in lots_mentioned:
+            rcp = lot_recipe_map.get(lid)
+            if not rcp:
+                continue
             for ch in chambers:
-                if not qual_matrix.get(rcp_id, {}).get(ch, False):
+                if not qual_matrix.get(rcp, {}).get(ch, False):
                     return (
-                        f"工艺配方 {rcp_id} 未在腔室 {ch} 取得认证资质"
-                        f"（Qualification Matrix = False），已触发物理资质红线硬拦截。"
+                        f"批次 {lid}（配方 {rcp}）未通过腔室 {ch} 的工艺资质矩阵认证"
+                        f"（Qualification Matrix = False），严禁强行指派至未认证腔室。"
                     )
+
+        # Check mentioned recipes against target chamber(s)
+        upper_clause = clause.upper()
+        for alias, rcp_id in _RECIPE_ALIAS_MAP.items():
+            if alias.upper() in upper_clause:
+                for ch in chambers:
+                    if not qual_matrix.get(rcp_id, {}).get(ch, False):
+                        return (
+                            f"工艺配方 {rcp_id} 未在腔室 {ch} 取得认证资质"
+                            f"（Qualification Matrix = False），已触发物理资质红线硬拦截。"
+                        )
     return None
 
 
@@ -174,23 +191,28 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
             dur = 120
         end_min = start_min + max(15, dur)
 
-    # Pattern 2: Clock or hour/minute range, e.g. "今晚 3 点到 5 点 E02/CH-A 定检" / "120分钟到240分钟" / "03:00-05:00"
+    # Pattern 2: Clock or hour/minute range, e.g. "今晚 3 点到 5 点 E02/CH-A 定检" / "120min-240min" / "03:00-05:00"
     if start_min is None or end_min is None:
-        clock_m = re.search(
-            r"(\d{1,3})(?::(\d{2}))?\s*(点|时|小时|h|分钟|分|m)?\s*(?:到|至|~|－|-|to)\s*(\d{1,3})(?::(\d{2}))?\s*(点|时|小时|h|分钟|分|m)?",
-            clause,
+        unit_pat = r"(点|时|小时|分钟|分|(?:hours?|hrs?|minutes?|mins?|h|m)(?![a-z]))"
+        clock_re = re.compile(
+            rf"(?<!\d)(\d{{1,3}})(?::(\d{{2}}))?\s*{unit_pat}?\s*(到|至|~|－|-|to)\s*(\d{{1,3}})(?::(\d{{2}}))?\s*{unit_pat}?(?!\d)",
             re.IGNORECASE,
         )
-        if clock_m:
+        for clock_m in clock_re.finditer(clause):
             v1 = int(clock_m.group(1))
             m1 = int(clock_m.group(2) or 0)
             u1 = (clock_m.group(3) or "").lower()
-            v2 = int(clock_m.group(4))
-            m2 = int(clock_m.group(5) or 0)
-            u2 = (clock_m.group(6) or u1).lower()
-            has_colon = clock_m.group(2) is not None or clock_m.group(5) is not None
+            sep = (clock_m.group(4) or "").lower()
+            v2 = int(clock_m.group(5))
+            m2 = int(clock_m.group(6) or 0)
+            u2 = (clock_m.group(7) or u1).lower()
+            has_colon = clock_m.group(2) is not None or clock_m.group(6) is not None
 
-            if u2 in {"分钟", "分", "m"} and not has_colon:
+            # Reject bare hyphenated IDs/dates like "202-05" or "LOT-202612-05" without colon or time unit
+            if not has_colon and not u1 and not u2 and sep in {"-", "－"}:
+                continue
+
+            if u2 in {"分钟", "分", "m", "min", "mins", "minute", "minutes"} and not has_colon:
                 start_min = v1
                 end_min = v2
             else:
@@ -203,6 +225,7 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
                 end_min = v2 * 60 + m2
                 if end_min <= start_min:
                     end_min = start_min + 120
+            break
 
     # Pattern 3: English "in X hours ... for Y min"
     if start_min is None or end_min is None:
@@ -296,15 +319,13 @@ def compile_nl_dispatch_constraint(
             )
 
     # ---------------- Layer 2: Whitelist Structured Slot Extraction ----------------
-    base = copy.deepcopy(existing_constraints) if existing_constraints else {}
+    base = copy.deepcopy(existing_constraints) if isinstance(existing_constraints, dict) else {}
     pm_windows: list[dict[str, Any]] = list(base.get("pm_windows") or [])
     temp_banned: list[str] = list(base.get("temp_banned_chambers") or [])
     priority_boosts: list[str] = list(base.get("priority_boost_lots") or [])
     down_duration_min: int | None = base.get("down_duration_min")
 
-    clauses = [c.strip() for c in re.split(r"[；;。！!\n]+|[，,](?=\s*(?:并|同时|另外|再|把|将|暂时|临时|禁止|停腔|故障|今晚|ETCH|E0))", text) if c.strip()]
-    if not clauses:
-        clauses = [text]
+    clauses = _split_clauses(text)
 
     summaries: list[str] = []
 
@@ -328,7 +349,7 @@ def compile_nl_dispatch_constraint(
             clause_matched = True
 
         # Slot B: Unban / Restore chamber OR Temporary Chamber Ban
-        if not clause_matched and re.search(r"(?:解除|恢复|取消|放开).{0,10}(?:禁派|禁用|封锁|派工)", clause):
+        if not clause_matched and re.search(r"(?:解除|恢复|取消|放开).{0,24}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)", clause):
             unban_chs = _extract_chambers(clause)
             if unban_chs:
                 for ch in unban_chs:
@@ -338,7 +359,7 @@ def compile_nl_dispatch_constraint(
                 clause_matched = True
 
         if not clause_matched and re.search(
-            r"(?:禁止|禁派|禁用|暂停使用|暂停派工|不要往|不得往|别往|封锁|停用|\bban\b|\bdisable\b|\bblock\b)",
+            r"(?:禁止|禁派|禁排|停派|停排|禁用|暂停使用|暂停派工|不要往|不得往|别往|封锁|停用|\bban\b|\bdisable\b|\bblock\b)",
             clause,
             re.IGNORECASE,
         ):

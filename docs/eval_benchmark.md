@@ -2,7 +2,7 @@
 
 > **评测日期**：2026-12-28  
 > **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11）  
-> **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json)。  
+> **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json) 基线快照）。  
 > **模式说明**：本次基准采用确定性本地回放快照（`a2a_recorded_fixtures.jsonl`，由真实 LAM 9600 与 WM-811K 引擎离线录制）与确定性 CP-SAT / 仲裁模板，**零虚报 LLM 在线得分**。
 
 ---

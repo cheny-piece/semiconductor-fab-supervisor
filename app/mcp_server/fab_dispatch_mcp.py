@@ -339,33 +339,95 @@ def list_mcp_tools() -> list[dict[str, Any]]:
     return [dict(item) for item in _MCP_TOOL_SCHEMAS]
 
 
+class MCPInvalidParamsError(ValueError):
+    """Raised when an MCP tool receives structurally invalid or out-of-type arguments."""
+
+
+def _parse_strict_int(
+    value: Any,
+    field_name: str,
+    default: int,
+    *,
+    min_value: int | None = None,
+    max_value: int | None = None,
+) -> int:
+    if value is None:
+        parsed = int(default)
+    elif isinstance(value, bool):
+        raise MCPInvalidParamsError(f"Parameter '{field_name}' must be an integer, got boolean.")
+    elif isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = int(value.strip())
+        except ValueError as exc:
+            raise MCPInvalidParamsError(f"Parameter '{field_name}' must be an integer, got {value!r}.") from exc
+    else:
+        raise MCPInvalidParamsError(f"Parameter '{field_name}' must be an integer, got {type(value).__name__}.")
+
+    if min_value is not None and parsed < min_value:
+        parsed = min_value
+    if max_value is not None and parsed > max_value:
+        parsed = max_value
+    return parsed
+
+
+def _validate_extra_constraints(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise MCPInvalidParamsError("Parameter 'extra_constraints' must be a JSON object or null.")
+    if "pm_windows" in raw and raw["pm_windows"] is not None:
+        if not isinstance(raw["pm_windows"], list) or not all(isinstance(item, dict) for item in raw["pm_windows"]):
+            raise MCPInvalidParamsError("Field 'extra_constraints.pm_windows' must be a list of objects.")
+    if "temp_banned_chambers" in raw and raw["temp_banned_chambers"] is not None:
+        if not isinstance(raw["temp_banned_chambers"], list):
+            raise MCPInvalidParamsError("Field 'extra_constraints.temp_banned_chambers' must be a list.")
+    if "priority_boost_lots" in raw and raw["priority_boost_lots"] is not None:
+        if not isinstance(raw["priority_boost_lots"], list):
+            raise MCPInvalidParamsError("Field 'extra_constraints.priority_boost_lots' must be a list.")
+    if "down_duration_min" in raw and raw["down_duration_min"] is not None:
+        _parse_strict_int(raw["down_duration_min"], "extra_constraints.down_duration_min", 0, min_value=0, max_value=1440)
+    return raw
+
+
 def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    if arguments is not None and not isinstance(arguments, dict):
+        raise MCPInvalidParamsError("Tool 'arguments' must be a JSON object.")
     args = arguments or {}
     if name == "calc_blast_radius":
+        win_h = _parse_strict_int(args.get("window_hours"), "window_hours", 24, min_value=0, max_value=720)
         return calc_blast_radius(
-            step_id=str(args.get("step_id", "")),
-            tool_id=str(args.get("tool_id", "")),
-            chamber_id=str(args.get("chamber_id", "")),
-            window_hours=int(args.get("window_hours", 24)),
-            lot_id=str(args.get("lot_id", "")),
+            step_id=str(args.get("step_id") or ""),
+            tool_id=str(args.get("tool_id") or ""),
+            chamber_id=str(args.get("chamber_id") or ""),
+            window_hours=win_h,
+            lot_id=str(args.get("lot_id") or ""),
         )
     if name == "search_ocap_sop":
+        top_k = _parse_strict_int(args.get("top_k"), "top_k", 3, min_value=1, max_value=20)
         return search_ocap_sop(
-            query=str(args.get("query", "")),
-            top_k=int(args.get("top_k", 3)),
+            query=str(args.get("query") or ""),
+            top_k=top_k,
         )
     if name == "solve_etch_dispatch_cpsat":
+        q_raw = args.get("quarantined_chamber")
+        if q_raw is not None and not isinstance(q_raw, str):
+            raise MCPInvalidParamsError("Parameter 'quarantined_chamber' must be a string or null.")
+        down_min = _parse_strict_int(args.get("down_duration_min"), "down_duration_min", 360, min_value=0, max_value=1440)
+        extra_c = _validate_extra_constraints(args.get("extra_constraints"))
         return solve_etch_dispatch_cpsat(
-            quarantined_chamber=args.get("quarantined_chamber"),
-            down_duration_min=int(args.get("down_duration_min", 360)),
-            extra_constraints=args.get("extra_constraints"),
-            wip_scenario_id=str(args.get("wip_scenario_id", "default")),
+            quarantined_chamber=q_raw,
+            down_duration_min=down_min,
+            extra_constraints=extra_c,
+            wip_scenario_id=str(args.get("wip_scenario_id") or "default"),
         )
     if name == "commit_disposition_order":
+        exp_ver = _parse_strict_int(args.get("expected_version"), "expected_version", 0)
         return commit_disposition_order(
-            incident_id=str(args.get("incident_id", "")),
-            approval_token=str(args.get("approval_token", "")),
-            expected_version=int(args.get("expected_version", 0)),
+            incident_id=str(args.get("incident_id") or ""),
+            approval_token=str(args.get("approval_token") or ""),
+            expected_version=exp_ver,
             verifier_cb=args.get("verifier_cb"),
         )
     return {
@@ -387,7 +449,21 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
 
     req_id = payload.get("id")
     method = payload.get("method")
-    params = payload.get("params") or {}
+    if not isinstance(method, str) or not method.strip():
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request: 'method' must be a non-empty string."},
+        }
+
+    raw_params = payload.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32602, "message": "Invalid params: 'params' must be a JSON object."},
+        }
+    params = raw_params or {}
 
     if method == "initialize":
         return {
@@ -411,7 +487,8 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     if method == "tools/call":
-        tool_name = str(params.get("name") or "")
+        raw_name = params.get("name")
+        tool_name = raw_name.strip() if isinstance(raw_name, str) else ""
         valid_names = {t["name"] for t in _MCP_TOOL_SCHEMAS}
         if tool_name not in valid_names:
             return {
@@ -419,16 +496,29 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
                 "id": req_id,
                 "error": {"code": -32602, "message": f"Unknown MCP tool: '{tool_name}'"},
             }
-        raw_args = params.get("arguments") or {}
-        if not isinstance(raw_args, dict):
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32602, "message": "Tool 'arguments' must be a JSON object."},
             }
         # Strip any untrusted callable injection attempt from external JSON-RPC transport
-        safe_args = {k: v for k, v in raw_args.items() if k != "verifier_cb"}
-        result_obj = call_mcp_tool(tool_name, safe_args)
+        safe_args = {k: v for k, v in (raw_args or {}).items() if k != "verifier_cb"}
+        try:
+            result_obj = call_mcp_tool(tool_name, safe_args)
+        except MCPInvalidParamsError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": str(exc)},
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32603, "message": f"MCP tool execution error: {type(exc).__name__}"},
+            }
         is_err = not bool(result_obj.get("ok", True))
         return {
             "jsonrpc": "2.0",

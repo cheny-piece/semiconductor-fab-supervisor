@@ -448,17 +448,72 @@ def bridge_commit_disposition_with_token(
 
 def bridge_handle_mcp_jsonrpc(payload: Dict[str, Any], store: Optional[SQLiteSupervisorStore] = None) -> Dict[str, Any]:
     """Standard MCP JSON-RPC 2.0 handler enforcing write-gate token check on commit_disposition_order."""
+    if not isinstance(payload, dict) or payload.get("jsonrpc") not in (None, "2.0"):
+        return {
+            "jsonrpc": "2.0",
+            "id": payload.get("id") if isinstance(payload, dict) else None,
+            "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request payload."},
+        }
+
     req_id = payload.get("id")
-    method = str(payload.get("method") or "")
-    params = payload.get("params") or {}
+    raw_method = payload.get("method")
+    if not isinstance(raw_method, str) or not raw_method.strip():
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request: 'method' must be a non-empty string."},
+        }
+    method = raw_method.strip()
+
+    raw_params = payload.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32602, "message": "Invalid params: 'params' must be a JSON object."},
+        }
+    params = raw_params or {}
     active_store = store or get_sqlite_store()
 
     # Hard write-gate enforcement BEFORE delegating tools/call -> commit_disposition_order
-    if method == "tools/call" and str(params.get("name") or "") == "commit_disposition_order":
-        args = dict(params.get("arguments") or {})
+    if method == "tools/call" and isinstance(params.get("name"), str) and params.get("name").strip() == "commit_disposition_order":
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Tool 'arguments' must be a JSON object."},
+            }
+        args = dict(raw_args or {})
+        raw_ver = args.get("expected_version")
+        if raw_ver is None:
+            exp_ver = 0
+        elif isinstance(raw_ver, bool):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Parameter 'expected_version' must be an integer, got boolean."},
+            }
+        elif isinstance(raw_ver, int):
+            exp_ver = raw_ver
+        elif isinstance(raw_ver, str) and raw_ver.strip():
+            try:
+                exp_ver = int(raw_ver.strip())
+            except ValueError:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": f"Parameter 'expected_version' must be an integer, got {raw_ver!r}."},
+                }
+        else:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Parameter 'expected_version' must be an integer, got {type(raw_ver).__name__}."},
+            }
+
         inc_id = str(args.get("incident_id") or "")
         tok = str(args.get("approval_token") or "")
-        exp_ver = int(args.get("expected_version") or 0)
         res = bridge_commit_disposition_with_token(
             store=active_store,
             incident_id=inc_id,
@@ -488,12 +543,20 @@ def bridge_handle_mcp_jsonrpc(payload: Dict[str, Any], store: Optional[SQLiteSup
     try:
         mod = importlib.import_module("app.mcp_server.fab_dispatch_mcp")
         rpc_fn = getattr(mod, "handle_mcp_jsonrpc", None)
-        if callable(rpc_fn):
+    except Exception:
+        rpc_fn = None
+
+    if callable(rpc_fn):
+        try:
             out = rpc_fn(payload)
             if isinstance(out, dict):
                 return out
-    except Exception:
-        pass
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32603, "message": f"MCP handler error: {type(exc).__name__}"},
+            }
 
     if method == "initialize":
         return {
@@ -509,8 +572,21 @@ def bridge_handle_mcp_jsonrpc(payload: Dict[str, Any], store: Optional[SQLiteSup
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": bridge_list_mcp_tools()}}
     if method == "tools/call":
         t_name = str(params.get("name") or "")
-        t_args = dict(params.get("arguments") or {})
-        res = bridge_call_mcp_tool(t_name, t_args)
+        raw_t_args = params.get("arguments")
+        if raw_t_args is not None and not isinstance(raw_t_args, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Tool 'arguments' must be a JSON object."},
+            }
+        try:
+            res = bridge_call_mcp_tool(t_name, dict(raw_t_args or {}))
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Invalid tool parameters: {exc}"},
+            }
         return {
             "jsonrpc": "2.0",
             "id": req_id,
