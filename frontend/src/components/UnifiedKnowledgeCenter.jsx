@@ -33,6 +33,12 @@ const YMS_QUICK_TAGS = ["Edge-Ring", "Scratch", "Center", "Donut", "聚焦环"];
 const FDC_QUICK_TAGS = ["Pressure", "Vat Valve", "RF Match", "He Press", "OES 光谱"];
 
 const OCAP_ACTION_ZH = {
+  chamber_quarantine: "停腔隔离检修",
+  subthreshold_probe: "降阈复核探测",
+  preventive_maintenance: "预防性清腔保养",
+  lot_hold_containment: "爆炸半径扣批围堵",
+  qual_release: "复机首件 Qual 验收",
+  dispatch_governance: "排程红线与审批门禁",
   cross_process_arbitration: "跨工序联合仲裁",
   threshold_reverify: "降阈复核",
   containment_hold: "围堵扣留",
@@ -58,12 +64,16 @@ const YMS_STATUS_ZH = {
 
 const SUBSYSTEM_ZH = {
   vacuum_pressure: "真空压力子系统",
+  rf_power: "射频功率子系统",
   bottom_rf: "底部射频子系统",
   top_rf: "顶部射频子系统",
   tcp_rf: "顶部射频子系统",
   gas_mfc: "气体流量子系统",
+  gas_flow: "工艺气路子系统",
   helium_chuck: "氦气背冷卡盘",
+  esc_helium: "静电卡盘与背冷氦气",
   optical_oes: "光学终点/OES",
+  endpoint_oes: "光学终点/OES",
   rf_match: "射频匹配器",
   temperature: "腔室控温子系统",
 };

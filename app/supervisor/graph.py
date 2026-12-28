@@ -287,11 +287,19 @@ def _fallback_schedule(
             }
         )
     for pm in applied["pm_windows"]:
+        if not isinstance(pm, dict):
+            continue
+        raw_s = pm.get("start_min")
+        s_min = int(120 if raw_s is None else raw_s)
+        raw_e = pm.get("end_min")
+        raw_d = pm.get("duration_min")
+        default_e = s_min + max(1, int(raw_d)) if raw_d is not None else max(240, s_min + 60)
+        e_min = int(default_e if raw_e is None else raw_e)
         blocked.append(
             {
                 "chamber_id": pm.get("chamber_id"),
-                "start_min": int(pm.get("start_min", 120)),
-                "end_min": int(pm.get("end_min", 240)),
+                "start_min": s_min,
+                "end_min": e_min,
                 "kind": "pm",
             }
         )

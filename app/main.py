@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.a2a.client import close_shared_http_clients
 from app.a2a.protocol import build_supervisor_agent_card, format_sse_data
-from app.bff_proxy import _read_bounded_body, close_bff_http_clients, router as bff_proxy_router
+from app.bff_proxy import _format_byte_limit, _read_bounded_body, close_bff_http_clients, router as bff_proxy_router
 from app.config import (
     BASE_DIR,
     get_memory_telemetry,
@@ -60,39 +60,121 @@ VALID_REJECT_CATEGORIES = {
 
 
 class IncidentStreamRequest(BaseModel):
-    scenario_id: str = "SCEN-01"
-    transport_mode: Optional[str] = None
-    question: str = ""
+    scenario_id: str = Field(default="SCEN-01", max_length=64)
+    transport_mode: Optional[str] = Field(default=None, max_length=32)
+    question: str = Field(default="", max_length=4000)
     force_deep: bool = False
-    wip_scenario_id: str = "default"
-    detection_source: str = "auto"
+    wip_scenario_id: str = Field(default="default", max_length=64)
+    detection_source: str = Field(default="auto", max_length=32)
     custom_fixtures: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 class ConstraintUpdateRequest(BaseModel):
-    instruction: str
+    instruction: str = Field(..., min_length=1, max_length=2000)
     expected_version: int = Field(..., ge=1)
-    wip_scenario_id: Optional[str] = None
+    wip_scenario_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class DispatchPreviewRequest(BaseModel):
-    quarantined_chamber: Optional[str] = None
+    quarantined_chamber: Optional[str] = Field(default=None, max_length=64)
     down_duration_min: int = Field(default=360, ge=0, le=1440)
     extra_constraints: Optional[Dict[str, Any]] = None
-    wip_scenario_id: str = "default"
+    wip_scenario_id: str = Field(default="default", max_length=64)
 
 
 class ApproveDispositionRequest(BaseModel):
-    decision: str
+    decision: str = Field(..., max_length=32)
     expected_version: int = Field(..., ge=1)
-    reviewer_note: str = ""
-    reject_category: Optional[str] = None
+    reviewer_note: str = Field(default="", max_length=2000)
+    reject_category: Optional[str] = Field(default=None, max_length=64)
 
 
 class StoragePruneRequest(BaseModel):
     keep_recent_incidents: int = Field(default=100, ge=5, le=2000)
     max_audit_events: int = Field(default=1000, ge=50, le=20000)
     dry_run: bool = False
+
+
+class _BoundedJsonBodyMiddleware:
+    """Pure ASGI body-size cap for all non-proxy JSON mutation routes (protects 2GB ECS from OOM)."""
+
+    _MUTATING_METHODS = {"POST", "PUT", "PATCH"}
+
+    def __init__(self, asgi_app: Any) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method") or "").upper()
+        path = str(scope.get("path") or "")
+        # BFF proxy routes (/api/yms/*, /api/fdc/*) enforce their own streaming proxy cap.
+        if (
+            method not in self._MUTATING_METHODS
+            or path.startswith("/api/yms/")
+            or path.startswith("/api/fdc/")
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        max_bytes = int(get_settings().max_json_body_bytes)
+        limit_label = _format_byte_limit(max_bytes)
+
+        async def _send_413() -> None:
+            msg = f"请求体超过服务端 JSON 安全上限（{limit_label}），请精简后重试。"
+            resp = JSONResponse(
+                status_code=413,
+                content={
+                    "detail": {
+                        "code": "payload_too_large",
+                        "max_bytes": max_bytes,
+                        "message": msg,
+                        "reason": msg,
+                    }
+                },
+            )
+            await resp(scope, receive, send)
+
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"content-length":
+                try:
+                    if int(v.decode("latin-1").strip()) > max_bytes:
+                        await _send_413()
+                        return
+                except ValueError:
+                    pass
+                break
+
+        buf = bytearray()
+        while True:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                return
+            if msg_type != "http.request":
+                continue
+            chunk = message.get("body") or b""
+            if chunk:
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    await _send_413()
+                    return
+            if not message.get("more_body", False):
+                break
+
+        payload_bytes = bytes(buf)
+        sent_body = False
+
+        async def _replay_receive() -> Dict[str, Any]:
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": payload_bytes, "more_body": False}
+            return await receive()
+
+        await self.app(scope, _replay_receive, send)
 
 
 async def _read_bounded_json_dict(
@@ -149,6 +231,7 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
+app.add_middleware(_BoundedJsonBodyMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -221,8 +304,8 @@ async def get_agent_card() -> Dict[str, Any]:
 
 class SimInjectRequest(BaseModel):
     template_id: str = Field(..., min_length=3, max_length=64)
-    target_chamber: Optional[str] = None
-    confounder_chamber: Optional[str] = None
+    target_chamber: Optional[str] = Field(default=None, max_length=64)
+    confounder_chamber: Optional[str] = Field(default=None, max_length=64)
     alpha: Optional[float] = Field(default=None, ge=0.0, le=2.5)
     affected_lot_count: int = Field(default=4, ge=2, le=8)
     seed: Optional[int] = Field(default=None, ge=1, le=99999999)
@@ -666,6 +749,11 @@ async def update_incident_nl_constraints(
             trace_id=trace_id,
             new_wip_scenario_id=str(new_schedule.get("wip_scenario_id") or eff_wip_id),
         )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "incident_not_found", "incident_id": incident_id},
+        ) from exc
     except OptimisticLockError as exc:
         raise HTTPException(
             status_code=409,
@@ -739,68 +827,102 @@ async def approve_or_reject_incident(
         )
 
     if decision_val == "approved":
-        if rec.get("status") in {"escalated_human_council", "fast_pass_normal"}:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "auto_disposition_not_allowed",
-                    "status": rec.get("status"),
-                    "reason": "弃权会诊或正常快路径工单不存在待签批自动停腔/改派提案。",
-                },
-            )
+        def _execute_serialized_approval() -> Dict[str, Any]:
+            with store.hitl_write_guard():
+                latest = store.get_incident(incident_id)
+                if latest is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code": "incident_not_found", "incident_id": incident_id},
+                    )
+                if int(latest["version"]) != int(body.expected_version):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "version_conflict",
+                            "expected_version": body.expected_version,
+                            "current_version": latest["version"],
+                            "reason": "审批乐观锁冲突：工单排程版本已变更，请刷新确认最新甘特图后再签批。",
+                        },
+                    )
+                if latest.get("hitl_status") in {"approved", "rejected"}:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "incident_already_finalized",
+                            "hitl_status": latest.get("hitl_status"),
+                            "reason": "该工单已完成最终签批/驳回，不可重复提交。",
+                        },
+                    )
+                if latest.get("status") in {"escalated_human_council", "fast_pass_normal"}:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "code": "auto_disposition_not_allowed",
+                            "status": latest.get("status"),
+                            "reason": "弃权会诊或正常快路径工单不存在待签批自动停腔/改派提案。",
+                        },
+                    )
 
-        # Server-only single-use cryptographic approval_token issuance
-        one_time_token = store.issue_approval_token(
-            incident_id=incident_id,
-            expected_version=body.expected_version,
-            issued_by_role=role,
-        )
-        hold_cnt = int((rec.get("blast_radius") or {}).get("affected_lot_count") or 0)
-        commit_res = bridge_commit_disposition_with_token(
-            store=store,
-            incident_id=incident_id,
-            approval_token=one_time_token,
-            expected_version=body.expected_version,
-            quarantined_chamber=rec.get("quarantined_chamber"),
-            hold_lot_count=hold_cnt,
-        )
-        if not commit_res.get("ok"):
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "code": "approval_required",
-                    "reason": commit_res.get("reason") or "HITL approval_token verification failed.",
-                },
-            )
+                # Server-only single-use cryptographic approval_token issuance (serialized with commit + finalize)
+                one_time_token = store.issue_approval_token(
+                    incident_id=incident_id,
+                    expected_version=body.expected_version,
+                    issued_by_role=role,
+                )
+                hold_cnt = int((latest.get("blast_radius") or {}).get("affected_lot_count") or 0)
+                commit_res = bridge_commit_disposition_with_token(
+                    store=store,
+                    incident_id=incident_id,
+                    approval_token=one_time_token,
+                    expected_version=body.expected_version,
+                    quarantined_chamber=latest.get("quarantined_chamber"),
+                    hold_lot_count=hold_cnt,
+                )
+                if not commit_res.get("ok"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail={
+                            "code": "approval_required",
+                            "reason": commit_res.get("reason") or "HITL approval_token verification failed.",
+                        },
+                    )
 
-        try:
-            return store.finalize_approval_atomic(
-                incident_id=incident_id,
-                expected_version=body.expected_version,
-                committed_order=commit_res,
-                reviewer_note=body.reviewer_note.strip(),
-                actor_role=role,
-                trace_id=trace_id,
-            )
-        except OptimisticLockError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "version_conflict",
-                    "expected_version": exc.expected_version,
-                    "current_version": exc.current_version,
-                    "reason": str(exc),
-                },
-            ) from exc
-        except IncidentAlreadyFinalizedError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "incident_already_finalized",
-                    "hitl_status": exc.hitl_status,
-                    "reason": "该工单已完成最终签批/驳回，不可重复提交。",
-                },
-            ) from exc
+                try:
+                    return store.finalize_approval_atomic(
+                        incident_id=incident_id,
+                        expected_version=body.expected_version,
+                        committed_order=commit_res,
+                        reviewer_note=body.reviewer_note.strip(),
+                        actor_role=role,
+                        trace_id=trace_id,
+                    )
+                except KeyError as exc:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code": "incident_not_found", "incident_id": incident_id},
+                    ) from exc
+                except OptimisticLockError as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "version_conflict",
+                            "expected_version": exc.expected_version,
+                            "current_version": exc.current_version,
+                            "reason": str(exc),
+                        },
+                    ) from exc
+                except IncidentAlreadyFinalizedError as exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "incident_already_finalized",
+                            "hitl_status": exc.hitl_status,
+                            "reason": "该工单已完成最终签批/驳回，不可重复提交。",
+                        },
+                    ) from exc
+
+        return await asyncio.to_thread(_execute_serialized_approval)
 
     # Rejected branch -> mandatory reject_category -> PITFALL-* bad-case flywheel (never pollutes verified memory)
     rej_cat = (body.reject_category or "").strip()
@@ -815,7 +937,8 @@ async def approve_or_reject_incident(
         )
 
     try:
-        return store.finalize_rejection_atomic(
+        return await asyncio.to_thread(
+            store.finalize_rejection_atomic,
             incident_id=incident_id,
             expected_version=body.expected_version,
             reject_category=rej_cat,
@@ -823,6 +946,11 @@ async def approve_or_reject_incident(
             actor_role=role,
             trace_id=trace_id,
         )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "incident_not_found", "incident_id": incident_id},
+        ) from exc
     except OptimisticLockError as exc:
         raise HTTPException(
             status_code=409,

@@ -25,12 +25,16 @@ import { readHttpError } from "../utils/httpError.js";
 
 const SUBSYSTEM_ZH = {
   vacuum_pressure: "真空压力子系统",
+  rf_power: "射频功率子系统",
   bottom_rf: "底部射频子系统",
   top_rf: "顶部射频子系统",
   tcp_rf: "顶部射频子系统",
   gas_mfc: "气体流量子系统",
+  gas_flow: "工艺气路子系统",
   helium_chuck: "氦气背冷卡盘",
+  esc_helium: "静电卡盘与背冷氦气",
   optical_oes: "光学终点/OES",
+  endpoint_oes: "光学终点/OES",
   rf_match: "射频匹配器",
   temperature: "腔室控温子系统",
 };
@@ -268,7 +272,10 @@ export default function FdcWorkbenchView({
     if (key === lastSyncedFdcRef.current) return;
     lastSyncedFdcRef.current = key;
     setSelectedWafer(ctxW);
-  }, [activeContext?.fdcWaferId, activeContext?.syncToken]);
+    if (initialized && !alarms.some((a) => String(a.wafer_id || "").toLowerCase() === ctxW.toLowerCase())) {
+      loadAlarms({ reloadDetail: false });
+    }
+  }, [initialized, alarms, activeContext?.fdcWaferId, activeContext?.syncToken]);
 
   useEffect(() => {
     if (!selectedWafer) return;
@@ -732,6 +739,12 @@ export default function FdcWorkbenchView({
             }}
             className="max-w-[230px] sm:max-w-[290px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           >
+            {selectedWafer &&
+              !alarms.some((a) => String(a.wafer_id || "") === String(selectedWafer)) && (
+                <option value={selectedWafer}>
+                  {selectedWafer} · 当前联动/实测晶圆
+                </option>
+              )}
             {alarms.map((a) => (
               <option key={a.wafer_id} value={a.wafer_id}>
                 {a.wafer_id} ({a.experiment}) · 健康度 {a.health_index} · {a.top_variable} [{SUBSYSTEM_ZH[a.subsystem] || a.subsystem}]

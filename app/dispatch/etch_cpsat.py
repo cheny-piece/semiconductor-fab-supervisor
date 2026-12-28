@@ -534,8 +534,12 @@ def solve_etch_schedule(
     for pm in raw_pm_windows:
         ch = normalize_chamber_id(str(pm.get("chamber_id", "")))
         if ch:
-            s_min = max(0, min(int(pm.get("start_min", 0)), horizon_min - 1))
-            e_min = max(s_min + 1, min(int(pm.get("end_min", s_min + 60)), horizon_min))
+            raw_start = pm.get("start_min")
+            s_min = max(0, min(int(0 if raw_start is None else raw_start), horizon_min - 1))
+            raw_end = pm.get("end_min")
+            raw_dur = pm.get("duration_min")
+            default_end = s_min + max(1, int(raw_dur)) if raw_dur is not None else s_min + 60
+            e_min = max(s_min + 1, min(int(default_end if raw_end is None else raw_end), horizon_min))
             pm_windows.append(
                 {
                     "chamber_id": ch,

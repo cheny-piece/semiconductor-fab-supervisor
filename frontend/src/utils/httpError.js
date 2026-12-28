@@ -24,6 +24,9 @@ export function extractErrorMessage(payload, status = 500) {
   if (typeof obj === "object" && !Array.isArray(obj)) {
     if (typeof obj.detail === "string" && obj.detail.trim()) return obj.detail.trim();
     if (obj.detail && typeof obj.detail === "object") {
+      if (typeof obj.detail.reason === "string" && obj.detail.reason.trim()) {
+        return obj.detail.reason.trim();
+      }
       if (typeof obj.detail.message === "string" && obj.detail.message.trim()) {
         return obj.detail.message.trim();
       }
@@ -31,6 +34,7 @@ export function extractErrorMessage(payload, status = 500) {
         return obj.detail.error.trim();
       }
     }
+    if (typeof obj.reason === "string" && obj.reason.trim()) return obj.reason.trim();
     if (typeof obj.message === "string" && obj.message.trim()) return obj.message.trim();
     if (typeof obj.error === "string" && obj.error.trim()) return obj.error.trim();
     return fallback;

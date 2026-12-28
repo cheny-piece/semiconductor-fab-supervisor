@@ -887,6 +887,10 @@ class SQLiteSupervisorStore:
 
     # ---------------- HITL Approval / Rejection & Memory Flywheel ----------------
 
+    def hitl_write_guard(self) -> threading.RLock:
+        """Return the store re-entrant lock to serialize HITL token issuance, disposition commit, and finalization."""
+        return self._lock
+
     def finalize_approval_atomic(
         self,
         incident_id: str,
@@ -1053,28 +1057,33 @@ class SQLiteSupervisorStore:
                     conn.execute("ROLLBACK;")
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
 
-                conn.execute(
-                    """
-                    INSERT INTO pitfall_cases (
-                        pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
-                        conflict_type, reject_category, reviewer_note,
-                        rejected_arbitration_json, rejected_schedule_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        pitfall_id,
-                        incident_id,
-                        row["scenario_id"],
-                        row["lot_id"],
-                        row["defect_pattern"],
-                        row["conflict_type"],
-                        reject_category,
-                        reviewer_note,
-                        row["arbitration_json"] or "{}",
-                        row["schedule_json"] or "{}",
-                        now,
-                    ),
-                )
+                is_sim_inc = bool(
+                    int(row["is_simulated"]) if "is_simulated" in row.keys() and row["is_simulated"] is not None else 0
+                ) or str(row["scenario_id"] or "").upper().startswith("SIM-")
+                effective_pitfall_id: Optional[str] = None if is_sim_inc else pitfall_id
+                if not is_sim_inc:
+                    conn.execute(
+                        """
+                        INSERT INTO pitfall_cases (
+                            pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
+                            conflict_type, reject_category, reviewer_note,
+                            rejected_arbitration_json, rejected_schedule_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            pitfall_id,
+                            incident_id,
+                            row["scenario_id"],
+                            row["lot_id"],
+                            row["defect_pattern"],
+                            row["conflict_type"],
+                            reject_category,
+                            reviewer_note,
+                            row["arbitration_json"] or "{}",
+                            row["schedule_json"] or "{}",
+                            now,
+                        ),
+                    )
 
                 conn.execute(
                     """
@@ -1088,7 +1097,8 @@ class SQLiteSupervisorStore:
                         new_ver,
                         json.dumps(
                             {
-                                "pitfall_id": pitfall_id,
+                                "pitfall_id": effective_pitfall_id,
+                                "sandbox_isolated": is_sim_inc,
                                 "reject_category": reject_category,
                                 "reviewer_note": reviewer_note,
                             },
@@ -1106,7 +1116,8 @@ class SQLiteSupervisorStore:
                     "hitl_status": "rejected",
                     "committed_order": None,
                     "case_memory_id": None,
-                    "pitfall_id": pitfall_id,
+                    "sandbox_isolated": is_sim_inc,
+                    "pitfall_id": effective_pitfall_id,
                 }
             except Exception:
                 try:

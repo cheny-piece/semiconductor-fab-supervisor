@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.arbitration.conflict_detector import CONFLICT_C_COMPOSITE, is_etch_entity
@@ -20,7 +21,20 @@ FDC_DEGRADED_CONFIDENCE_CAP = 0.55
 PARTIAL_DEGRADED_COMPETITOR_STAT_MIN = 0.65
 PARTIAL_DEGRADED_COMPETITOR_MARGIN = 0.05
 
-_NORMAL_WAT_HINTS = ("within spec", "no significant", "normal", "无异常", "正常", "未见偏移", "confounded")
+_NORMAL_WAT_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bwithin\s+spec\b", re.IGNORECASE),
+    re.compile(r"\bno\s+significant\b", re.IGNORECASE),
+    re.compile(r"(?<!ab)(?<!non-)(?<!non\s)(?<!not\s)(?<!from\s)\bnormal\b", re.IGNORECASE),
+    re.compile(r"\bconfounded\b", re.IGNORECASE),
+    re.compile(r"无异常|未见偏移"),
+    re.compile(r"(?<!不)(?<!非)(?<!异)(?<!偏离)(?<!超出)(?<!低于)(?<!高于)正常"),
+)
+
+
+def _has_normal_wat_hint(note: str) -> bool:
+    if not note:
+        return False
+    return any(pat.search(note) is not None for pat in _NORMAL_WAT_PATTERNS)
 
 
 def _has_positive_wat_evidence(suspect: Optional[Dict[str, Any]]) -> bool:
@@ -28,8 +42,7 @@ def _has_positive_wat_evidence(suspect: Optional[Dict[str, Any]]) -> bool:
         return False
     wat_ev = str(suspect.get("wat_evidence_id") or "").strip()
     note = str(suspect.get("wat_pm_note") or "").strip()
-    note_lower = note.lower()
-    if any(h in note_lower for h in _NORMAL_WAT_HINTS):
+    if _has_normal_wat_hint(note):
         return False
     return bool(wat_ev or note)
 
@@ -79,9 +92,8 @@ def _compute_wat_score(suspect: Optional[Dict[str, Any]], stat_score: float, is_
         return 0.10
     wat_ev = str(suspect.get("wat_evidence_id") or "").strip()
     note = str(suspect.get("wat_pm_note") or "").strip()
-    note_lower = note.lower()
 
-    has_negative_hint = any(h in note_lower for h in _NORMAL_WAT_HINTS)
+    has_negative_hint = _has_normal_wat_hint(note)
     if wat_ev and not has_negative_hint:
         conf = max(0.76, min(0.95, float(suspect.get("confidence") or 0.82)))
         return round(conf, 4)

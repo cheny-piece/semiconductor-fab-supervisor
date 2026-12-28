@@ -493,12 +493,16 @@ def _validate_extra_constraints(raw: Any) -> dict[str, Any] | None:
             if not isinstance(item, dict):
                 raise MCPInvalidParamsError(f"Field 'extra_constraints.pm_windows[{idx}]' must be an object.")
             entry = dict(item)
-            if "chamber_id" in entry and entry["chamber_id"] is not None:
-                if not isinstance(entry["chamber_id"], str):
+            if "chamber_id" in entry:
+                if not isinstance(entry["chamber_id"], str) or not entry["chamber_id"].strip():
                     raise MCPInvalidParamsError(
-                        f"Field 'extra_constraints.pm_windows[{idx}].chamber_id' must be a string."
+                        f"Field 'extra_constraints.pm_windows[{idx}].chamber_id' must be a non-empty string."
                     )
-            if "start_min" in entry and entry["start_min"] is not None:
+            if "start_min" in entry:
+                if entry["start_min"] is None:
+                    raise MCPInvalidParamsError(
+                        f"Field 'extra_constraints.pm_windows[{idx}].start_min' must be an integer, got null."
+                    )
                 entry["start_min"] = _parse_strict_int(
                     entry["start_min"],
                     f"extra_constraints.pm_windows[{idx}].start_min",
@@ -506,7 +510,11 @@ def _validate_extra_constraints(raw: Any) -> dict[str, Any] | None:
                     min_value=0,
                     max_value=1440,
                 )
-            if "end_min" in entry and entry["end_min"] is not None:
+            if "end_min" in entry:
+                if entry["end_min"] is None:
+                    raise MCPInvalidParamsError(
+                        f"Field 'extra_constraints.pm_windows[{idx}].end_min' must be an integer, got null."
+                    )
                 entry["end_min"] = _parse_strict_int(
                     entry["end_min"],
                     f"extra_constraints.pm_windows[{idx}].end_min",
@@ -514,7 +522,11 @@ def _validate_extra_constraints(raw: Any) -> dict[str, Any] | None:
                     min_value=0,
                     max_value=1440,
                 )
-            if "duration_min" in entry and entry["duration_min"] is not None:
+            if "duration_min" in entry:
+                if entry["duration_min"] is None:
+                    raise MCPInvalidParamsError(
+                        f"Field 'extra_constraints.pm_windows[{idx}].duration_min' must be an integer, got null."
+                    )
                 entry["duration_min"] = _parse_strict_int(
                     entry["duration_min"],
                     f"extra_constraints.pm_windows[{idx}].duration_min",

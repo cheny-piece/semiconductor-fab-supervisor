@@ -67,7 +67,7 @@ const REVIEW_STATUS_ZH = {
   fast_pass: "0-Token 已放行",
 };
 
-const DEFAULT_MAPPED_FDC_TOOLS = new Set(["ETCH-03", "ETCH-02"]);
+const DEFAULT_MAPPED_FDC_TOOLS = new Set(["ETCH-01", "ETCH-02", "ETCH-03"]);
 
 const QUICK_DEMOS = [
   {
@@ -261,12 +261,13 @@ export default function YmsWorkbenchView({
   const reviewPanelRef = useRef(null);
   const pendingWaferRef = useRef(null);
   const lastSyncedCtxKeyRef = useRef("");
+  const retriedCtxKeyRef = useRef("");
   const initAbortRef = useRef(null);
   const contextAbortRef = useRef(null);
   const abortRef = useRef(null);
   const replayAbortRef = useRef(null);
 
-  const loadYmsCatalog = () => {
+  const loadYmsCatalog = ({ preferContextLot = false } = {}) => {
     if (initAbortRef.current) initAbortRef.current.abort();
     const controller = new AbortController();
     initAbortRef.current = controller;
@@ -291,7 +292,7 @@ export default function YmsWorkbenchView({
         setLots(list);
         if (list.length) {
           const ctxLot = activeContext?.lotId;
-          const keepCurrent = selectedLot && list.some((l) => l.lot_id === selectedLot);
+          const keepCurrent = !preferContextLot && selectedLot && list.some((l) => l.lot_id === selectedLot);
           const matched =
             !keepCurrent &&
             ctxLot &&
@@ -302,8 +303,15 @@ export default function YmsWorkbenchView({
           if (keepCurrent) {
             setLotReloadTick((t) => t + 1);
             setWaferReloadTick((t) => t + 1);
+          } else if (matched) {
+            if (matched.lot_id === selectedLot) {
+              setLotReloadTick((t) => t + 1);
+              setWaferReloadTick((t) => t + 1);
+            } else {
+              setSelectedLot(matched.lot_id);
+            }
           } else {
-            setSelectedLot(matched ? matched.lot_id : list[0].lot_id);
+            setSelectedLot(list[0].lot_id);
           }
         }
       })
@@ -356,11 +364,18 @@ export default function YmsWorkbenchView({
     if (!ctxLot && !ctxWafer) return;
     const ctxKey = `${ctxLot}|${ctxWafer}|${activeContext?.syncToken || 0}`;
     if (ctxKey === lastSyncedCtxKeyRef.current) return;
-    lastSyncedCtxKeyRef.current = ctxKey;
 
     const matchedLot = ctxLot
       ? lots.find((l) => String(l.lot_id || "").toUpperCase() === ctxLot.toUpperCase())
       : null;
+    if (ctxLot && !matchedLot) {
+      if (retriedCtxKeyRef.current !== ctxKey) {
+        retriedCtxKeyRef.current = ctxKey;
+        loadYmsCatalog({ preferContextLot: true });
+      }
+      return;
+    }
+    lastSyncedCtxKeyRef.current = ctxKey;
     if (matchedLot) {
       if (ctxWafer) pendingWaferRef.current = ctxWafer;
       if (matchedLot.lot_id !== selectedLot) {
