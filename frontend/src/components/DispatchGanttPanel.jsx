@@ -514,7 +514,7 @@ export default function DispatchGanttPanel({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px]">
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px] lg:min-h-0">
         {/* 1. Blast Radius Containment Area */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -715,7 +715,7 @@ export default function DispatchGanttPanel({
                   加权延误与洗腔
                 </div>
                 <div className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
-                  +{Number(kpis.saved_tardiness_hours ?? 0).toFixed(1)} h
+                  省 {Number(kpis.saved_tardiness_hours ?? 0).toFixed(1)} h
                 </div>
                 <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
                   洗腔 {Number(kpis.baseline_setup_clean_count ?? 0)}→{Number(kpis.setup_clean_count ?? 0)} 次
@@ -970,7 +970,7 @@ export default function DispatchGanttPanel({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-extrabold">
                 <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-                <span>🛑 工艺红线硬拦截 (HTTP {constraintViolation.status || 422} · {constraintViolation.code || "constraint_violation"})</span>
+                <span>工艺红线硬拦截 (HTTP {constraintViolation.status || 422} · {constraintViolation.code || "constraint_violation"})</span>
               </div>
               {constraintViolation.violated_rule && (
                 <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-red-200/90 text-red-950 dark:bg-red-500/30 dark:text-red-100">
@@ -1107,7 +1107,7 @@ export default function DispatchGanttPanel({
                 className="py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 transition"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">✓ 批准签发围堵与改派单</span>
+                <span className="truncate">批准签发围堵与改派单</span>
               </button>
 
               <button
@@ -1117,7 +1117,7 @@ export default function DispatchGanttPanel({
                 className="py-2 px-2.5 rounded-lg border border-rose-300 dark:border-rose-500/50 bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition"
               >
                 <XCircle className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">✕ 驳回并登记避坑案例</span>
+                <span className="truncate">驳回并登记避坑案例</span>
               </button>
             </div>
           </div>

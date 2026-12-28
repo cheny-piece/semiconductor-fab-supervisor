@@ -1065,47 +1065,90 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
     }
 
 
-def _build_ocap_arbitration_query(
+_CONFLICT_SOP_ID_MAP = {
+    "CONFLICT_A_CONFOUNDER": "OCAP:SOP-24",
+    "CONFLICT_B_SUBTHRESHOLD": "OCAP:SOP-25",
+    "CONFLICT_C_COMPOSITE": "OCAP:SOP-26",
+}
+
+_CONFLICT_HINT_MAP = {
+    "CONFLICT_A_CONFOUNDER": "Conflict-A 路由混杂 假阳性 防误停腔 exclude_tools",
+    "CONFLICT_B_SUBTHRESHOLD": "Conflict-B 亚阈值漂移 3.5σ降阈复核 z_threshold_override",
+    "CONFLICT_C_COMPOSITE": "Conflict-C 复合缺陷 双根因解耦 Edge-Ring Scratch",
+}
+
+
+def _retrieve_contextual_ocap_sops(
     scored: Dict[str, Any],
     defect_pattern: str,
     conflict_type: Optional[str],
-) -> str:
-    """Build a targeted OCAP SOP retrieval query tailored to abstention, non-etch, composite, or etch roots."""
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Retrieve diverse, context-accurate OCAP SOPs (conflict/abstention SOP + physical fault SOPs) without cross-conflict bleed."""
     status = str(scored.get("status") or "")
-    if status == "escalated_human_council":
-        parts = [
-            "escalated_human_council abstain C_joint < 0.65 诚实弃权 升级人工专家委员会",
-            defect_pattern if defect_pattern and defect_pattern.lower() not in {"none", "unknown"} else "",
-            str(conflict_type or ""),
-        ]
-        return " ".join(p for p in parts if p)
+    c_key = str(conflict_type or "")
+    all_conflict_sops = set(_CONFLICT_SOP_ID_MAP.values())
+    allowed_conflict_sop = _CONFLICT_SOP_ID_MAP.get(c_key)
+    disallowed_conflict_sops = all_conflict_sops - ({allowed_conflict_sop} if allowed_conflict_sop else set())
 
+    def _keep(doc: Dict[str, Any], seen: set[str]) -> bool:
+        eid = str(doc.get("evidence_id") or "")
+        return bool(eid and eid not in seen and eid not in disallowed_conflict_sops)
+
+    merged: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    if status == "escalated_human_council":
+        abstain_q = " ".join(
+            p
+            for p in (
+                "escalated_human_council abstain C_joint < 0.65 诚实弃权 升级人工专家委员会",
+                defect_pattern if defect_pattern and defect_pattern.lower() not in {"none", "unknown"} else "",
+            )
+            if p
+        )
+        for doc in bridge_search_ocap_knowledge(abstain_q, mode="hybrid", top_k=top_k + 2):
+            if _keep(doc, seen_ids):
+                merged.append(doc)
+                seen_ids.add(str(doc["evidence_id"]))
+                if len(merged) >= top_k:
+                    break
+        return merged
+
+    # Slot 1: If a specific conflict (A/B/C) triggered, pull its exact arbitration SOP first
+    if c_key in _CONFLICT_HINT_MAP:
+        for doc in bridge_search_ocap_knowledge(_CONFLICT_HINT_MAP[c_key], mode="hybrid", top_k=3):
+            if str(doc.get("evidence_id") or "") == allowed_conflict_sop and _keep(doc, seen_ids):
+                merged.append(doc)
+                seen_ids.add(str(doc["evidence_id"]))
+                break
+
+    # Remaining slots: Retrieve physical subsystem / defect pattern / cross-process fault SOPs (without generic conflict keyword bleed)
     primary = scored.get("primary_root") or {}
     step_id = str(primary.get("step_id") or "ETCH_MAIN")
     sub = str(primary.get("primary_subsystem") or "")
     is_etch_root = is_etch_entity(step_id, str(primary.get("tool_id") or ""))
-
-    conflict_hint_map = {
-        "CONFLICT_A_CONFOUNDER": "Conflict-A 路由混杂 假阳性 防误停腔",
-        "CONFLICT_B_SUBTHRESHOLD": "Conflict-B 亚阈值漂移 3.5σ降阈复核",
-        "CONFLICT_C_COMPOSITE": "Conflict-C 复合缺陷 双根因解耦",
-    }
-    conflict_hint = conflict_hint_map.get(str(conflict_type or ""), str(conflict_type or ""))
-
     secondary_steps = [
         str(sec.get("step_id") or "")
         for sec in (scored.get("secondary_roots") or [])
         if isinstance(sec, dict) and sec.get("step_id")
     ]
-    ocap_query_parts = [
+    phys_query_parts = [
         step_id,
-        "" if sub == "non_etch_process" else sub,
+        "" if sub in {"", "none", "non_etch_process"} else sub,
         defect_pattern if defect_pattern and defect_pattern.lower() not in {"none", "unknown"} else "",
-        conflict_hint,
         " ".join(secondary_steps),
-        "OCAP 围堵 Hold Qual" if is_etch_root else "跨工序鉴别 围堵 Hold",
+        "OCAP 围堵 停腔 复机 Qual" if is_etch_root else "跨工序鉴别 围堵 Hold",
     ]
-    return " ".join(p for p in ocap_query_parts if p)
+    phys_query = " ".join(p for p in phys_query_parts if p)
+    for doc in bridge_search_ocap_knowledge(phys_query, mode="hybrid", top_k=top_k + 4):
+        if _keep(doc, seen_ids):
+            merged.append(doc)
+            seen_ids.add(str(doc["evidence_id"]))
+            if len(merged) >= top_k:
+                break
+
+    return merged
 
 
 async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
@@ -1133,9 +1176,8 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
         conflict_type=c_type,
     )
 
-    # Retrieve OCAP SOPs based on arbitration status, root subsystem / step, defect pattern, and conflict type
-    ocap_query = _build_ocap_arbitration_query(scored, defect_pattern=defect_pattern, conflict_type=c_type)
-    ocap_sops = bridge_search_ocap_knowledge(ocap_query, mode="hybrid", top_k=3)
+    # Retrieve OCAP SOPs based on arbitration status, conflict type, root subsystem / step, and defect pattern
+    ocap_sops = _retrieve_contextual_ocap_sops(scored, defect_pattern=defect_pattern, conflict_type=c_type, top_k=3)
 
     pitfalls = ctx.store.get_matching_pitfalls(
         scenario_id=state.get("scenario_id"),

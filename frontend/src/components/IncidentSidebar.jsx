@@ -60,6 +60,14 @@ const INCIDENT_STATUS_BADGE = {
     text: "已驳回",
     cls: "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300",
   },
+  awaiting_hitl: {
+    text: "待签批",
+    cls: "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300",
+  },
+  running: {
+    text: "会诊中",
+    cls: "bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300",
+  },
   fast_pass_normal: {
     text: "快路径",
     cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300",
@@ -244,7 +252,7 @@ export default function IncidentSidebar({
       </div>
 
       {/* 2. Scenario Card List */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2 min-h-[220px]">
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-2 min-h-[220px] lg:min-h-0">
         {scenariosLoading ? (
           <div className="py-8 text-center text-xs text-slate-500 animate-pulse">
             正在加载 24 组多智能体冲突评测场景...
@@ -355,7 +363,7 @@ export default function IncidentSidebar({
       </div>
 
       {/* 4. Bottom Mesh Heartbeat LEDs & Recent Incidents Replay */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0 bg-white dark:bg-slate-900">
+      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0 bg-white dark:bg-slate-900">
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
@@ -390,7 +398,7 @@ export default function IncidentSidebar({
               {(incidents || []).length} 条
             </span>
           </div>
-          <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+          <div className="max-h-24 overflow-y-auto space-y-1 pr-0.5">
             {(!incidents || incidents.length === 0) ? (
               <div className="text-[11px] text-slate-400 dark:text-slate-500 py-1.5 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded">
                 尚无历史会诊工单

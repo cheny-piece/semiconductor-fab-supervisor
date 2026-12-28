@@ -31,6 +31,7 @@ const SUBSYSTEM_LABELS = {
   esc_cooling: "静电卡盘背冷氦气 (ESC Cooling)",
   endpoint: "终点检测光学 (OES Endpoint)",
   non_etch_process: "非刻蚀工序 (Non-Etch)",
+  none: "全通道平稳",
 };
 
 const ROUTE_LABELS = {
@@ -131,19 +132,33 @@ function formatOcapAction(actionType) {
   return OCAP_ACTION_LABELS[key] || actionType || "标准规程";
 }
 
+function formatManualSnippet(snippet) {
+  let cleaned = String(snippet || "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  // Trim abrupt mid-sentence dangling fragments (e.g. "待检查项：核") to clean ellipsis
+  if (!/[。！？.!?)）】]$/.test(cleaned)) {
+    cleaned = cleaned.replace(/[，,、：:\s]+[^，,、：:。！？.!?\s]{1,3}$/, "") + "…";
+  }
+  return cleaned;
+}
+
 const CONFLICT_META = {
   CONFLICT_A_CONFOUNDER: {
-    title: "⚡ 冲突 A：路由统计混杂假阳性 (Confounding Routing False Positive)",
+    title: "冲突 A：路由统计混杂假阳性 (Confounding Routing False Positive)",
     badge: "混杂假阳性",
     desc: "YMS 共性统计指向高显著度刻蚀腔室，但 FDC 物理探针证实该腔室传感器平稳无异常。",
   },
   CONFLICT_B_SUBTHRESHOLD: {
-    title: "⚡ 冲突 B：默认高阈值漏检亚阈值早期漂移 (Sub-threshold Physical Drift)",
+    title: "冲突 B：默认高阈值漏检亚阈值早期漂移 (Sub-threshold Physical Drift)",
     badge: "亚阈值漏检",
     desc: "YMS 检出典型刻蚀空间缺陷图案，FDC 默认高门槛 (5.5σ) 未报警但存在中度偏移/单调爬坡。",
   },
   CONFLICT_C_COMPOSITE: {
-    title: "⚡ 冲突 C：跨工序复合双源缺陷叠加 (Composite Multi-Source Defects)",
+    title: "冲突 C：跨工序复合双源缺陷叠加 (Composite Multi-Source Defects)",
     badge: "复合双源叠加",
     desc: "晶圆呈现双机理空间复合图案，单靠刻蚀物理异常无法解释机械划伤或跨工段次生分量。",
   },
@@ -498,8 +513,13 @@ function FdcReportCard({ eventItem }) {
   const manualHits = Array.isArray(art.manual_hits) ? art.manual_hits : [];
   const evidenceItems = Array.isArray(art.evidence_items) ? art.evidence_items : [];
 
-  const rawSub = art.primary_subsystem || art.causal_roots?.[0] || "";
-  const subLabel = SUBSYSTEM_LABELS[rawSub] || rawSub || (isAnomaly ? "射频/等离子体" : "全通道平稳");
+  const rawSub = String(art.primary_subsystem || art.causal_roots?.[0] || "").trim();
+  const normalizedSub = rawSub.toLowerCase();
+  const subLabel =
+    SUBSYSTEM_LABELS[rawSub] ||
+    SUBSYSTEM_LABELS[normalizedSub] ||
+    (normalizedSub && normalizedSub !== "none" && normalizedSub !== "null" ? rawSub : "") ||
+    (isAnomaly ? "射频/等离子体" : "全通道平稳");
 
   return (
     <div className="rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-white dark:bg-slate-900 shadow-sm p-3 space-y-2.5">
@@ -637,7 +657,7 @@ function FdcReportCard({ eventItem }) {
               <span className="font-mono font-bold text-sky-800 dark:text-sky-300 mr-1.5">
                 [{mh.evidence_id}] {mh.title}:
               </span>
-              <span className="text-slate-700 dark:text-slate-300">{mh.snippet}</span>
+              <span className="text-slate-700 dark:text-slate-300">{formatManualSnippet(mh.snippet)}</span>
             </div>
           ))}
         </div>
@@ -666,7 +686,7 @@ function FdcReportCard({ eventItem }) {
 function ConflictDetectedBanner({ eventItem }) {
   const cType = eventItem.conflict_type || "CONFLICT_DETECTED";
   const meta = CONFLICT_META[cType] || {
-    title: `⚡ 跨 Agent 证据冲突触发 (${cType})`,
+    title: `跨 Agent 证据冲突触发 (${cType})`,
     badge: "证据冲突",
     desc: "Supervisor 确定性规则引擎捕获到跨工序统计与物理传感器证据矛盾。",
   };
@@ -1047,7 +1067,7 @@ export default function ArbitrationSwimlane({
       </div>
 
       {/* Swimlane Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px]">
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px] lg:min-h-0">
         {errorMsg && (
           <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />

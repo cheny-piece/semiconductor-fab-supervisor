@@ -248,6 +248,35 @@ def test_frontend_covers_all_score_breakdown_fields_ocap_actions_and_flywheel_la
     assert "NONE_OR_ALIGNED" in protocol_src
     assert "memoryFlywheel" in protocol_src
 
+    # 4. Desktop viewport 3-column scroll lock & UI polish guards (prevent 2500px stretched white voids & raw tokens)
+    app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+    sidebar_src = (REPO_ROOT / "frontend" / "src" / "components" / "IncidentSidebar.jsx").read_text(encoding="utf-8")
+    gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
+    assert "lg:h-screen" in app_src and "lg:grid-rows-[minmax(0,1fr)]" in app_src and "lg:min-h-0" in app_src
+    assert "awaiting_hitl" in sidebar_src
+    assert "none: \"全通道平稳\"" in swimlane_src
+    assert "formatManualSnippet" in swimlane_src
+    assert "省 {" in gantt_src
+
+
+def test_scen10_conflict_a_ocap_sops_exclude_conflicting_b_and_c_and_include_physical_fault(
+    api_client: TestClient,
+) -> None:
+    """Ensure Conflict-A consultations retrieve OCAP:SOP-24 + physical fault SOPs without Conflict-B/C bleed."""
+    resp = api_client.post(
+        "/api/supervisor/incidents/stream",
+        json={"scenario_id": "SCEN-10", "transport_mode": "snapshot"},
+    )
+    assert resp.status_code == 200
+    _, rec = parse_sse_stream(resp.text)
+    sops = [s["evidence_id"] for s in rec["arbitration"].get("ocap_sops") or []]
+    assert sops and sops[0] == "OCAP:SOP-24", f"Expected OCAP:SOP-24 first for Conflict-A, got {sops}"
+    assert "OCAP:SOP-25" not in sops, f"Conflict-B SOP-25 must not pollute Conflict-A results: {sops}"
+    assert "OCAP:SOP-26" not in sops, f"Conflict-C SOP-26 must not pollute Conflict-A results: {sops}"
+    assert any(eid in sops for eid in ("OCAP:SOP-08", "OCAP:SOP-02", "OCAP:SOP-18")), (
+        f"Expected physical fault/qual SOP alongside Conflict-A, got {sops}"
+    )
+
 
 # ---------------- Category 5: Write -> Read-Back Bad-Case Replay Flywheel ----------------
 

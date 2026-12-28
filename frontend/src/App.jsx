@@ -696,7 +696,7 @@ export default function App() {
     health?.rss_mb ?? observability?.rss_mb ?? observability?.memory?.rss_mb ?? null;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-hidden transition-colors">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-hidden transition-colors">
       <PipelineStatusBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -714,10 +714,10 @@ export default function App() {
       />
 
       {activeTab === "workbench" ? (
-        <main className="flex-1 p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:h-[calc(100vh-7.1rem)] lg:min-h-[640px]">
+        <main className="flex-1 lg:min-h-0 lg:overflow-hidden p-2.5 sm:p-3 max-w-[1920px] w-full mx-auto flex flex-col">
+          <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3">
             {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
-            <div className="lg:col-span-3 min-w-0 lg:h-full">
+            <div className="lg:col-span-3 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
               <IncidentSidebar
                 transportMode={transportMode}
                 onTransportModeChange={handleTransportModeChange}
@@ -740,7 +740,7 @@ export default function App() {
             </div>
 
             {/* Middle Column (4/12): Multi-Agent Evidence & Arbitration Swimlane */}
-            <div className="lg:col-span-4 min-w-0 lg:h-full">
+            <div className="lg:col-span-4 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
               <ArbitrationSwimlane
                 swimlaneEvents={swimlaneEvents}
                 arbitration={arbitration}
@@ -754,7 +754,7 @@ export default function App() {
             </div>
 
             {/* Right Column (5/12): Blast Radius + 6-Chamber Gantt + HITL Console */}
-            <div className="lg:col-span-5 min-w-0 lg:h-full">
+            <div className="lg:col-span-5 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
               <DispatchGanttPanel
                 incidentId={incidentId}
                 version={version}
@@ -783,7 +783,7 @@ export default function App() {
           </div>
         </main>
       ) : (
-        <main className="flex-1 overflow-y-auto">
+        <main className="flex-1 lg:min-h-0 overflow-y-auto">
           <ProtocolAndEvalView
             supervisorCard={supervisorCard}
             mesh={mesh}
