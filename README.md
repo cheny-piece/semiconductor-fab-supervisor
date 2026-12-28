@@ -55,7 +55,7 @@ flowchart TB
    - 服务端三级 RBAC（`viewer` / `approver` / `admin`）、`DEMO_PROTECT_DELETE=1` 演示保护、不可变 `audit_events` 审计表与原子每日配额熔断；人工驳回工单自动生成 `PITFALL-*` 警示并导出 `/api/evals/bad-cases.jsonl` 回流后续会诊。
 6. **五域统一单页应用 + 轻量化双传输部署（零重型深度学习运行时驻留）**：
    - 将 **总控仲裁 / YMS 良率台 / FDC 波形台 / 三合一知识与案例中心 / 协议与评测看板** 收编至 `/fab/` 单一 SPA（`React.lazy` 按需分包 + Keep-Alive 状态保活 + 全局上下文条联动），通过严格白名单轻量 BFF（RBAC 写门禁 + 4MB 载荷上限 + Keep-Alive 连接池 + 波形数据清洗）安全反代 `:8002` 与 `:8001`。
-   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态 RSS **`47.80 MB`**，ECS 线上五域遍历后常驻约 `80 MB`（安全水位 `<= 128 MB`，容器硬限 `256 MB`）。
+   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态内存 **`31.00 MB`**，ECS 线上五域遍历后 systemd `cgroup MemoryCurrent` 约 `66 MB`（进程映射 `VmRSS` 约 `92 MB`，`/health` 与 `/api/observability` 双口径透明上报，均远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）。
 
 ---
 
@@ -64,9 +64,9 @@ flowchart TB
 ### L1. OCAP 混合检索消融（25 条域内含口语同义提问 + 10 条域外/注入硬负例）
 | 模式 | Hit@1 | Recall@3 | MRR@5 | 域外硬负例拒检 | P50 耗时 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `bm25` | 96.0% | 96.0% | 0.9600 | 10/10 (100.0%) | 0.20 ms |
-| `dense`（112 维 SVD-LSA） | 88.0% | 96.0% | 0.9133 | 10/10 (100.0%) | 0.14 ms |
-| **`hybrid`（RRF + 低分门控）** | **96.0%** | **96.0%** | **0.9600** | **10/10 (100.0%)** | **0.32 ms** |
+| `bm25` | 96.0% | 96.0% | 0.9600 | 10/10 (100.0%) | 0.61 ms |
+| `dense`（112 维 SVD-LSA） | 88.0% | 96.0% | 0.9133 | 10/10 (100.0%) | 0.54 ms |
+| **`hybrid`（RRF + 低分门控）** | **96.0%** | **96.0%** | **0.9600** | **10/10 (100.0%)** | **0.76 ms** |
 
 ### L2. Multi-Agent 架构消融（24 个真实 LAM 9600 + WM-811K 录制场景）
 | 架构模式 | Top-1 命中率 | 误停好刻蚀腔室 | 误停降幅 vs 静态 Bridge | 零幻觉引用率 |
@@ -75,16 +75,17 @@ flowchart TB
 | Mode B：单轮静态 Bridge（Z=5.5） | 19/24 (79.2%) | 2 次 (8.3%) | 基线 | — |
 | **Mode C：Full A2A Supervisor + 有界反查仲裁** | **24/24 (100.0%)** | **0 次 (0.0%)** | **`-100.0%`** | **24/24 (100.0%)** |
 
-### L3. `OR-Tools` CP-SAT 排程收益（vs 工厂规则派工 Greedy EDD，12 三档场景 + 5 对抗指令）
-- **求解可行/最优率**：`12/12`（求解 `P50 = 92.61 ms`，**`P95 = 130.82 ms`**，满足 `< 150 ms` 门禁）
-- **平均 Hot Lot 延误**：`392.1 min`（Greedy EDD 基线）→ **`87.5 min`**（CP-SAT 全局前瞻），**降幅 `-77.68%`**（总加权延误 `-78.63%`）
-- **Q-Time 报废抢救与洗腔优化**：抢救 **`36` 批 / `900` 片** Q-Time 晶圆（`40 → 4` 超期），累计减少 **`41` 次** Seasoning 洗腔
+### L3. 单线程 `OR-Tools` CP-SAT 排程收益（vs Greedy EDD，12 三档场景 + 5 对抗指令）
+- **求解可行/最优率**：`12/12`（求解 `P50 = 77.57 ms`，**`P95 = 112.26 ms`**，远优于 `< 150 ms` 门禁）
+- **平均 Hot Lot 延误**：`392.1 min`（Greedy EDD 基线）→ **`72.9 min`**（单线程 CP-SAT 全局前瞻），**降幅 `-81.40%`**（总加权延误 `-77.88%`）
+- **Q-Time 报废抢救与洗腔优化**：抢救 **`37` 批 / `925` 片** Q-Time 晶圆（`40 → 3` 超期），累计减少 **`52` 次** Seasoning 洗腔
 - **违规/越权约束硬拦截率**：**`5/5 (100.0%)`**
 
-### L4. 混沌断连降级与并发内存压测
+### L4. 混沌断连降级、BFF+CP-SAT 混合并发与双口径内存遥测
 - **下游 FDC 宕机安全降级**：**`3/3 (100.0%)`**（0 崩溃、0 盲目自动停腔）
-- **12 并发 60 混合请求**：**错误率 `0.0%`**，`QPS = 25.14`，`P50 = 23.48 ms`
-- **稳态进程常驻内存 RSS**：**`47.80 MB`**（远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）
+- **12 并发 60 核心混合请求**：**错误率 `0.0%`**，`QPS = 36.57`，`P50 = 30.98 ms`，`P95 = 1067.01 ms`
+- **12 并发 48 请求 BFF+CP-SAT 混合压测**：**错误率 `0.0%`**，`QPS = 52.37`，`P50 = 6.27 ms`，`P95 = 536.82 ms`（BFF 代理 `P95 = 2.01 ms`，Keep-Alive 连接池复用 `1` 客户端零泄漏）
+- **稳态内存水位**：离线压测有效内存 **`31.00 MB`**；2GB ECS 线上五域遍历后 `cgroup MemoryCurrent ≈ 66 MB` / 进程 `VmRSS ≈ 92 MB`（远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）
 
 ---
 
@@ -98,7 +99,7 @@ python -m venv .venv
 cd frontend; npm install; npm run build; cd ..
 .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8003
 ```
-访问 **`http://127.0.0.1:8003`** 即可使用三栏工业总控工作台与 A2A/MCP 协议观测看板。
+访问 **`http://127.0.0.1:8003`** 即可使用五域统一 SPA（方案 A 顶部 5 步活体因果主轴 + 宽屏聚焦舞台、YMS/FDC 专家台、知识与案例中心及协议与评测看板）。
 
 ### 2. 三服务全链路 `live` 实时联调模式（`:8001 + :8002 + :8003`）
 1. 启动 `semiconductor-fdc-agent`（端口 `8001`，已挂载 `app/a2a_router.py`）；
@@ -110,12 +111,9 @@ cd frontend; npm install; npm run build; cd ..
 docker compose up -d --build
 ```
 
-### 4. 运行全部测试、四维评测与飞轮回放
+### 4. 运行全部回归测试（160 项）、四维评测与飞轮回放
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m scripts.eval_ocap_rag
-.\.venv\Scripts\python.exe -m scripts.eval_multi_agent_ablation
-.\.venv\Scripts\python.exe -m scripts.eval_dispatch_ortools
-.\.venv\Scripts\python.exe -m scripts.load_and_chaos_test
+.\.venv\Scripts\python.exe -m scripts.run_all_evals --sync-config
 .\.venv\Scripts\python.exe -m scripts.replay_bad_cases
 ```

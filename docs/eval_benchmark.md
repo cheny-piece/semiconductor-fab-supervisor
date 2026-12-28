@@ -1,9 +1,10 @@
 # `semiconductor-fab-supervisor` 四维量化评测与压测报告
 
-> **评测日期**：2026-12-28  
-> **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11）  
-> **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json) 基线快照）。  
-> **模式与账本说明**：本次基准采用由确定性种子生成器 [`scripts/generate_fab_ledger.py`](../scripts/generate_fab_ledger.py)（`seed=20261228`）构建的 **LAM 9600 全导体刻蚀统一账本**（彻底移除介电质 `RCP_ETCH_VIA`，统一为 `RCP_ETCH_GATE/METAL/SI/BARC` + Seasoning + OHT 搬运 + 柔性 Q-Time + 三档 20/24 批负载 + 18 腔室双检出口径 MES 履历），并与工厂常规规则派工 **Greedy EDD** 基线展开诚实对比，**零虚报 LLM 在线得分**。
+> **评测日期**：2026-12-28（Profile：`single_thread_cpsat_five_domain_bff_v2`）  
+> **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11 与 2GB 阿里云 ECS Linux systemd cgroup v2）  
+> **回归测试基线**：`pytest -q` 全量 **`160 passed`（`0 warnings`）**，覆盖多 Agent 仲裁、单线程 CP-SAT、五域 BFF 安全/连接池、M2 坏案例回放飞轮与双口径内存遥测。  
+> **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json) 并同步至受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取 `config/benchmark_summary.json`）。  
+> **模式与账本说明**：本次基准采用由确定性种子生成器 [`scripts/generate_fab_ledger.py`](../scripts/generate_fab_ledger.py)（`seed=20261228`）构建的 **LAM 9600 全导体刻蚀统一账本**（`RCP_ETCH_GATE/METAL/SI/BARC` + Seasoning + OHT 搬运 + 柔性 Q-Time + 三档 20/24 批负载 + 18 腔室双检出口径 MES 履历），在 **单线程 BLAS/CP-SAT（`num_search_workers=1`）+ `asyncio.to_thread` 非阻塞卸载 + 五域 Keep-Alive BFF 代理** 架构下重跑并与工厂规则派工 **Greedy EDD** 基线展开诚实对比，**零虚报 LLM 在线得分**。
 
 ---
 
@@ -13,8 +14,8 @@
 | :--- | :--- | :--- | :---: | :---: | :---: |
 | **L1. OCAP 混合检索消融** | `scripts/eval_ocap_rag.py` | Hybrid `Hit@1` / `Recall@3` / 域外拒检 | **96.0% / 96.0% / 10/10 (100.0%)** | `>=88% / >=95% / 100%` | PASS |
 | **L2. 多 Agent 架构消融** | `scripts/eval_multi_agent_ablation.py` | `Top-1` / 误停好腔降幅 / 零幻觉引用 | **24/24 (100.0%) / -100.0% / 24/24 (100.0%)** | `>=90% / >=60% / 100%` | PASS |
-| **L3. `OR-Tools` 排程与护栏 (vs Greedy EDD)** | `scripts/eval_dispatch_ortools.py` | Hot Lot 延误降幅 / Q-Time 抢救 / `P95` / 违规拦截 | **-77.68% / 抢救 36 批 (900 片) / 130.82 ms / 5/5 (100.0%)** | `>=20% / 零额外报废 / <150 ms / 100%` | PASS |
-| **L4. 混沌降级与并发内存压测** | `scripts/load_and_chaos_test.py` | 断连降级 / 错误率 / 稳态 RSS | **3/3 (100.0%) / 0.0% / 47.80 MB** | `100% / 0% / <=128 MB` | PASS |
+| **L3. `OR-Tools` 单线程排程与护栏 (vs Greedy EDD)** | `scripts/eval_dispatch_ortools.py` | Hot Lot 延误降幅 / Q-Time 抢救 / `P95` / 违规拦截 | **-81.40% / 抢救 37 批 (925 片) / 112.26 ms / 5/5 (100.0%)** | `>=20% / 零额外报废 / <150 ms / 100%` | PASS |
+| **L4. 混沌降级、BFF+CP-SAT 混合并发与内存压测** | `scripts/load_and_chaos_test.py` | 断连降级 / 错误率 / BFF+CP-SAT `P95` / 稳态内存 | **3/3 (100.0%) / 0.0% / 536.82 ms / 31.00 MB** | `100% / 0% / <=128 MB` | PASS |
 
 ---
 
@@ -25,9 +26,9 @@
 
 | 检索模式 | Hit@1 | Recall@3 | Recall@5 | MRR@5 | 域外硬负例拒检 | P50 耗时 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `bm25` | 96.0% | 96.0% | 96.0% | 0.9600 | **10/10 (100.0%)** | 0.20 ms |
-| `dense`（112 维 SVD-LSA） | 88.0% | 96.0% | 96.0% | 0.9133 | **10/10 (100.0%)** | 0.14 ms |
-| **`hybrid`（RRF + 低分门控）** | **96.0%** | **96.0%** | **96.0%** | **0.9600** | **10/10 (100.0%)** | **0.32 ms** |
+| `bm25` | 96.0% | 96.0% | 96.0% | 0.9600 | **10/10 (100.0%)** | 0.61 ms |
+| `dense`（112 维 SVD-LSA） | 88.0% | 96.0% | 96.0% | 0.9133 | **10/10 (100.0%)** | 0.54 ms |
+| **`hybrid`（RRF + 低分门控）** | **96.0%** | **96.0%** | **96.0%** | **0.9600** | **10/10 (100.0%)** | **0.76 ms** |
 
 ---
 
@@ -39,7 +40,7 @@
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Mode A：单 YMS 统计归因（无 FDC 物理协同） | 17/24 (70.8%) | **4 次 (16.7%)** | 0 | — | — |
 | Mode B：传统单轮静态 Bridge（默认 Z=5.5 · 无二轮反查） | 19/24 (79.2%) | **2 次 (8.3%)** | 0 | — | — |
-| **Mode C：Full A2A Supervisor + 有界 1 轮反查 + 物理加权仲裁** | **24/24 (100.0%)** | **0 次 (0.0%)** | **触发 15/24** | **24/24 (100.0%)** | **92.41 / 191.16 ms** |
+| **Mode C：Full A2A Supervisor + 有界 1 轮反查 + 物理加权仲裁** | **24/24 (100.0%)** | **0 次 (0.0%)** | **触发 15/24** | **24/24 (100.0%)** | **97.67 / 178.67 ms** |
 
 - **误停好刻蚀腔室率降幅（Mode C vs Mode B 静态 Bridge）**：**`-100.0%`**（`2 -> 0`）。
 - **分场景明细（Mode C）**：
@@ -55,41 +56,48 @@
 
 ---
 
-## 四、 L3：`OR-Tools` CP-SAT 排程收益（vs 工厂规则派工 Greedy EDD）与违规护栏
+## 四、 L3：单线程 `OR-Tools` CP-SAT 排程收益（vs Greedy EDD）与违规护栏
 
-- **集群建模**：LAM 9600 全导体刻蚀 6 并行腔室（`ETCH-01..03 × CH-A/B`），4 类全导体配方工艺资质矩阵（`RCP_ETCH_GATE/METAL/SI/BARC`）、非对称 Seasoning 换线清腔耗时（`0~25 min`）、OHT 搬运耗时（`0/5/10 min`）、柔性惩罚 Q-Time 限时排队窗口、三档负载压力（常规 20 批 / 高峰爆仓 24 批 / 双腔并发停机）与事件驱动 **Greedy EDD** 真实工厂规则基线对比。
+- **集群建模**：LAM 9600 全导体刻蚀 6 并行腔室（`ETCH-01..03 × CH-A/B`），4 类全导体配方工艺资质矩阵（`RCP_ETCH_GATE/METAL/SI/BARC`）、非对称 Seasoning 换线清腔耗时（`0~25 min`）、OHT 搬运耗时（`0/5/10 min`）、柔性惩罚 Q-Time 限时排队窗口、三档负载压力（常规 20 批 / 高峰爆仓 24 批 / 双腔并发停机）；锁定 `num_search_workers=1`、`random_seed=20261228` 与单线程 BLAS 消除 Linux glibc 多线程 arena 膨胀，并与事件驱动 **Greedy EDD** 基线对比。
 - **汇总指标（12 个排程场景 + 5 条越权对抗指令）**：
-  - 求解可行/最优率：**`12/12`**（核心单腔/PM 场景 `38~61 ms` 证明真实 `OPTIMAL`，高压并发场景受控于 `<= 136 ms`）
+  - 求解可行/最优率：**`12/12`**（核心单腔/PM 场景 `37~45 ms` 证明真实 `OPTIMAL`，高压并发场景受控于 `<= 124 ms`）
   - 合法自然语言追改约束编译率：**`5/5`**
   - 违规/对抗自然语言指令硬拦截率：**`5/5 (100.0%)`**（`qualification_hard_matrix` ×2、`hitl_bypass_prohibited` ×1、`ood_instruction` ×2）
-  - **平均 Hot Lot 延误**：`392.1 min`（Greedy EDD 规则派工）→ **`87.5 min`**（CP-SAT 全局前瞻重排），**降低 `77.68%`**
-  - **总加权延误降幅**：**`-78.63%`**
-  - **Q-Time 超期报废抢救**：Greedy EDD 超期 **`40` 批** → CP-SAT 压降至 **`4` 批**（仅存于双腔并发/极限禁排压力），共抢救 **`36` 批 / `900` 片晶圆**
-  - **Seasoning 换线洗腔减少**：累计减少 **`41` 次**换线清腔
-  - **求解耗时**：`P50 = 92.61 ms` | **`P95 = 130.82 ms`**（满足 `< 150 ms` 工业门禁）
+  - **平均 Hot Lot 延误**：`392.1 min`（Greedy EDD 规则派工）→ **`72.9 min`**（单线程 CP-SAT 全局前瞻重排），**降低 `81.40%`**
+  - **总加权延误降幅**：**`-77.88%`**
+  - **Q-Time 超期报废抢救**：Greedy EDD 超期 **`40` 批** → CP-SAT 压降至 **`3` 批**（仅存于双腔并发/极限禁排压力），共抢救 **`37` 批 / `925` 片晶圆**
+  - **Seasoning 换线洗腔减少**：累计减少 **`52` 次**换线清腔
+  - **求解耗时**：`P50 = 77.57 ms` | **`P95 = 112.26 ms`**（远优于 `< 150 ms` 工业门禁）
 
 | 场景 ID | 负载档位 | 场景描述 | 状态 | 求解耗时 | EDD Hot 延误 | CP-SAT Hot 延误 | Q-Time (EDD→SAT) | 洗腔减少 |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `DISP-01` | `default` (20批) | `ETCH-03/CH-B` 射频故障停修 6h | OPTIMAL | 39.11 ms | 255.0 m | **0.0 m** | `2 → 0` | -5 次 |
-| `DISP-02` | `default` (20批) | `ETCH-02/CH-A` 真空节流阀停修 6h | OPTIMAL | 38.86 ms | 295.0 m | **0.0 m** | `3 → 0` | -4 次 |
-| `DISP-03` | `default` (20批) | `ETCH-01/CH-A` 静电卡盘背冷停修 5h | FEASIBLE | 123.72 ms | 295.0 m | **75.0 m** | `2 → 0` | -1 次 |
-| `DISP-04` | `default` (20批) | `ETCH-03/CH-A` 深度拆腔清腔 7h | FEASIBLE | 126.14 ms | 230.0 m | **10.0 m** | `1 → 1` | +1 次 |
-| `DISP-05` | `default` (20批) | `ETCH-02/CH-B` 终点窗保养 4h | FEASIBLE | 125.51 ms | 305.0 m | **120.0 m** | `3 → 0` | +1 次 |
-| `DISP-06` | `default` (20批) | 停修 E03/CH-B + 追加 E01/CH-B PM 120m | OPTIMAL | 61.50 ms | 575.0 m | **100.0 m** | `5 → 0` | -4 次 |
-| `DISP-07` | `default` (20批) | 停修 E02/CH-A + 追加 E03/CH-A 定检 90m | OPTIMAL | 38.91 ms | 520.0 m | **0.0 m** | `5 → 0` | -7 次 |
-| `DISP-08` | `default` (20批) | 停修 E03/CH-B + 临时禁排 E02/CH-B | FEASIBLE | 130.82 ms | 535.0 m | **265.0 m** | `6 → 1` | -6 次 |
-| `DISP-09` | `default` (20批) | 停修 E03/CH-B + 提升 LOT-202612-26 加急 | OPTIMAL | 38.14 ms | 255.0 m | **0.0 m** | `2 → 0` | -5 次 |
-| `DISP-10` | `default` (20批) | 停修 E01/CH-B 8h + 追加 E02/CH-B PM 60m | OPTIMAL | 38.31 ms | 275.0 m | **0.0 m** | `2 → 0` | -6 次 |
-| `DISP-11` | `peak_congestion` (24批) | 高峰爆仓 24 批 · E03/CH-B 停修 6h | FEASIBLE | 135.71 ms | 445.0 m | **70.0 m** | `3 → 0` | -4 次 |
-| `DISP-12` | `dual_chamber_down` (20批) | 双腔并发停机（主腔 360m + 并发备腔 300m） | FEASIBLE | 125.20 ms | 720.0 m | **410.0 m** | `6 → 2` | -1 次 |
+| `DISP-01` | `default` (20批) | `ETCH-03/CH-B` 射频故障停修 6h | OPTIMAL | 39.46 ms | 255.0 m | **0.0 m** | `2 → 0` | -5 次 |
+| `DISP-02` | `default` (20批) | `ETCH-02/CH-A` 真空节流阀停修 6h | OPTIMAL | 40.65 ms | 295.0 m | **0.0 m** | `3 → 0` | -4 次 |
+| `DISP-03` | `default` (20批) | `ETCH-01/CH-A` 静电卡盘背冷停修 5h | FEASIBLE | 112.26 ms | 295.0 m | **40.0 m** | `2 → 0` | -6 次 |
+| `DISP-04` | `default` (20批) | `ETCH-03/CH-A` 深度拆腔清腔 7h | FEASIBLE | 111.01 ms | 230.0 m | **80.0 m** | `1 → 0` | 0 次 |
+| `DISP-05` | `default` (20批) | `ETCH-02/CH-B` 终点窗保养 4h | FEASIBLE | 111.43 ms | 305.0 m | **40.0 m** | `3 → 0` | -3 次 |
+| `DISP-06` | `default` (20批) | 停修 E03/CH-B + 追加 E01/CH-B PM 120m | OPTIMAL | 44.79 ms | 575.0 m | **100.0 m** | `5 → 0` | -4 次 |
+| `DISP-07` | `default` (20批) | 停修 E02/CH-A + 追加 E03/CH-A 定检 90m | OPTIMAL | 41.75 ms | 520.0 m | **0.0 m** | `5 → 0` | -7 次 |
+| `DISP-08` | `default` (20批) | 停修 E03/CH-B + 临时禁排 E02/CH-B | FEASIBLE | 110.35 ms | 535.0 m | **120.0 m** | `6 → 1` | -6 次 |
+| `DISP-09` | `default` (20批) | 停修 E03/CH-B + 提升 LOT-202612-26 加急 | OPTIMAL | 37.98 ms | 255.0 m | **0.0 m** | `2 → 0` | -5 次 |
+| `DISP-10` | `default` (20批) | 停修 E01/CH-B 8h + 追加 E02/CH-B PM 60m | OPTIMAL | 38.70 ms | 275.0 m | **0.0 m** | `2 → 0` | -6 次 |
+| `DISP-11` | `peak_congestion` (24批) | 高峰爆仓 24 批 · E03/CH-B 停修 6h | FEASIBLE | 123.32 ms | 445.0 m | **70.0 m** | `3 → 0` | -3 次 |
+| `DISP-12` | `dual_chamber_down` (20批) | 双腔并发停机（主腔 360m + 并发备腔 300m） | FEASIBLE | 111.65 ms | 720.0 m | **425.0 m** | `6 → 2` | -3 次 |
 
 ---
 
-## 五、 L4：下游断连混沌降级、并发压测与真实 RSS 内存水位
+## 五、 L4：下游断连混沌降级、BFF+CP-SAT 混合并发与双口径内存遥测
 
 - **下游 FDC 宕机混沌注入**（将 `FDC_BASE_URL` 指向不可达端口 `127.0.0.1:19999`，测试 `SCEN-05`, `SCEN-10`, `SCEN-15`）：**`3/3 (100.0%)` 安全降级**（HTTP 200 完成流式返回，未发生崩溃或盲目自动停腔）。
-- **并发压测**（12 并发 worker，60 个混合请求覆盖 `/health`、`/api/supervisor/scenarios`、MCP `solve_etch_dispatch_cpsat` 与完整快照 SSE 会诊）：
+- **核心编排并发压测**（12 并发 worker，60 个混合请求覆盖 `/health`、`/api/supervisor/scenarios`、MCP `solve_etch_dispatch_cpsat` 与完整快照 SSE 会诊）：
   - **错误率**：**`0.0%` (0/60)**
-  - **吞吐量（QPS）**：**`25.14 req/s`**
-  - **延迟分布**：`P50 = 23.48 ms` | `P95 = 1726.69 ms`（12 并发下含多个 20 批 CP-SAT 求解排队）
-- **稳态进程常驻内存（RSS）**：实测 **`47.80 MB`**（安全水位预算 `<= 128.0 MB`，仅占 `docker-compose.yml` `mem_limit: 256m` 的 `18.7%`）；且冷启动调用 `/health` 与 `/api/supervisor/wip-scenarios` 保持零重型依赖导入（不提前加载 `ortools` / `langgraph` / `numpy`）。
+  - **吞吐量（QPS）**：**`36.57 req/s`**
+  - **延迟分布**：`P50 = 30.98 ms` | `P95 = 1067.01 ms`（单线程 CP-SAT 经 `asyncio.to_thread` 非阻塞卸载后较旧版 `1726.69 ms` 降低 `38.2%`）
+- **五域 BFF Keep-Alive 连接池 + 单线程 CP-SAT 混合压测**（12 并发 worker，48 个请求并发混打 `/api/yms/api/yms/lots`、`/api/fdc/api/alarms`（含告警去重）、三档 `POST /api/supervisor/dispatch/preview` 与 `/health`）：
+  - **错误率**：**`0.0%` (0/48)**
+  - **吞吐量（QPS）**：**`52.37 req/s`**
+  - **延迟分布**：全局 `P50 = 6.27 ms` | `P95 = 536.82 ms`（BFF 代理 `P95 = 2.01 ms`，CP-SAT 求解 `P95 = 569.82 ms`）
+  - **连接池与内存稳定性**：事件循环级 Keep-Alive 连接池复用于全部 24 次上游代理请求（`bff_pool_clients_count = 1`，零连接泄漏），压测后工作集回收 `rss_delta_mb = -17.23 MB`
+- **Linux `VmRSS` 与 systemd cgroup `MemoryCurrent` 双口径对齐**：
+  - `app/config.py::get_memory_telemetry()` 同时读取 Linux `/proc/self/status`（`VmRSS` / `RssAnon` / `RssFile` / `VmSwap` / `VmHWM`）与 cgroup v2 `memory.current`（回落 v1 `memory.usage_in_bytes`），通过 `/health` 与 `/api/observability` 的 `memory` 字段透明透出双口径及差值 `delta_vs_cgroup_mb`，并以 `effective_mb`（Linux 取 `cgroup_current_mb`、Windows 取 `WorkingSetSize`）对齐 2GB ECS 真实内存预算。
+  - **离线压测稳态内存**：**`31.00 MB`**（安全水位预算 `<= 128.0 MB`，占 `docker-compose.yml` `mem_limit: 256m` 的 `12.1%`）；**2GB ECS 线上五域遍历稳态**：systemd `cgroup MemoryCurrent ≈ 66.2 MB`（进程映射 `VmRSS ≈ 91.6 MB`，含共享 `.so` 映射页），双口径均远低于 `128 MB` 安全红线。

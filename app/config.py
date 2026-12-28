@@ -51,47 +51,265 @@ def _resolve_path(raw: Optional[str], default_rel: str) -> Path:
     return p if p.is_absolute() else (BASE_DIR / p)
 
 
-def get_process_rss_mb() -> float:
-    """Zero-third-party-dependency cross-platform resident memory (RSS) reader in MB."""
-    if sys.platform.startswith("win"):
-        class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-            _fields_ = [
-                ("cb", wintypes.DWORD),
-                ("PageFaultCount", wintypes.DWORD),
-                ("PeakWorkingSetSize", ctypes.c_size_t),
-                ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t),
-                ("PeakPagefileUsage", ctypes.c_size_t),
-            ]
-
-        counters = _PROCESS_MEMORY_COUNTERS()
-        counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GetCurrentProcess.restype = ctypes.c_void_p
-        handle = ctypes.c_void_p(k32.GetCurrentProcess())
-
-        psapi = ctypes.WinDLL("psapi", use_last_error=True)
-        get_mem = psapi.GetProcessMemoryInfo
-        get_mem.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD]
-        get_mem.restype = wintypes.BOOL
-        ok = get_mem(handle, ctypes.byref(counters), counters.cb)
-        if ok:
-            return round(float(counters.WorkingSetSize) / (1024.0 * 1024.0), 2)
-
-    status_file = Path("/proc/self/status")
-    if status_file.is_file():
-        try:
-            for line in status_file.read_text(encoding="utf-8").splitlines():
-                if line.startswith("VmRSS:"):
+def _read_linux_proc_status_kb(status_path: Path = Path("/proc/self/status")) -> dict[str, float]:
+    """Parse Linux /proc/self/status memory fields (in KiB) without external dependencies."""
+    fields: dict[str, float] = {}
+    if not status_path.is_file():
+        return fields
+    wanted = {"VmRSS:", "RssAnon:", "RssFile:", "VmSwap:", "VmHWM:"}
+    try:
+        for line in status_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            for key in wanted:
+                if line.startswith(key):
                     parts = line.split()
                     if len(parts) >= 2:
-                        return round(float(parts[1]) / 1024.0, 2)
-        except OSError:
-            pass
+                        try:
+                            fields[key[:-1]] = float(parts[1])
+                        except ValueError:
+                            pass
+                    break
+    except OSError:
+        pass
+    return fields
+
+
+def _parse_cgroup_bytes(raw_text: str) -> Optional[float]:
+    val = raw_text.strip().lower()
+    if not val or val == "max":
+        return None
+    try:
+        num = int(val)
+    except ValueError:
+        return None
+    # Ignore negative values or Linux cgroup v1 unlimited sentinel (~PAGE_COUNTER_MAX >= 1 PiB)
+    if num < 0 or num >= (1 << 50):
+        return None
+    return round(float(num) / (1024.0 * 1024.0), 2)
+
+
+def _read_linux_cgroup_memory_mb(
+    cgroup_file: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> dict[str, Any]:
+    """Read Linux systemd/container cgroup v2 (or v1) MemoryCurrent and limit in MiB."""
+    out: dict[str, Any] = {
+        "cgroup_version": None,
+        "cgroup_current_mb": None,
+        "cgroup_limit_mb": None,
+    }
+    if not cgroup_file.is_file() or not cgroup_root.exists():
+        return out
+
+    try:
+        lines = cgroup_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return out
+
+    v2_rel: Optional[str] = None
+    v1_mem_rel: Optional[str] = None
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        hierarchy_id, controllers, path_part = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if hierarchy_id == "0" and controllers == "":
+            v2_rel = path_part.lstrip("/")
+        elif "memory" in [c.strip() for c in controllers.split(",") if c.strip()]:
+            v1_mem_rel = path_part.lstrip("/")
+
+    # Try cgroup v2 first (modern systemd / Alibaba Cloud Linux / Ubuntu 22.04+)
+    if v2_rel is not None:
+        candidates = [cgroup_root / v2_rel] if v2_rel else []
+        candidates.append(cgroup_root)
+        for cg_dir in candidates:
+            cur_file = cg_dir / "memory.current"
+            if not cur_file.is_file():
+                continue
+            try:
+                cur_mb = _parse_cgroup_bytes(cur_file.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                cur_mb = None
+            if cur_mb is None:
+                continue
+            limit_mb: Optional[float] = None
+            for lim_name in ("memory.high", "memory.max"):
+                lim_file = cg_dir / lim_name
+                if lim_file.is_file():
+                    try:
+                        parsed_lim = _parse_cgroup_bytes(lim_file.read_text(encoding="utf-8", errors="ignore"))
+                    except OSError:
+                        parsed_lim = None
+                    if parsed_lim is not None and (limit_mb is None or parsed_lim < limit_mb):
+                        limit_mb = parsed_lim
+            out["cgroup_version"] = "v2"
+            out["cgroup_current_mb"] = cur_mb
+            out["cgroup_limit_mb"] = limit_mb
+            return out
+
+    # Fallback to cgroup v1
+    if v1_mem_rel is not None:
+        mem_root = cgroup_root / "memory"
+        candidates = [mem_root / v1_mem_rel] if v1_mem_rel else []
+        candidates.append(mem_root)
+        for cg_dir in candidates:
+            cur_file = cg_dir / "memory.usage_in_bytes"
+            if not cur_file.is_file():
+                continue
+            try:
+                cur_mb = _parse_cgroup_bytes(cur_file.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                cur_mb = None
+            if cur_mb is None:
+                continue
+            limit_mb = None
+            lim_file = cg_dir / "memory.limit_in_bytes"
+            if lim_file.is_file():
+                try:
+                    limit_mb = _parse_cgroup_bytes(lim_file.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    limit_mb = None
+            out["cgroup_version"] = "v1"
+            out["cgroup_current_mb"] = cur_mb
+            out["cgroup_limit_mb"] = limit_mb
+            return out
+
+    return out
+
+
+def _read_windows_memory_mb() -> Optional[dict[str, float]]:
+    if not sys.platform.startswith("win"):
+        return None
+
+    class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    counters = _PROCESS_MEMORY_COUNTERS()
+    counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(k32.GetCurrentProcess())
+
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    get_mem = psapi.GetProcessMemoryInfo
+    get_mem.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD]
+    get_mem.restype = wintypes.BOOL
+    ok = get_mem(handle, ctypes.byref(counters), counters.cb)
+    if not ok:
+        return None
+    mib = 1024.0 * 1024.0
+    return {
+        "rss_mb": round(float(counters.WorkingSetSize) / mib, 2),
+        "vm_hwm_mb": round(float(counters.PeakWorkingSetSize) / mib, 2),
+        "rss_anon_mb": round(float(counters.PagefileUsage) / mib, 2),
+    }
+
+
+def get_memory_telemetry(
+    *,
+    rss_budget_mb: Optional[float] = None,
+    container_mem_limit_mb: Optional[float] = None,
+    proc_status_path: Path = Path("/proc/self/status"),
+    proc_cgroup_path: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> dict[str, Any]:
+    """Return aligned cross-platform process RSS and Linux cgroup MemoryCurrent telemetry (in MiB)."""
+    budget = float(rss_budget_mb if rss_budget_mb is not None else _as_float(os.getenv("RSS_BUDGET_MB"), 128.0))
+    hard_limit = float(
+        container_mem_limit_mb
+        if container_mem_limit_mb is not None
+        else _as_float(os.getenv("CONTAINER_MEM_LIMIT_MB"), 256.0)
+    )
+
+    rss_mb = 0.0
+    rss_anon_mb: Optional[float] = None
+    rss_file_mb: Optional[float] = None
+    vm_swap_mb: Optional[float] = None
+    vm_hwm_mb: Optional[float] = None
+    cgroup_current_mb: Optional[float] = None
+    cgroup_limit_mb: Optional[float] = None
+    metric_source = "unknown"
+
+    proc_kb = _read_linux_proc_status_kb(proc_status_path)
+    if proc_kb:
+        rss_mb = round(proc_kb.get("VmRSS", 0.0) / 1024.0, 2)
+        if "RssAnon" in proc_kb:
+            rss_anon_mb = round(proc_kb["RssAnon"] / 1024.0, 2)
+        if "RssFile" in proc_kb:
+            rss_file_mb = round(proc_kb["RssFile"] / 1024.0, 2)
+        if "VmSwap" in proc_kb:
+            vm_swap_mb = round(proc_kb["VmSwap"] / 1024.0, 2)
+        if "VmHWM" in proc_kb:
+            vm_hwm_mb = round(proc_kb["VmHWM"] / 1024.0, 2)
+
+        cg = _read_linux_cgroup_memory_mb(proc_cgroup_path, cgroup_root)
+        cgroup_current_mb = cg["cgroup_current_mb"]
+        cgroup_limit_mb = cg["cgroup_limit_mb"]
+        if cg["cgroup_version"] == "v2":
+            metric_source = "linux_proc_and_cgroup_v2"
+        elif cg["cgroup_version"] == "v1":
+            metric_source = "linux_proc_and_cgroup_v1"
+        else:
+            metric_source = "linux_proc_only"
+    else:
+        win_mem = _read_windows_memory_mb()
+        if win_mem is not None:
+            rss_mb = win_mem["rss_mb"]
+            vm_hwm_mb = win_mem["vm_hwm_mb"]
+            rss_anon_mb = win_mem["rss_anon_mb"]
+            metric_source = "windows_working_set"
+        else:
+            try:
+                import resource  # POSIX fallback
+
+                raw_rss = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+                rss_mb = round(raw_rss / (1024.0 * 1024.0) if sys.platform == "darwin" else raw_rss / 1024.0, 2)
+                metric_source = "posix_rusage"
+            except Exception:
+                rss_mb = 0.0
+
+    effective_mb = cgroup_current_mb if cgroup_current_mb is not None else rss_mb
+    delta_vs_cgroup_mb = (
+        round(rss_mb - cgroup_current_mb, 2) if cgroup_current_mb is not None else None
+    )
+    within_budget = effective_mb <= budget and rss_mb <= hard_limit
+
+    return {
+        "rss_mb": rss_mb,
+        "rss_anon_mb": rss_anon_mb,
+        "rss_file_mb": rss_file_mb,
+        "vm_swap_mb": vm_swap_mb,
+        "vm_hwm_mb": vm_hwm_mb,
+        "cgroup_current_mb": cgroup_current_mb,
+        "cgroup_limit_mb": cgroup_limit_mb,
+        "effective_mb": effective_mb,
+        "delta_vs_cgroup_mb": delta_vs_cgroup_mb,
+        "metric_source": metric_source,
+        "rss_budget_mb": budget,
+        "container_mem_limit_mb": hard_limit,
+        "within_budget": within_budget,
+    }
+
+
+def get_process_rss_mb() -> float:
+    """Zero-third-party-dependency cross-platform resident memory (RSS) reader in MB."""
+    win_mem = _read_windows_memory_mb()
+    if win_mem is not None:
+        return win_mem["rss_mb"]
+
+    proc_kb = _read_linux_proc_status_kb()
+    if "VmRSS" in proc_kb:
+        return round(proc_kb["VmRSS"] / 1024.0, 2)
 
     try:
         import resource  # POSIX fallback

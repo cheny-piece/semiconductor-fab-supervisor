@@ -23,7 +23,13 @@ from pydantic import BaseModel, Field
 from app.a2a.client import close_shared_http_clients
 from app.a2a.protocol import build_supervisor_agent_card, format_sse_data
 from app.bff_proxy import close_bff_http_clients, router as bff_proxy_router
-from app.config import BASE_DIR, get_process_rss_mb, get_settings, reclaim_cold_working_set
+from app.config import (
+    BASE_DIR,
+    get_memory_telemetry,
+    get_process_rss_mb,
+    get_settings,
+    reclaim_cold_working_set,
+)
 from app.db.sqlite_store import OptimisticLockError, get_sqlite_store
 from app.security import (
     enforce_demo_delete_guard,
@@ -144,13 +150,19 @@ def _trace_id_from_request(request: Request) -> str:
 async def get_health() -> Dict[str, Any]:
     cfg = get_settings()
     store = get_sqlite_store(cfg.supervisor_db_path)
+    mem = get_memory_telemetry(
+        rss_budget_mb=cfg.rss_budget_mb,
+        container_mem_limit_mb=cfg.container_mem_limit_mb,
+    )
     return {
         "status": "ok",
         "transport_mode": cfg.transport_mode,
         "sqlite_ready": store.ping(),
         "cpsat_ready": _check_cpsat_ready(),
         "ocap_kb_ready": _check_ocap_kb_ready(),
-        "rss_mb": get_process_rss_mb(),
+        "rss_mb": mem["rss_mb"],
+        "cgroup_current_mb": mem["cgroup_current_mb"],
+        "memory": mem,
     }
 
 
@@ -669,9 +681,16 @@ def _compute_benchmark_levels_status(parsed: Dict[str, Any]) -> Dict[str, bool]:
     )
 
     l4 = parsed.get("l4_chaos_and_load") or {}
+    mixed = l4.get("bff_cpsat_mixed_load")
+    mixed_ok = (
+        float(mixed.get("error_rate_pct") if mixed.get("error_rate_pct") is not None else 1.0) == 0.0
+        if isinstance(mixed, dict)
+        else True
+    )
     l4_ok = (
         float(l4.get("chaos_safe_degrade_pct") or 0) >= 100.0
         and float(l4.get("error_rate_pct") if l4.get("error_rate_pct") is not None else 1.0) == 0.0
+        and mixed_ok
         and l4.get("rss_within_budget") is not False
     )
     return {"L1": l1_ok, "L2": l2_ok, "L3": l3_ok, "L4": l4_ok}
@@ -844,14 +863,20 @@ async def get_observability() -> Dict[str, Any]:
     with _LAST_FLYWHEEL_CHECK_LOCK:
         last_replay_check = dict(_LAST_FLYWHEEL_REPLAY_CHECK) if _LAST_FLYWHEEL_REPLAY_CHECK else None
 
-    rss_mb = get_process_rss_mb()
+    mem = get_memory_telemetry(
+        rss_budget_mb=cfg.rss_budget_mb,
+        container_mem_limit_mb=cfg.container_mem_limit_mb,
+    )
+    rss_mb = mem["rss_mb"]
     return {
         "status": "ok",
         "transport_mode": cfg.transport_mode,
         "rss_mb": rss_mb,
+        "cgroup_current_mb": mem["cgroup_current_mb"],
         "rss_budget_mb": cfg.rss_budget_mb,
         "container_mem_limit_mb": cfg.container_mem_limit_mb,
-        "rss_within_budget": rss_mb <= cfg.rss_budget_mb,
+        "rss_within_budget": mem["within_budget"],
+        "memory": mem,
         "total_incidents": total_incidents,
         "avg_latency_ms": latency_summary.get("avg_latency_ms"),
         "total_tokens": int(quota.get("total_tokens") or 0),

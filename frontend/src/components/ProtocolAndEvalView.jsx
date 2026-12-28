@@ -253,11 +253,18 @@ function summarizeMeasuredMetrics(sectionObj, level = "") {
     }
     if (sectionObj.error_rate_pct != null) pills.push(`并发错误率 ${Number(sectionObj.error_rate_pct).toFixed(1)}%`);
     if (sectionObj.qps != null) pills.push(`QPS ${Number(sectionObj.qps).toFixed(2)}`);
+    if (sectionObj.bff_cpsat_mixed_load?.p95_latency_ms != null) {
+      pills.push(`BFF+CP-SAT P95 ${Number(sectionObj.bff_cpsat_mixed_load.p95_latency_ms).toFixed(1)} ms`);
+    }
     if (sectionObj.peak_rss_mb != null) pills.push(`压测 RSS ${Number(sectionObj.peak_rss_mb).toFixed(2)} MB`);
     if (sectionObj.rss_budget_mb != null) pills.push(`水位红线 <= ${Number(sectionObj.rss_budget_mb).toFixed(0)} MB`);
+    const mixedOk = sectionObj.bff_cpsat_mixed_load
+      ? Number(sectionObj.bff_cpsat_mixed_load.error_rate_pct ?? 1) === 0
+      : true;
     const passed =
       Number(sectionObj.chaos_safe_degrade_pct ?? 0) >= 100 &&
       Number(sectionObj.error_rate_pct ?? 1) === 0 &&
+      mixedOk &&
       sectionObj.rss_within_budget !== false;
     return { metricsList: pills, passed };
   }
@@ -572,15 +579,41 @@ export default function ProtocolAndEvalView({
 
   // Normalize Observability Fields
   const obs = observability || {};
+  const memTelemetry = obs.memory || health?.memory || {};
   const rssMb = Number(
-    obs.rss_mb ?? obs.memory?.rss_mb ?? health?.rss_mb ?? 0
+    obs.rss_mb ?? memTelemetry.rss_mb ?? health?.rss_mb ?? 0
   );
+  const cgroupCurrentMb =
+    memTelemetry.cgroup_current_mb != null
+      ? Number(memTelemetry.cgroup_current_mb)
+      : obs.cgroup_current_mb != null
+      ? Number(obs.cgroup_current_mb)
+      : health?.cgroup_current_mb != null
+      ? Number(health.cgroup_current_mb)
+      : null;
+  const effectiveMemMb =
+    memTelemetry.effective_mb != null
+      ? Number(memTelemetry.effective_mb)
+      : cgroupCurrentMb != null
+      ? cgroupCurrentMb
+      : rssMb;
   const rssTargetMb = Number(
-    obs.rss_budget_mb ?? obs.rss_target_mb ?? obs.memory?.target_mb ?? obs.rss_limit_mb ?? 128
+    obs.rss_budget_mb ?? obs.rss_target_mb ?? memTelemetry.rss_budget_mb ?? obs.rss_limit_mb ?? 128
   );
-  const containerLimitMb = Number(obs.container_mem_limit_mb ?? 256);
-  const rssPct = rssMb > 0 ? Math.min(100, Math.round((rssMb / rssTargetMb) * 100)) : 0;
-  const containerPct = rssMb > 0 ? Math.min(100, Math.round((rssMb / containerLimitMb) * 100)) : 0;
+  const containerLimitMb = Number(
+    obs.container_mem_limit_mb ?? memTelemetry.container_mem_limit_mb ?? 256
+  );
+  const rssPct = effectiveMemMb > 0 ? Math.min(100, Math.round((effectiveMemMb / rssTargetMb) * 100)) : 0;
+  const containerPct =
+    effectiveMemMb > 0 ? Math.min(100, Math.round((effectiveMemMb / containerLimitMb) * 100)) : 0;
+  const memDetailHint = [
+    cgroupCurrentMb != null ? `cgroup 实占 ${cgroupCurrentMb.toFixed(1)} MB` : null,
+    rssMb > 0 ? `进程 VmRSS ${rssMb.toFixed(1)} MB` : null,
+    memTelemetry.rss_anon_mb != null ? `私有堆 ${Number(memTelemetry.rss_anon_mb).toFixed(1)} MB` : null,
+    memTelemetry.rss_file_mb != null ? `共享库映射 ${Number(memTelemetry.rss_file_mb).toFixed(1)} MB` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const quotaObj = obs.quota || obs.llm_quota || {};
   const dailyLimit = Number(
@@ -865,27 +898,43 @@ export default function ProtocolAndEvalView({
               className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                 circuitOpen
                   ? "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
-                  : rssMb <= rssTargetMb
+                  : effectiveMemMb <= rssTargetMb
                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
                   : "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
               }`}
             >
-              {circuitOpen ? "配额已降级" : rssMb <= rssTargetMb ? "健康充裕" : "偏高关注"}
+              {circuitOpen ? "配额已降级" : effectiveMemMb <= rssTargetMb ? "健康充裕" : "偏高关注"}
             </span>
           </div>
 
           <div className="space-y-1.5 text-[11px]">
-            <div className="flex items-center justify-between font-mono">
-              <span className="text-slate-600 dark:text-slate-300">Supervisor 内存</span>
+            <div className="flex items-center justify-between font-mono" title={memDetailHint || undefined}>
+              <span className="text-slate-600 dark:text-slate-300">
+                {cgroupCurrentMb != null ? "服务常驻 (cgroup)" : "Supervisor 内存"}
+              </span>
               <span className="font-bold text-slate-900 dark:text-slate-100">
-                {rssMb > 0 ? `${rssMb.toFixed(1)} MB` : "-- MB"}{" "}
+                {effectiveMemMb > 0 ? `${effectiveMemMb.toFixed(1)} MB` : "-- MB"}{" "}
                 <span className="font-normal text-slate-400">/ {rssTargetMb} MB 安全 ({containerLimitMb} MB 硬限)</span>
               </span>
             </div>
+            {cgroupCurrentMb != null && (
+              <div className="flex items-center justify-between font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                <span>进程映射 VmRSS：{rssMb.toFixed(1)} MB</span>
+                <span>
+                  {memTelemetry.rss_anon_mb != null && memTelemetry.rss_file_mb != null
+                    ? `堆 ${Number(memTelemetry.rss_anon_mb).toFixed(1)} + 共享 ${Number(memTelemetry.rss_file_mb).toFixed(1)} MB`
+                    : `与 cgroup 差值 ${Number(memTelemetry.delta_vs_cgroup_mb ?? rssMb - cgroupCurrentMb).toFixed(1)} MB`}
+                </span>
+              </div>
+            )}
             <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all ${
-                  rssMb <= rssTargetMb ? "bg-sky-500" : rssMb <= containerLimitMb ? "bg-amber-500" : "bg-rose-500"
+                  effectiveMemMb <= rssTargetMb
+                    ? "bg-sky-500"
+                    : effectiveMemMb <= containerLimitMb
+                    ? "bg-amber-500"
+                    : "bg-rose-500"
                 }`}
                 style={{ width: `${containerPct}%` }}
               />

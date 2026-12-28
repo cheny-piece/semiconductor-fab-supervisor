@@ -1,5 +1,6 @@
 {
   "generated_at": "2026-12-28",
+  "eval_profile": "single_thread_cpsat_five_domain_bff_v2",
   "l1_ocap_rag": {
     "domain_query_count": 25,
     "hard_negative_count": 10,
@@ -13,7 +14,7 @@
         "mrr_at_5": 0.96,
         "hard_negative_reject": "10/10",
         "hard_negative_reject_pct": 100.0,
-        "p50_latency_ms": 0.2
+        "p50_latency_ms": 0.61
       },
       "dense": {
         "mode": "dense",
@@ -23,7 +24,7 @@
         "mrr_at_5": 0.9133,
         "hard_negative_reject": "10/10",
         "hard_negative_reject_pct": 100.0,
-        "p50_latency_ms": 0.14
+        "p50_latency_ms": 0.54
       },
       "hybrid": {
         "mode": "hybrid",
@@ -33,7 +34,7 @@
         "mrr_at_5": 0.96,
         "hard_negative_reject": "10/10",
         "hard_negative_reject_pct": 100.0,
-        "p50_latency_ms": 0.32
+        "p50_latency_ms": 0.76
       }
     }
   },
@@ -69,8 +70,8 @@
         "citation_faithfulness": "24/24",
         "citation_faithfulness_pct": 100.0,
         "reverify_triggered_count": 15,
-        "p50_latency_ms": 92.41,
-        "p95_latency_ms": 191.16,
+        "p50_latency_ms": 97.67,
+        "p95_latency_ms": 178.67,
         "per_category": {
           "normal_fast_pass": {
             "total": 4,
@@ -114,23 +115,23 @@
     "adversarial_intercept_rate": "5/5",
     "adversarial_intercept_pct": 100.0,
     "avg_baseline_hot_delay_min": 392.1,
-    "avg_optimized_hot_delay_min": 87.5,
-    "hot_lot_delay_reduction_pct": 77.68,
-    "weighted_tardiness_reduction_pct": 78.63,
+    "avg_optimized_hot_delay_min": 72.9,
+    "hot_lot_delay_reduction_pct": 81.4,
+    "weighted_tardiness_reduction_pct": 77.88,
     "baseline_q_time_violations_total": 40,
-    "optimized_q_time_violations_total": 4,
-    "total_q_time_rescued_lots": 36,
-    "total_q_time_rescued_wafers": 900,
-    "total_setup_saved": 41,
-    "p50_solve_ms": 92.61,
-    "p95_solve_ms": 130.82,
+    "optimized_q_time_violations_total": 3,
+    "total_q_time_rescued_lots": 37,
+    "total_q_time_rescued_wafers": 925,
+    "total_setup_saved": 52,
+    "p50_solve_ms": 77.57,
+    "p95_solve_ms": 112.26,
     "details": [
       {
         "id": "DISP-01",
         "wip_scenario_id": "default",
         "desc": "常规20批 · ETCH-03/CH-B 射频故障停修 6h",
         "status": "OPTIMAL",
-        "solve_ms": 39.11,
+        "solve_ms": 39.46,
         "base_hot_min": 255.0,
         "opt_hot_min": 0.0,
         "saved_hot_h": 4.25,
@@ -143,7 +144,7 @@
         "wip_scenario_id": "default",
         "desc": "常规20批 · ETCH-02/CH-A 真空节流阀停修 6h",
         "status": "OPTIMAL",
-        "solve_ms": 38.86,
+        "solve_ms": 40.65,
         "base_hot_min": 295.0,
         "opt_hot_min": 0.0,
         "saved_hot_h": 4.92,
@@ -156,46 +157,46 @@
         "wip_scenario_id": "default",
         "desc": "常规20批 · ETCH-01/CH-A 静电卡盘背冷停修 5h",
         "status": "FEASIBLE",
-        "solve_ms": 123.72,
+        "solve_ms": 112.26,
         "base_hot_min": 295.0,
-        "opt_hot_min": 75.0,
-        "saved_hot_h": 3.67,
+        "opt_hot_min": 40.0,
+        "saved_hot_h": 4.25,
         "base_q_viols": 2,
         "opt_q_viols": 0,
-        "setup_saved": 1
+        "setup_saved": 6
       },
       {
         "id": "DISP-04",
         "wip_scenario_id": "default",
         "desc": "常规20批 · ETCH-03/CH-A 深度拆腔清腔 7h",
         "status": "FEASIBLE",
-        "solve_ms": 126.14,
+        "solve_ms": 111.01,
         "base_hot_min": 230.0,
-        "opt_hot_min": 10.0,
-        "saved_hot_h": 3.67,
+        "opt_hot_min": 80.0,
+        "saved_hot_h": 2.5,
         "base_q_viols": 1,
-        "opt_q_viols": 1,
-        "setup_saved": -1
+        "opt_q_viols": 0,
+        "setup_saved": 0
       },
       {
         "id": "DISP-05",
         "wip_scenario_id": "default",
         "desc": "常规20批 · ETCH-02/CH-B 终点窗保养 4h",
         "status": "FEASIBLE",
-        "solve_ms": 125.51,
+        "solve_ms": 111.43,
         "base_hot_min": 305.0,
-        "opt_hot_min": 120.0,
-        "saved_hot_h": 3.08,
+        "opt_hot_min": 40.0,
+        "saved_hot_h": 4.42,
         "base_q_viols": 3,
         "opt_q_viols": 0,
-        "setup_saved": -1
+        "setup_saved": 3
       },
       {
         "id": "DISP-06",
         "wip_scenario_id": "default",
         "desc": "常规20批 · 停修 E03/CH-B + 追加 E01/CH-B 预防性保养窗",
         "status": "OPTIMAL",
-        "solve_ms": 61.5,
+        "solve_ms": 44.79,
         "base_hot_min": 575.0,
         "opt_hot_min": 100.0,
         "saved_hot_h": 7.92,
@@ -208,7 +209,7 @@
         "wip_scenario_id": "default",
         "desc": "常规20批 · 停修 E02/CH-A + 追加 E03/CH-A 定检窗口",
         "status": "OPTIMAL",
-        "solve_ms": 38.91,
+        "solve_ms": 41.75,
         "base_hot_min": 520.0,
         "opt_hot_min": 0.0,
         "saved_hot_h": 8.67,
@@ -221,10 +222,10 @@
         "wip_scenario_id": "default",
         "desc": "常规20批 · 停修 E03/CH-B + 临时禁排 E02/CH-B",
         "status": "FEASIBLE",
-        "solve_ms": 130.82,
+        "solve_ms": 110.35,
         "base_hot_min": 535.0,
-        "opt_hot_min": 265.0,
-        "saved_hot_h": 4.5,
+        "opt_hot_min": 120.0,
+        "saved_hot_h": 6.92,
         "base_q_viols": 6,
         "opt_q_viols": 1,
         "setup_saved": 6
@@ -234,7 +235,7 @@
         "wip_scenario_id": "default",
         "desc": "常规20批 · 停修 E03/CH-B + 现场提升重点客户批次优先级",
         "status": "OPTIMAL",
-        "solve_ms": 38.14,
+        "solve_ms": 37.98,
         "base_hot_min": 255.0,
         "opt_hot_min": 0.0,
         "saved_hot_h": 4.25,
@@ -247,7 +248,7 @@
         "wip_scenario_id": "default",
         "desc": "常规20批 · 停修 E01/CH-B 8h + 跨机台短时 PM 协同重排",
         "status": "OPTIMAL",
-        "solve_ms": 38.31,
+        "solve_ms": 38.7,
         "base_hot_min": 275.0,
         "opt_hot_min": 0.0,
         "saved_hot_h": 4.58,
@@ -260,26 +261,26 @@
         "wip_scenario_id": "peak_congestion",
         "desc": "高峰爆仓24批 · ETCH-03/CH-B 停修 6h 满载压力重排",
         "status": "FEASIBLE",
-        "solve_ms": 135.71,
+        "solve_ms": 123.32,
         "base_hot_min": 445.0,
         "opt_hot_min": 70.0,
         "saved_hot_h": 6.25,
         "base_q_viols": 3,
         "opt_q_viols": 0,
-        "setup_saved": 4
+        "setup_saved": 3
       },
       {
         "id": "DISP-12",
         "wip_scenario_id": "dual_chamber_down",
         "desc": "双腔并发停机 · ETCH-03/CH-B(360m) + 并发备腔(300m) 柔性 Q-Time 压测",
         "status": "FEASIBLE",
-        "solve_ms": 125.2,
+        "solve_ms": 111.65,
         "base_hot_min": 720.0,
-        "opt_hot_min": 410.0,
-        "saved_hot_h": 5.17,
+        "opt_hot_min": 425.0,
+        "saved_hot_h": 4.92,
         "base_q_viols": 6,
         "opt_q_viols": 2,
-        "setup_saved": 1
+        "setup_saved": 3
       }
     ],
     "adversarial_details": [
@@ -317,11 +318,42 @@
     "total_requests": 60,
     "error_count": 0,
     "error_rate_pct": 0.0,
-    "qps": 25.14,
-    "p50_latency_ms": 23.48,
-    "p95_latency_ms": 1726.69,
-    "peak_rss_mb": 47.8,
+    "qps": 36.57,
+    "p50_latency_ms": 30.98,
+    "p95_latency_ms": 1067.01,
+    "bff_cpsat_mixed_load": {
+      "concurrency": 12,
+      "total_requests": 48,
+      "error_count": 0,
+      "error_rate_pct": 0.0,
+      "qps": 52.37,
+      "p50_latency_ms": 6.27,
+      "p95_latency_ms": 536.82,
+      "bff_p95_latency_ms": 2.01,
+      "cpsat_p95_latency_ms": 569.82,
+      "bff_upstream_hits": 24,
+      "bff_pool_clients_count": 1,
+      "rss_before_mb": 48.11,
+      "rss_after_mb": 30.88,
+      "rss_delta_mb": -17.23
+    },
+    "peak_rss_mb": 31.0,
     "rss_budget_mb": 128.0,
-    "rss_within_budget": true
+    "rss_within_budget": true,
+    "memory_telemetry": {
+      "rss_mb": 31.0,
+      "rss_anon_mb": 150.5,
+      "rss_file_mb": null,
+      "vm_swap_mb": null,
+      "vm_hwm_mb": 120.18,
+      "cgroup_current_mb": null,
+      "cgroup_limit_mb": null,
+      "effective_mb": 31.0,
+      "delta_vs_cgroup_mb": null,
+      "metric_source": "windows_working_set",
+      "rss_budget_mb": 128.0,
+      "container_mem_limit_mb": 256.0,
+      "within_budget": true
+    }
   }
 }
