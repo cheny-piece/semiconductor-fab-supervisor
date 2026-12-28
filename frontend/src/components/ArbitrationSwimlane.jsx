@@ -932,6 +932,21 @@ function ArbitrationDecisionCard({
           </div>
         )}
 
+        {/* Handoff Bridge to Column ③ Blast Radius & Dispatch */}
+        {status === "resolved" && decision.primary_root && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50/75 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/35 text-[11px] text-emerald-950 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-semibold">
+              → 已移交右栏 ③ 爆炸半径围堵与排程：
+              {secondaryRoots.length > 0
+                ? ` 联合围堵 ${1 + secondaryRoots.length} 处故障源（主 + 跨工段次生）`
+                : ` 针对 ${formatEntityLabel(decision.primary_root)} 回溯围堵`}
+            </span>
+            <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold shrink-0">
+              ② → ③ 联动
+            </span>
+          </div>
+        )}
+
         {/* Executive Summary (What happened in plain Chinese) */}
         {decision.executive_summary && (
           <div className="p-2.5 rounded-lg bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-500/30 text-xs text-slate-800 dark:text-slate-100 leading-relaxed break-words">
@@ -1203,6 +1218,10 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
   };
   const actions = Array.isArray(conflictEvent.followup_actions) ? conflictEvent.followup_actions : [];
   const rootLabel = decision?.primary_root ? formatEntityLabel(decision.primary_root) : "完成裁决";
+  const secLabels = Array.isArray(decision?.secondary_roots)
+    ? decision.secondary_roots.map((s) => formatEntityLabel(s)).filter(Boolean)
+    : [];
+  const combinedRootText = secLabels.length > 0 ? `${rootLabel} + ${secLabels.join(" + ")}` : rootLabel;
 
   return (
     <div className="rounded-xl border border-amber-300 dark:border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30 p-2.5 space-y-1.5">
@@ -1235,7 +1254,7 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
             ③ 结论
           </span>
           <span className="leading-snug break-words">
-            物理加权锁定 <strong className="font-mono">{rootLabel}</strong> 并移交右侧 OR-Tools 围堵重排
+            物理加权锁定 <strong className="font-mono">{combinedRootText}</strong>，移交右栏 ③ 联合围堵与 OR-Tools 重排
           </span>
         </div>
       </div>
@@ -1324,6 +1343,9 @@ export default function ArbitrationSwimlane({
       {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
+          <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] font-bold inline-flex items-center justify-center shrink-0">
+            2
+          </span>
           <GitCompare className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
             多 Agent 仲裁结论与证据交锋

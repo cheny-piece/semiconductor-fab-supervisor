@@ -1363,11 +1363,41 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
         blast["affected_lot_count"] = 1
         blast["affected_wafer_count"] = 25
 
+    primary_key = f"{primary['tool_id']}:{primary['chamber_id']}"
+    primary_lots = []
+    for hl in blast.get("hold_lots") or []:
+        item = dict(hl)
+        item.setdefault("tool_id", primary["tool_id"])
+        item.setdefault("chamber_id", primary["chamber_id"])
+        item.setdefault("step_id", primary["step_id"])
+        item["source_chambers"] = [primary_key]
+        item["source_role"] = "primary"
+        primary_lots.append(item)
+    blast["hold_lots"] = primary_lots
+
+    source_roots: List[Dict[str, Any]] = [
+        {
+            "role": "primary",
+            "step_id": primary["step_id"],
+            "tool_id": primary["tool_id"],
+            "chamber_id": primary["chamber_id"],
+            "chamber_key": primary_key,
+            "detection_source": blast.get("detection_source") or "inline_aei",
+            "window_hours": blast.get("effective_window_hours") or blast.get("window_hours") or 24,
+            "lot_count": len(primary_lots),
+            "wafer_count": sum(int(x.get("wafer_count") or 25) for x in primary_lots),
+        }
+    ]
+
     # For composite multi-step roots, merge any additional Hold Lots from secondary root causes
+    # while preserving exact per-lot source chamber provenance (including dual-exposed lots).
     if secondaries:
-        seen_lots = {str(item.get("lot_id")) for item in (blast.get("hold_lots") or [])}
-        merged_lots = list(blast.get("hold_lots") or [])
+        lot_by_id: Dict[str, Dict[str, Any]] = {
+            str(item.get("lot_id")): item for item in primary_lots if item.get("lot_id")
+        }
+        merged_lots: List[Dict[str, Any]] = list(primary_lots)
         for sec in secondaries:
+            sec_key = f"{sec['tool_id']}:{sec['chamber_id']}"
             sec_blast = bridge_call_mcp_tool(
                 "calc_blast_radius",
                 {
@@ -1378,14 +1408,49 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
                     "detection_source": detection_source,
                 },
             )
-            for hl in sec_blast.get("hold_lots") or []:
-                lid = str(hl.get("lot_id"))
-                if lid and lid not in seen_lots:
-                    seen_lots.add(lid)
-                    merged_lots.append(hl)
+            sec_hold_lots = list(sec_blast.get("hold_lots") or [])
+            source_roots.append(
+                {
+                    "role": "secondary",
+                    "step_id": sec["step_id"],
+                    "tool_id": sec["tool_id"],
+                    "chamber_id": sec["chamber_id"],
+                    "chamber_key": sec_key,
+                    "detection_source": sec_blast.get("detection_source") or "cp_wat",
+                    "window_hours": sec_blast.get("effective_window_hours") or sec_blast.get("window_hours") or 96,
+                    "lot_count": len(sec_hold_lots),
+                    "wafer_count": sum(int(x.get("wafer_count") or 25) for x in sec_hold_lots),
+                }
+            )
+            for hl in sec_hold_lots:
+                lid = str(hl.get("lot_id") or "")
+                if not lid:
+                    continue
+                if lid in lot_by_id:
+                    existing = lot_by_id[lid]
+                    ch_list = list(existing.get("source_chambers") or [])
+                    if sec_key not in ch_list:
+                        ch_list.append(sec_key)
+                    existing["source_chambers"] = ch_list
+                    if len(ch_list) > 1:
+                        existing["source_role"] = "both"
+                else:
+                    sec_item = dict(hl)
+                    sec_item.setdefault("tool_id", sec["tool_id"])
+                    sec_item.setdefault("chamber_id", sec["chamber_id"])
+                    sec_item.setdefault("step_id", sec["step_id"])
+                    sec_item["source_chambers"] = [sec_key]
+                    sec_item["source_role"] = "secondary"
+                    lot_by_id[lid] = sec_item
+                    merged_lots.append(sec_item)
+
+        merged_lots.sort(key=lambda item: float(item.get("process_hours_ago") or item.get("hours_ago") or 0.0))
         blast["hold_lots"] = merged_lots
         blast["affected_lot_count"] = len(merged_lots)
         blast["affected_wafer_count"] = sum(int(x.get("wafer_count") or 25) for x in merged_lots)
+
+    blast["source_roots"] = source_roots
+    blast["is_multi_root_merged"] = len(source_roots) > 1
 
     down_min = 360 if quarantined_chamber else 0
     schedule = await asyncio.to_thread(

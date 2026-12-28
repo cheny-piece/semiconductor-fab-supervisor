@@ -291,3 +291,47 @@ def test_arbitration_swimlane_executive_first_and_progressive_disclosure_contrac
     assert "showRawTrace" in src and "展开全过程" in src
     assert "expandedSopIds" in src and "点击展开详情" in src
 
+
+def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contract(
+    api_client: TestClient,
+) -> None:
+    """Verify SCEN-19 merges primary Etch + secondary CMP blast radius with source_roots provenance, read-back persistence, and 3-column UI linkage."""
+    from tests.conftest import parse_sse_stream
+
+    resp = api_client.post(
+        "/api/supervisor/incidents/stream",
+        json={"scenario_id": "SCEN-19", "transport_mode": "snapshot"},
+    )
+    assert resp.status_code == 200
+    _, rec = parse_sse_stream(resp.text)
+    blast = rec.get("blast_radius") or {}
+    assert blast.get("is_multi_root_merged") is True
+    roots = blast.get("source_roots") or []
+    assert len(roots) >= 2
+    root_keys = {r["chamber_key"] for r in roots}
+    assert "ETCH-03:CH-B" in root_keys and "CMP-01:PLATEN-2" in root_keys
+
+    hold_lots = blast.get("hold_lots") or []
+    assert hold_lots
+    assert all(isinstance(l.get("source_chambers"), list) and l["source_chambers"] for l in hold_lots)
+    assert any("CMP-01:PLATEN-2" in l["source_chambers"] for l in hold_lots)
+    assert any("ETCH-03:CH-B" in l["source_chambers"] for l in hold_lots)
+
+    # Write -> Read-Back persistence check
+    detail = api_client.get(f"/api/supervisor/incidents/{rec['incident_id']}")
+    assert detail.status_code == 200
+    persisted_blast = detail.json()["blast_radius"]
+    assert persisted_blast["is_multi_root_merged"] is True
+    assert {r["chamber_key"] for r in persisted_blast["source_roots"]} == root_keys
+
+    # Frontend 3-column linkage contract (① Scenario Pool -> ② Arbitration -> ③ Blast Radius & Dispatch)
+    sidebar_src = (REPO_ROOT / "frontend" / "src" / "components" / "IncidentSidebar.jsx").read_text(encoding="utf-8")
+    swimlane_src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
+    gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
+    assert "场景工单池" in sidebar_src
+    assert "② → ③ 联动" in swimlane_src
+    assert "承接 ② 锁定故障源" in gantt_src
+    assert "来源故障腔" in gantt_src
+    assert "跨工段联合处置说明" in gantt_src
+
+

@@ -418,10 +418,12 @@ export default function DispatchGanttPanel({
   const [reviewerNote, setReviewerNote] = useState("");
   const [showRejectPanel, setShowRejectPanel] = useState(false);
   const [rejectCategory, setRejectCategory] = useState("wrong_arbitration");
+  const [blastSourceFilter, setBlastSourceFilter] = useState("all");
 
   useEffect(() => {
     setHoveredItem(null);
     setShowRejectPanel(false);
+    setBlastSourceFilter("all");
   }, [incidentId]);
 
   const holdLots = Array.isArray(blastRadius?.hold_lots)
@@ -433,6 +435,72 @@ export default function DispatchGanttPanel({
   const affectedWaferCount =
     blastRadius?.affected_wafer_count ??
     holdLots.reduce((acc, l) => acc + Number(l.wafer_count ?? l.wafers ?? 0), 0);
+
+  // Derive linked culprit sources from backend blastRadius.source_roots (with fallback to arbitration roots for legacy records)
+  const linkedSourceRoots = useMemo(() => {
+    if (Array.isArray(blastRadius?.source_roots) && blastRadius.source_roots.length > 0) {
+      return blastRadius.source_roots;
+    }
+    const derived = [];
+    const primary = arbitration?.primary_root;
+    if (primary && primary.tool_id && primary.chamber_id) {
+      const key = `${primary.tool_id}:${primary.chamber_id}`;
+      const matchedCount = holdLots.filter(
+        (l) => `${l.tool_id || ""}:${l.chamber_id || ""}` === key
+      ).length;
+      derived.push({
+        role: "primary",
+        step_id: primary.step_id || "",
+        tool_id: primary.tool_id,
+        chamber_id: primary.chamber_id,
+        chamber_key: key,
+        detection_source: blastRadius?.detection_source || "inline_aei",
+        window_hours: blastRadius?.effective_window_hours ?? blastRadius?.window_hours ?? 24,
+        lot_count: matchedCount || holdLots.length,
+      });
+    }
+    const secondaries = Array.isArray(arbitration?.secondary_roots) ? arbitration.secondary_roots : [];
+    secondaries.forEach((sec) => {
+      if (sec && sec.tool_id && sec.chamber_id) {
+        const key = `${sec.tool_id}:${sec.chamber_id}`;
+        const matchedCount = holdLots.filter(
+          (l) => `${l.tool_id || ""}:${l.chamber_id || ""}` === key
+        ).length;
+        derived.push({
+          role: "secondary",
+          step_id: sec.step_id || "",
+          tool_id: sec.tool_id,
+          chamber_id: sec.chamber_id,
+          chamber_key: key,
+          detection_source: "cp_wat",
+          window_hours: 96,
+          lot_count: matchedCount,
+        });
+      }
+    });
+    return derived;
+  }, [blastRadius, arbitration, holdLots]);
+
+  const primaryRootKey = linkedSourceRoots.find((r) => r.role === "primary")?.chamber_key || "";
+  const nonEtchSecondaryRoots = useMemo(
+    () =>
+      linkedSourceRoots.filter(
+        (r) => r.role === "secondary" && String(r.step_id || "").toUpperCase() !== "ETCH_MAIN"
+      ),
+    [linkedSourceRoots]
+  );
+
+  const visibleHoldLots = useMemo(() => {
+    if (blastSourceFilter === "all") return holdLots;
+    return holdLots.filter((lot) => {
+      const chList = Array.isArray(lot.source_chambers) && lot.source_chambers.length > 0
+        ? lot.source_chambers
+        : lot.tool_id && lot.chamber_id
+        ? [`${lot.tool_id}:${lot.chamber_id}`]
+        : [];
+      return chList.includes(blastSourceFilter);
+    });
+  }, [holdLots, blastSourceFilter]);
 
   const chambers =
     Array.isArray(schedule?.chambers) && schedule.chambers.length === 6
@@ -494,6 +562,9 @@ export default function DispatchGanttPanel({
       {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
+          <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] font-bold inline-flex items-center justify-center shrink-0">
+            3
+          </span>
           <GanttChartSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
             爆炸半径围堵 · OR-Tools 6腔室对比甘特图 · HITL 签批台
@@ -549,25 +620,91 @@ export default function DispatchGanttPanel({
             </div>
           </div>
 
-          {holdLots.length > 0 ? (
-            <div className="max-h-32 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          {/* Linked Culprit Sources Strip (Bridges Column ② Arbitration Verdict -> Column ③ Containment) */}
+          {linkedSourceRoots.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-[10px]">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                  承接 ② 锁定故障源：
+                </span>
+                {linkedSourceRoots.map((src) => {
+                  const isSec = src.role === "secondary";
+                  const winH = src.window_hours ?? (isSec ? 96 : 24);
+                  const isSelected = blastSourceFilter === src.chamber_key;
+                  return (
+                    <button
+                      key={`${src.role}-${src.chamber_key}`}
+                      type="button"
+                      onClick={() =>
+                        setBlastSourceFilter((cur) => (cur === src.chamber_key ? "all" : src.chamber_key))
+                      }
+                      title="点击按此故障腔室筛选受波及批次（再点恢复全部）"
+                      className={`px-1.5 py-0.5 rounded border font-mono font-bold inline-flex items-center gap-1 transition ${
+                        isSec
+                          ? isSelected
+                            ? "bg-purple-600 text-white border-purple-600"
+                            : "bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                          : isSelected
+                          ? "bg-rose-600 text-white border-rose-600"
+                          : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
+                      }`}
+                    >
+                      <span>{isSec ? "次生" : "主因"}</span>
+                      <span>{src.chamber_key}</span>
+                      <span className="opacity-80 font-normal">
+                        ({winH}h·{src.lot_count ?? 0}批)
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {linkedSourceRoots.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setBlastSourceFilter("all")}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition shrink-0 ${
+                    blastSourceFilter === "all"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50"
+                  }`}
+                >
+                  全部合并 ({affectedLotCount})
+                </button>
+              )}
+            </div>
+          )}
+
+          {visibleHoldLots.length > 0 ? (
+            <div className="max-h-36 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
               <table className="w-full text-[11px] text-left">
                 <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
                   <tr>
                     <th className="py-1 px-2">批次号 / 产品</th>
+                    <th className="py-1 px-1.5">来源故障腔</th>
                     <th className="py-1 px-1.5">等级</th>
                     <th className="py-1 px-1.5 text-right">过站距今</th>
                     <th className="py-1 px-2">下游工段 &amp; 沉没风险</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {holdLots.map((lot, idx) => {
+                  {visibleHoldLots.map((lot, idx) => {
                     const prio = normalizePriority(lot.priority || lot.lot_priority);
                     const procHrs = lot.process_hours_ago ?? lot.hours_ago;
                     const rawStep = String(lot.downstream_step || lot.current_stage || lot.current_step || "INLINE_YIELD_HOLD");
                     const stepLabel = DOWNSTREAM_STEP_LABELS[rawStep] || "下游在制";
                     const riskKey = String(lot.sunk_cost_risk || "").toLowerCase();
                     const riskMeta = SUNK_COST_RISK_MAP[riskKey] || SUNK_COST_RISK_MAP.medium;
+                    const srcChambers =
+                      Array.isArray(lot.source_chambers) && lot.source_chambers.length > 0
+                        ? lot.source_chambers
+                        : lot.tool_id && lot.chamber_id
+                        ? [`${lot.tool_id}:${lot.chamber_id}`]
+                        : [];
+                    const isBothSources = lot.source_role === "both" || srcChambers.length > 1;
+                    const isSecondaryOnly =
+                      !isBothSources &&
+                      (lot.source_role === "secondary" ||
+                        (primaryRootKey && srcChambers[0] && srcChambers[0] !== primaryRootKey));
                     return (
                       <tr key={`${lot.lot_id || idx}`}>
                         <td className="py-1 px-2 font-mono">
@@ -577,6 +714,33 @@ export default function DispatchGanttPanel({
                           <div className="text-[9px] text-slate-500 dark:text-slate-400">
                             {lot.product_code || "N7_LOGIC_A"} · {lot.wafer_count ?? lot.wafers ?? 25}片
                           </div>
+                        </td>
+                        <td className="py-1 px-1.5 font-mono">
+                          {isBothSources ? (
+                            <div className="flex flex-col gap-0.5">
+                              <span
+                                title={`同时经过 ${srcChambers.join(" + ")}`}
+                                className="px-1 py-0.2 rounded border text-[9px] font-bold bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40 whitespace-nowrap"
+                              >
+                                双源叠加 ({srcChambers.length})
+                              </span>
+                              <span className="text-[8px] text-slate-500 dark:text-slate-400 truncate max-w-[115px]">
+                                {srcChambers.join(" + ")}
+                              </span>
+                            </div>
+                          ) : srcChambers.length > 0 ? (
+                            <span
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-bold whitespace-nowrap ${
+                                isSecondaryOnly
+                                  ? "bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                                  : "bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
+                              }`}
+                            >
+                              {srcChambers[0]}
+                            </span>
+                          ) : (
+                            <span className="text-[9px] text-slate-400">--</span>
+                          )}
                         </td>
                         <td className="py-1 px-1.5">
                           <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(prio)}`}>
@@ -630,6 +794,19 @@ export default function DispatchGanttPanel({
 
         {needsEtchQuarantine && schedule && (
           <div className="space-y-2.5">
+            {/* Cross-Bay Composite Action Explanation when a non-etch secondary root (e.g. CMP) is also locked */}
+            {nonEtchSecondaryRoots.length > 0 && (
+              <div className="px-2.5 py-1.5 rounded-lg bg-purple-50/85 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-500/40 text-[11px] text-purple-950 dark:text-purple-200 leading-snug">
+                <strong className="font-bold">跨工段联合处置说明：</strong>
+                刻蚀主根因 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{schedule.quarantined_chamber}</span>{" "}
+                进入下方刻蚀 6 腔 OR-Tools 停机重排；非刻蚀次生根因{" "}
+                <span className="font-mono font-bold text-purple-800 dark:text-purple-200">
+                  {nonEtchSecondaryRoots.map((r) => r.chamber_key).join("、")}
+                </span>{" "}
+                已合并纳入上方爆炸半径围堵并同步派发跨工段隔离工单（不占用刻蚀 6 腔矩阵）。
+              </div>
+            )}
+
             {/* Solver Infeasible Warning if any */}
             {(schedule.solver_status === "INFEASIBLE" || schedule.ok === false) && (
               <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-400 text-amber-900 dark:text-amber-200 text-xs">

@@ -202,14 +202,24 @@ export default function IncidentSidebar({
     <aside className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
       {/* 1. Transport Mode Toggle */}
       <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-            <Radio className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            A2A 传输层与场景工单池
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 min-w-0">
+            <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] font-bold inline-flex items-center justify-center shrink-0">
+              1
+            </span>
+            <Radio className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span className="truncate">场景工单池 · 异常触发</span>
           </span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-            {(scenarios || []).length} 场景
-          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            {selectedScenarioId && (
+              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30">
+                {selectedScenarioId}
+              </span>
+            )}
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+              {(scenarios || []).length} 场景
+            </span>
+          </div>
         </div>
 
         <div
