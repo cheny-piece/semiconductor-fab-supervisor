@@ -1,8 +1,8 @@
 # `semiconductor-fab-supervisor` 四维量化评测与压测报告
 
-> **评测日期**：2026-12-28（Profile：`single_thread_cpsat_five_domain_bff_v2`）  
+> **评测日期**：2026-12-28（Profile：`single_thread_cpsat_five_domain_bff_v2`；回归基线同步至 2026-12-29）  
 > **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11 与 2GB 阿里云 ECS Linux systemd cgroup v2）  
-> **回归测试基线**：`pytest -q` 全量 **`202 passed`（`0 warnings`）**，覆盖多 Agent 仲裁（含 `fdc_round2` 局部降级语义与多非刻蚀次生根因治理）、单线程 CP-SAT（含自然语言跨午夜/多窗合并/多腔解禁与固定阻塞段去重叠）、五域 BFF 安全/连接池、M2 坏案例回放飞轮、双口径内存遥测、`4 MiB` JSON 载荷防 OOM、SQLite 终态事务守卫/6 组复合局部索引/令牌级联回收与存储治理、随机盲盒零泄密封口、源头枚举脱敏与 `?incident_id=` 深链、耦合数字孪生盲测沙箱及历史工单服务端多维筛选。  
+> **回归测试基线**：`pytest -q` 全量 **`228 passed`（`0 warnings`）**，覆盖多 Agent 仲裁（含 `fdc_round2` 局部降级语义与多非刻蚀次生根因治理）、单线程 CP-SAT（含自然语言跨午夜/多窗合并/多腔解禁、固定阻塞段去重叠与 `/dispatch/preview` 嵌套 `extra_constraints` 前置强校验）、五域 BFF 安全/连接池/动态载荷上限与流式断连释放、弃权与快路径双端状态机守卫、前端异步防跨工单竞态覆写与报错横幅全中文化、M2 坏案例回放飞轮、双口径内存遥测、`4 MiB` JSON 载荷防 OOM、SQLite 终态事务守卫/6 组复合局部索引/令牌级联回收与存储治理、随机盲盒零泄密封口与中性编号 `sim_<hex>_w1`、源头枚举脱敏与 `?incident_id=` 深链、耦合数字孪生盲测沙箱及历史工单服务端多维筛选。  
 > **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json) 并同步至受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取 `config/benchmark_summary.json`）。  
 > **模式与账本说明**：本次基准采用由确定性种子生成器 [`scripts/generate_fab_ledger.py`](../scripts/generate_fab_ledger.py)（`seed=20261228`）构建的 **LAM 9600 全导体刻蚀统一账本**（`RCP_ETCH_GATE/METAL/SI/BARC` + Seasoning + OHT 搬运 + 柔性 Q-Time + 三档 20/24 批负载 + 18 腔室双检出口径 MES 履历），在 **单线程 BLAS/CP-SAT（`num_search_workers=1`）+ `asyncio.to_thread` 非阻塞卸载 + 五域 Keep-Alive BFF 代理** 架构下重跑并与工厂规则派工 **Greedy EDD** 基线展开诚实对比，**零虚报 LLM 在线得分**。
 
@@ -100,21 +100,26 @@
   - **连接池与内存稳定性**：事件循环级 Keep-Alive 连接池复用于全部 24 次上游代理请求（`bff_pool_clients_count = 1`，零连接泄漏），压测后工作集回收 `rss_delta_mb = -17.23 MB`
 - **Linux `VmRSS` 与 systemd cgroup `MemoryCurrent` 双口径对齐**：
   - `app/config.py::get_memory_telemetry()` 同时读取 Linux `/proc/self/status`（`VmRSS` / `RssAnon` / `RssFile` / `VmSwap` / `VmHWM`）与 cgroup v2 `memory.current`（回落 v1 `memory.usage_in_bytes`），通过 `/health` 与 `/api/observability` 的 `memory` 字段透明透出双口径及差值 `delta_vs_cgroup_mb`，并以 `effective_mb`（Linux 取 `cgroup_current_mb`、Windows 取 `WorkingSetSize`）对齐 2GB ECS 真实内存预算。
-  - **离线压测稳态内存**：**`31.00 MB`**（安全水位预算 `<= 128.0 MB`，占 `docker-compose.yml` `mem_limit: 256m` 的 `12.1%`）；**2GB ECS 线上五域遍历稳态**：systemd `cgroup MemoryCurrent ≈ 66.2~69.1 MB`（进程映射 `VmRSS ≈ 91.6~94.0 MB`，含共享 `.so` 映射页），双口径均远低于 `128 MB` 安全红线。
+  - **离线压测稳态内存**：**`31.00 MB`**（安全水位预算 `<= 128.0 MB`，占 `docker-compose.yml` `mem_limit: 256m` 的 `12.1%`）；**2GB ECS 线上五域遍历稳态**：systemd `cgroup MemoryCurrent ≈ 62.4~66.2 MB`（进程映射 `VmRSS ≈ 89.9~94.0 MB`，含共享 `.so` 映射页），双口径均远低于 `128 MB` 安全红线。
 
 ---
 
-## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–25 增量基线）
+## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–28 增量基线）
 
-- **入口载荷、路径边界与 SQLite 事务/索引防线**：
-  - `POST /api/mcp/rpc` 与 `POST /api/supervisor/incidents/stream`（含 `custom_fixtures`）统一受 `MAX_JSON_BODY_BYTES`（默认 **`4 MiB`**）流式上限保护，超限直返 `HTTP 413 payload_too_large`；`serve_spa_or_404` 采用 `Path.is_relative_to()` 精确目录边界防兄弟前缀绕过；
+- **入口载荷、路径边界、BFF 断连与 SQLite 事务/索引防线**：
+  - `POST /api/mcp/rpc`、`POST /api/supervisor/incidents/stream`（含 `custom_fixtures`）与五域 BFF 反代统一动态对齐 `MAX_JSON_BODY_BYTES`（默认 **`4 MiB`**，BFF 保留 `MAX_PROXY_BODY_BYTES` 覆盖兼容），超限直返 `HTTP 413 payload_too_large`；BFF SSE 流式反代补齐 `request.is_disconnected()` 与 `asyncio.CancelledError`/`GeneratorExit` 显式退出释放上游连接；`serve_spa_or_404` 采用 `Path.is_relative_to()` 精确目录边界防兄弟前缀绕过；
+  - `POST /api/supervisor/dispatch/preview` 与 `/api/mcp/rpc` 通过深化后的 `_validate_extra_constraints()` 严格校验 `pm_windows` 嵌套字段（64 项上限）、`temp_banned_chambers`（16 项上限）、`priority_boost_lots`（64 项上限）与 `down_duration_min`，畸形结构统一返回 `422 invalid_extra_constraints`（MCP 返回 JSON-RPC `-32602`），彻底杜绝 500；
   - `update_incident_constraints_atomic` / `finalize_approval_atomic` / `finalize_rejection_atomic` 在 `BEGIN IMMEDIATE` 事务与 `UPDATE ... WHERE` 中双重守卫 `hitl_status NOT IN ('approved', 'rejected')`，杜绝 TOCTOU 覆写（`HTTP 409 incident_already_finalized`）；
   - `incidents` 与 `approval_tokens` 新增 6 组复合/局部索引（含 `idx_incidents_pitfall_hits` 轻量列回填迁移消除飞轮统计全表扫描大字段 `arbitration_json`），并在 `delete_incident` 与 `prune_old_records` 同步级联回收 `approval_tokens`（零孤儿令牌）。
+- **弃权/快路径双端状态机守卫与前端异步防竞态（Round 26–27 · `FAB-32`/`FAB-34`/`FAB-35`）**：
+  - `POST /api/supervisor/incidents/{incident_id}/constraints` 显式拦截 `escalated_human_council` 与 `fast_pass_normal` 返回 `422 constraint_edit_not_allowed`（版本维持 `v1` 不被污染）；前端 `DispatchGanttPanel.jsx` 拆分 `canApproveAndEditSchedule` 与 `canRejectForFlywheel`，弃权工单禁用自动签发与排程追改但完整保留「驳回并登记避坑案例」飞轮闭环；
+  - `DispatchGanttPanel.jsx` 通过 `formatConstraintAlert()` 将全部约束与冲突报错码/违例规则中文化分级展示（红/琥珀双色、零英文枚举裸露），并补齐 Stage 2/3 在 390px 窄屏下的触控高度与暗色悬停对比度；
+  - `App.jsx` 引入 `activeIncidentIdRef`、`actionSeqRef`、`wipPreviewAbortRef` 与 `invalidateInFlightActions()`，全面守护排程追改、WIP 预览与 HITL 签批杜绝慢响应跨工单覆写。
 - **7×24 SQLite 存储水位遥测与历史留存治理**：
   - `GET /api/observability` 透出 `storage`（`db + wal + shm` 实际体积、7 张核心表行数与 `64 MB` 水位预算）；`POST /api/admin/storage/prune`（`admin` RBAC + `DEMO_PROTECT_DELETE` 保护，支持 `dry_run=true` 只读预览）在永久保留已签批与避坑案例前提下安全裁剪过期记录并执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
 - **三服务耦合数字孪生盲测沙箱（`/api/sim/*`，详见 [`docs/data_provenance.md`](data_provenance.md)）**：
-  - 依托 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范生成 6 类跨库盲测工单（支持随机盲盒封口 `random_blind` 脱敏、跨场景错配拆封 `422 sim_incident_mismatch`、未拆封验算包 `403 blind_box_sealed` 锁定与独立三端沙箱隔离）；
-  - `app/sim/coupled_injector.py` 复用事件循环级 Keep-Alive 连接池并在下游失败时自动执行补偿清理，`DELETE /api/sim/reset` 严格限定沙箱作用域，在 `DEMO_PROTECT_DELETE=1` 下 100% 保护正式工单与已验/避坑案例库。
+  - 依托 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范生成 6 类跨库盲测工单（支持随机盲盒封口 `random_blind` 脱敏、中性无剧透 FDC 晶圆编号 `sim_<hex>_w1`、`/incidents/stream` 小写/空白 `SIM-*` 规范化、跨场景错配拆封 `422 sim_incident_mismatch`、未拆封验算包 `403 blind_box_sealed` 锁定与独立三端沙箱隔离）；
+  - `app/sim/coupled_injector.py` 复用事件循环级 Keep-Alive 连接池并在下游失败时自动执行补偿清理，`DELETE /api/sim/reset` 严格限定沙箱作用域，在 `DEMO_PROTECT_DELETE=1` 下 100% 保护正式工单与已验/避坑案例库，前端重置后自动清理主舞台幽灵 `SIM-*` 工单并回切首个可用精选场景。
 - **自然语言约束编译器与仲裁打分器边界加固（Round 25 · `FAB-31`）**：
   - `app/dispatch/nl_constraint_compiler.py` 支持跨午夜时钟窗（如 `22点到次日2点` / `23:00-01:00`）、同句多窗提取、重叠/紧邻 PM 窗口自动合并及逗号分隔多腔禁排与中英文/全量解禁；`app/dispatch/etch_cpsat.py` 在构造 CP-SAT `AddNoOverlap` 前按腔室合并固定阻塞段，彻底杜绝故障停腔与 PM 窗重叠导致的假 `INFEASIBLE`；
   - `app/arbitration/scorer.py` 精准区分局部非竞争腔室 FDC 瞬断（`partial_fdc_degraded` 保留一轮铁证与已确证主根因停腔保护）与高统计竞争腔室失联阻塞，并在复合缺陷下保留一轮复合语义、支持同机台不同工位并过滤二轮淘汰幽灵与无 WAT 弱噪声次生根因。
