@@ -21,6 +21,26 @@ function resolveInitialModule() {
   return VALID_MODULES.has(mod) ? mod : "workbench";
 }
 
+function syncIncidentIdInUrl(nextIncidentId) {
+  if (typeof window === "undefined" || !window.history?.replaceState) return;
+  try {
+    const url = new URL(window.location.href);
+    const cleaned = String(nextIncidentId || "").trim();
+    if (cleaned) {
+      url.searchParams.set("incident_id", cleaned);
+      url.searchParams.delete("scenario_id");
+      url.searchParams.delete("lot_id");
+      url.searchParams.delete("wafer_id");
+      url.searchParams.delete("from");
+    } else {
+      url.searchParams.delete("incident_id");
+    }
+    window.history.replaceState({}, "", url.toString());
+  } catch {
+    // Ignore restricted history environments
+  }
+}
+
 function ModuleLoadingFallback({ label }) {
   return (
     <div className="flex-1 flex items-center justify-center p-10 text-xs text-slate-500 dark:text-slate-400 animate-pulse">
@@ -355,15 +375,25 @@ export default function App() {
       fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(qIncidentId)}`), {
         signal: ctrl.signal,
       })
-        .then((r) => (r.ok ? r.json() : null))
+        .then(async (r) => {
+          if (!r.ok) {
+            const raw = await r.text().catch(() => "");
+            throw new Error(extractReadableError(raw, r.status));
+          }
+          return r.json();
+        })
         .then((rec) => {
           if (rec && rec.incident_id && historyLoadSeqRef.current === seq) {
             if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
             hydrateRecordIntoWorkbench(rec, false);
+            syncIncidentIdInUrl(rec.incident_id);
             setWorkbenchStage("verdict");
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (err?.name === "AbortError" || historyLoadSeqRef.current !== seq) return;
+          setErrorMsg(`未找到链接指定的历史工单 ${qIncidentId}（${err?.message || "可能已被归档清理"}），请在左侧场景池重新选择。`);
+        });
     }
 
     setScenariosLoading(true);
@@ -657,6 +687,9 @@ export default function App() {
               setLatencyMs(Math.round(performance.now() - tStart));
             }
             hydrateRecordIntoWorkbench(rec, true);
+            if (rec?.incident_id) {
+              syncIncidentIdInUrl(rec.incident_id);
+            }
             setStageMessage("");
           } else if (evType === "error") {
             setErrorMsg(payload.message || payload.error || "会诊流返回异常");
@@ -729,6 +762,9 @@ export default function App() {
         }));
       }
       hydrateRecordIntoWorkbench(rec, false);
+      if (rec?.incident_id) {
+        syncIncidentIdInUrl(rec.incident_id);
+      }
     } catch (err) {
       if (err?.name === "AbortError" || historyLoadSeqRef.current !== seq) return;
       setErrorMsg(`加载历史会诊工单失败：${err.message || err}`);
@@ -1006,10 +1042,12 @@ export default function App() {
   );
 
   const handleJumpToFdc = useCallback(
-    ({ fdcWaferId, chamber } = {}) => {
+    ({ fdcWaferId, waferId, chamber, lotId } = {}) => {
+      const resolvedFdcWafer = fdcWaferId || waferId || "";
       setContextOverride((prev) => ({
         ...prev,
-        fdcWaferId: fdcWaferId || prev.fdcWaferId,
+        lotId: lotId || prev.lotId,
+        fdcWaferId: resolvedFdcWafer || prev.fdcWaferId,
         chamber: chamber || prev.chamber,
         syncToken: (prev.syncToken || 0) + 1,
       }));
@@ -1255,6 +1293,7 @@ export default function App() {
             ) : (
               <ArbitrationSwimlane
                 forceWelcome={workbenchStage === "welcome"}
+                incidentId={incidentId}
                 swimlaneEvents={swimlaneEvents}
                 arbitration={arbitration}
                 blastRadius={blastRadius}
@@ -1372,7 +1411,7 @@ export default function App() {
             }}
             onJumpToYms={({ lotId, waferId }) => handleJumpToYms({ lotId, waferId })}
             onJumpToFdc={({ waferId, chamber, lotId }) =>
-              handleJumpToFdc({ waferId, chamber, lotId })
+              handleJumpToFdc({ fdcWaferId: waferId, chamber, lotId })
             }
           />
         </Suspense>

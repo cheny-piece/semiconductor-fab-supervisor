@@ -13,6 +13,40 @@ from app.db.sqlite_store import SQLiteSupervisorStore
 VALID_EVIDENCE_PREFIXES = ("YMS:", "FDC:", "OCAP:", "MCP:")
 _INLINE_CITATION_RE = re.compile(r"\b(?:YMS|FDC|OCAP|MCP):[A-Za-z0-9_\-]+\b")
 
+_USER_FACING_ENUM_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"[\(（]\s*CONFLICT_A_CONFOUNDER\s*[\)）]|\bCONFLICT_A_CONFOUNDER\b"),
+        "路由混杂假阳性",
+    ),
+    (
+        re.compile(r"[\(（]\s*CONFLICT_B_SUBTHRESHOLD\s*[\)）]|\bCONFLICT_B_SUBTHRESHOLD\b"),
+        "亚阈值漂移漏报",
+    ),
+    (
+        re.compile(r"[\(（]\s*CONFLICT_C_COMPOSITE\s*[\)）]|\bCONFLICT_C_COMPOSITE\b"),
+        "复合双源叠加",
+    ),
+    (re.compile(r"\bNONE_OR_ALIGNED\b"), "多源一致"),
+    (re.compile(r"\bawaiting_hitl\b"), "待人工签批"),
+    (re.compile(r"\bfast_pass_normal\b"), "正常快路径放行"),
+    (re.compile(r"\bescalated_human_council\b"), "升级人工专家会诊"),
+    (re.compile(r"\bsubthreshold_drift\b"), "亚阈值漂移"),
+    (re.compile(r"\bfdc_unreachable\b"), "FDC 服务不可达"),
+    (re.compile(r"\byms_unreachable\b"), "YMS 服务不可达"),
+)
+
+
+def sanitize_user_facing_summary(text: Optional[str]) -> str:
+    """Replace internal arbitration/workflow enum tokens with plain Chinese while keeping grounded evidence IDs intact."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for pattern, zh_label in _USER_FACING_ENUM_PATTERNS:
+        cleaned = pattern.sub(zh_label, cleaned)
+    cleaned = cleaned.replace("（（", "（").replace("））", "）")
+    cleaned = re.sub(r"(路由混杂假阳性|亚阈值漂移漏报|复合双源叠加)\1+", r"\1", cleaned)
+    return cleaned.strip()
+
 LLMCallable = Callable[[List[Dict[str, str]]], Awaitable[Tuple[str, Dict[str, int]]]]
 
 
@@ -192,17 +226,17 @@ def build_deterministic_executive_summary(
         pitfall_suffix = f" [历史避坑警示：{'; '.join(pf_tags)}]"
 
     if status == "fast_pass_normal":
-        return (
+        return sanitize_user_facing_summary(
             f"批次 {lot_id} 经 ONNX 0-Token 快路径核验良率与晶圆空间分布正常，关联刻蚀腔室无活跃物理告警，直接放行归档{cite_tag}。"
         )
 
     if status == "escalated_human_council":
         if decision.get("fdc_degraded"):
-            return (
+            return sanitize_user_facing_summary(
                 f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 FDC 物理探针服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
                 f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
             )
-        return (
+        return sanitize_user_facing_summary(
             f"批次 {lot_id}（缺陷特征：{defect_pattern}）跨源核查后最高联合置信度仅为 {c_joint:.2f}（低于 0.65 裁决门槛）。"
             f"系统执行诚实弃权：拒绝强行指认唯一根因或自动停腔，已转交人工专家会诊并建议预防性抽检{cite_tag}{pitfall_suffix}。"
         )
@@ -233,7 +267,7 @@ def build_deterministic_executive_summary(
     if sops:
         parts.append(f"匹配规程《{sops[0].get('title', 'OCAP')}》生成受控围堵与排程提案，待 HITL 签批生效。")
 
-    return "".join(parts) + cite_tag + pitfall_suffix
+    return sanitize_user_facing_summary("".join(parts) + cite_tag + pitfall_suffix)
 
 
 def _normalize_llm_content(raw_content: Any) -> str:
@@ -438,7 +472,8 @@ async def verify_and_finalize_arbitration(
                 "content": (
                     "你是晶圆厂多 Agent 仲裁总控工程师。请仅基于输入 JSON 输出严格 JSON："
                     '{"executive_summary": "...", "cited_evidence_ids": ["..."]}。'
-                    "严禁编造任何不在 allowed_evidence_ids 中的引用 ID，若有 pitfall_warnings 必须在摘要中包含对应 PITFALL-* 编号。"
+                    "严禁编造任何不在 allowed_evidence_ids 中的引用 ID，若有 pitfall_warnings 必须在摘要中包含对应 PITFALL-* 编号；"
+                    "摘要须使用直白中文业务语言，严禁直接输出 CONFLICT_A_CONFOUNDER / CONFLICT_B_SUBTHRESHOLD / CONFLICT_C_COMPOSITE / awaiting_hitl 等内部英文枚举码。"
                 ),
             },
             {"role": "user", "content": compact_prompt_json},
@@ -477,12 +512,14 @@ async def verify_and_finalize_arbitration(
                         if cleaned_id and cleaned_id not in dedup_cited:
                             dedup_cited.append(cleaned_id)
                     candidate_decision = dict(decision)
-                    candidate_summary = str(parsed.get("executive_summary") or "").strip()
+                    candidate_summary = sanitize_user_facing_summary(
+                        str(parsed.get("executive_summary") or "").strip()
+                    )
                     if candidate_summary and pitfall_warnings:
                         for p in pitfall_warnings[:2]:
                             if p["pitfall_id"] not in candidate_summary:
                                 candidate_summary += f" [避坑警示:{p['pitfall_id']}]"
-                    candidate_decision["executive_summary"] = candidate_summary
+                    candidate_decision["executive_summary"] = sanitize_user_facing_summary(candidate_summary)
                     candidate_decision["cited_evidence_ids"] = dedup_cited
                     ok, err_list = validate_arbitration_output(
                         candidate_decision,

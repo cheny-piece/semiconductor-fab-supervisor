@@ -5,9 +5,11 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -1403,6 +1405,7 @@ function SimBlindGradeCard({ simGrade }) {
 }
 
 export default function ArbitrationSwimlane({
+  incidentId = null,
   swimlaneEvents,
   arbitration,
   blastRadius,
@@ -1422,8 +1425,63 @@ export default function ArbitrationSwimlane({
 }) {
   const bottomRef = useRef(null);
   const topRef = useRef(null);
+  const copyTimerRef = useRef(null);
   const [showRawTrace, setShowRawTrace] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const events = Array.isArray(swimlaneEvents) ? swimlaneEvents : [];
+
+  useEffect(() => {
+    setLinkCopied(false);
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [incidentId]);
+
+  const handleCopyIncidentLink = async () => {
+    if (!incidentId || typeof window === "undefined") return;
+    const shareUrl = new URL(window.location.href);
+    shareUrl.searchParams.delete("module");
+    shareUrl.searchParams.delete("tab");
+    shareUrl.searchParams.delete("scenario_id");
+    shareUrl.searchParams.delete("lot_id");
+    shareUrl.searchParams.delete("wafer_id");
+    shareUrl.searchParams.delete("from");
+    shareUrl.searchParams.set("incident_id", incidentId);
+    const text = shareUrl.toString();
+
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setLinkCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setLinkCopied(false), 2200);
+    }
+  };
 
   const cardEvents = useMemo(
     () => events.filter((ev) => ev.event === "agent_report" || ev.event === "conflict_detected"),
@@ -1509,6 +1567,30 @@ export default function ArbitrationSwimlane({
           </h2>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {showExecutiveFirst && incidentId && (
+            <button
+              type="button"
+              onClick={handleCopyIncidentLink}
+              title={`复制工单 ${incidentId} 直达深链，方便分享复现现场`}
+              className={`px-2 py-0.5 rounded border text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                linkCopied
+                  ? "border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-indigo-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+              }`}
+            >
+              {linkCopied ? (
+                <>
+                  <Check className="w-3 h-3 shrink-0" />
+                  <span>已复制链接</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3 shrink-0" />
+                  <span>复制工单链接</span>
+                </>
+              )}
+            </button>
+          )}
           {showExecutiveFirst && cardEvents.length > 0 && (
             <button
               type="button"

@@ -126,7 +126,7 @@ def detect_cross_agent_conflict(
             "conflict_type": CONFLICT_C_COMPOSITE,
             "fdc_degraded": False,
             "summary": (
-                f"检测到复合缺陷冲突（{CONFLICT_C_COMPOSITE}）：晶圆呈现叠加图案 {defect_pat}，"
+                f"检测到复合双源叠加冲突：晶圆呈现叠加图案 {defect_pat}，"
                 "单一刻蚀工序无法解释机械/跨工序次生缺陷分量，需拆分多源联合根因。"
             ),
             "followup_actions": actions,
@@ -172,7 +172,7 @@ def detect_cross_agent_conflict(
                     "conflict_type": CONFLICT_B_SUBTHRESHOLD,
                     "fdc_degraded": False,
                     "summary": (
-                        f"检测到亚阈值漂移冲突（{CONFLICT_B_SUBTHRESHOLD}）：YMS 空间缺陷指向 {top_key}，"
+                        f"检测到亚阈值漂移漏报冲突：YMS 空间缺陷指向 {top_key}，"
                         f"FDC 在默认高门槛 Z=5.5 下未报硬告警但存在潜伏物理漂移迹象（max|Z|={max_z:.2f}），发起降阈 Z=3.5 复核。"
                     ),
                     "followup_actions": actions,
@@ -232,7 +232,7 @@ def detect_cross_agent_conflict(
                 "conflict_type": CONFLICT_A_CONFOUNDER,
                 "fdc_degraded": False,
                 "summary": (
-                    f"检测到路由混杂假阳性冲突（{CONFLICT_A_CONFOUNDER}）：YMS 首轮统计怀疑 {top_key}，"
+                    f"检测到路由混杂假阳性冲突：YMS 首轮统计怀疑 {top_key}，"
                     f"但 FDC 72 维传感器平稳正常（max|Z|={max_z:.2f}），高度疑似批次共线混杂，启动排除反查。"
                 ),
                 "followup_actions": actions,
