@@ -296,7 +296,7 @@ function GanttTimelineSection({
                     {cid}
                   </div>
 
-                  <div className="flex-1 relative h-6.5 rounded bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden">
+                  <div className="flex-1 relative h-7 rounded bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden">
                     {ticks.slice(1, -1).map((m) => (
                       <div
                         key={m}
@@ -685,12 +685,12 @@ export default function DispatchGanttPanel({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
                     <span>Blast Radius · MES 过站回溯</span>
-                    <span className="px-1.5 py-0.2 rounded font-mono bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    <span className="px-1.5 py-0.5 rounded font-mono bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
                       {blastRadius?.evidence_id || "MCP:HOLD-01"}
                     </span>
                     {blastRadius && (
                       <span
-                        className={`px-1.5 py-0.2 rounded font-semibold border ${
+                        className={`px-1.5 py-0.5 rounded font-semibold border ${
                           blastRadius.detection_source === "cp_wat"
                             ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
                             : "bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40"
@@ -816,7 +816,7 @@ export default function DispatchGanttPanel({
                                 <div className="flex flex-col gap-0.5">
                                   <span
                                     title={`同时经过 ${srcChambers.join(" + ")}`}
-                                    className="px-1 py-0.2 rounded border text-[9px] font-bold bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40 whitespace-nowrap"
+                                    className="px-1 py-0.5 rounded border text-[9px] font-bold bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40 whitespace-nowrap"
                                   >
                                     双源叠加 ({srcChambers.length})
                                   </span>
@@ -826,7 +826,7 @@ export default function DispatchGanttPanel({
                                 </div>
                               ) : srcChambers.length > 0 ? (
                                 <span
-                                  className={`px-1.5 py-0.2 rounded border text-[9px] font-bold whitespace-nowrap ${
+                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-bold whitespace-nowrap ${
                                     isSecondaryOnly
                                       ? "bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
                                       : "bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
@@ -840,7 +840,7 @@ export default function DispatchGanttPanel({
                             </td>
                             <td className="py-1 px-1.5">
                               <span
-                                className={`px-1.5 py-0.2 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(
+                                className={`px-1.5 py-0.5 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(
                                   prio
                                 )}`}
                               >
@@ -855,7 +855,7 @@ export default function DispatchGanttPanel({
                                 <span className="text-slate-700 dark:text-slate-200 font-medium">
                                   {stepLabel}
                                 </span>
-                                <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${riskMeta.cls}`}>
+                                <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${riskMeta.cls}`}>
                                   {riskMeta.label}
                                 </span>
                               </div>
@@ -892,7 +892,7 @@ export default function DispatchGanttPanel({
                   <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                   HITL 现场追改与签批落地
                   {canInteractHitl && (
-                    <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
                       最后一步
                     </span>
                   )}
@@ -1430,14 +1430,14 @@ export default function DispatchGanttPanel({
                         {hoveredLotId} ({(inspectedAfter || inspectedBefore).priority} · {(inspectedAfter || inspectedBefore).recipeId})
                       </span>
                       {inspectedBefore && (
-                        <span className="px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200">
+                        <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200">
                           改前：{inspectedBefore.chamberId} {inspectedBefore.startMin}~{inspectedBefore.endMin}m
                           {inspectedBefore.qTimeViolated ? " ⚠超期" : ""}
                         </span>
                       )}
                       <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
                       {inspectedAfter && (
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-bold">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-bold">
                           改后：{inspectedAfter.chamberId} {inspectedAfter.startMin}~{inspectedAfter.endMin}m
                           {inspectedAfter.qTimeViolated
                             ? " ⚠仍超期"

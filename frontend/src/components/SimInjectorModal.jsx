@@ -240,7 +240,7 @@ export default function SimInjectorModal({
       role="dialog"
       aria-modal="true"
       aria-label="可控故障注入实验台"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}

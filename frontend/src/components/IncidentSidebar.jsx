@@ -206,7 +206,7 @@ export default function IncidentSidebar({
             <button
               type="button"
               onClick={onOpen}
-              className="px-1 py-0.2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-0.5 transition"
+              className="px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-0.5 transition"
             >
               <span>进</span>
               <ArrowUpRight className="w-2.5 h-2.5" />
@@ -380,7 +380,7 @@ export default function IncidentSidebar({
                       <Star className="w-2.5 h-2.5 text-amber-500 fill-amber-400 shrink-0" />
                     )}
                   </div>
-                  <span className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold shrink-0 ${cat.cls}`}>
+                  <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 ${cat.cls}`}>
                     {cat.badge}
                   </span>
                 </div>
@@ -390,7 +390,7 @@ export default function IncidentSidebar({
                 <div className="flex items-center justify-between gap-1 mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                   <span className="truncate">{scen.lot_id || "-"}</span>
                   {scen.is_simulated ? (
-                    <span className="px-1 py-0.2 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200 font-sans font-bold text-[9px] shrink-0">
+                    <span className="px-1 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200 font-sans font-bold text-[9px] shrink-0">
                       Live 盲测
                     </span>
                   ) : hideSpoilers ? (
@@ -487,7 +487,7 @@ export default function IncidentSidebar({
                         {inc.scenario_id ? `${inc.scenario_id} · ` : ""}
                         {incId.slice(-8)}
                       </span>
-                      <span className={`px-1 py-0.2 rounded text-[9px] font-medium shrink-0 ${badge.cls}`}>
+                      <span className={`px-1 py-0.5 rounded text-[9px] font-medium shrink-0 ${badge.cls}`}>
                         {badge.text}
                       </span>
                     </button>

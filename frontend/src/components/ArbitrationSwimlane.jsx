@@ -647,7 +647,7 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
                 </span>
               )}
               {(sen.shape_label || sen.shape) && (
-                <span className="px-1 py-0.2 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                <span className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                   {sen.shape_label || sen.shape}
                 </span>
               )}
@@ -873,7 +873,7 @@ function ArbitrationDecisionCard({
                 {secondaryRoots.map((sr, i) => (
                   <span
                     key={i}
-                    className="px-1.5 py-0.2 rounded font-mono text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                    className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
                   >
                     + {formatEntityLabel(sr)}
                   </span>
@@ -960,7 +960,7 @@ function ArbitrationDecisionCard({
                 ? ` 联合围堵 ${1 + secondaryRoots.length} 处故障源（主 + 跨工段次生）`
                 : ` 针对 ${formatEntityLabel(decision.primary_root)} 回溯围堵`}
             </span>
-            <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold shrink-0">
+            <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold shrink-0">
               ② → ③ 联动
             </span>
           </div>
@@ -986,7 +986,7 @@ function ArbitrationDecisionCard({
                         YMS 晶圆实证
                       </span>
                       {primaryYmsArtifact.yield_pct != null && (
-                        <span className="px-1.5 py-0.2 rounded bg-amber-100/80 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-mono font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100/80 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-mono font-semibold">
                           良率 {Number(primaryYmsArtifact.yield_pct).toFixed(1)}%
                         </span>
                       )}
@@ -1074,7 +1074,7 @@ function ArbitrationDecisionCard({
                       <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
                         {pf.pitfall_id}
                       </span>
-                      <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-200/80 dark:bg-amber-500/30 text-amber-950 dark:text-amber-100">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-200/80 dark:bg-amber-500/30 text-amber-950 dark:text-amber-100">
                         {catLabel}
                       </span>
                     </div>
@@ -1185,7 +1185,7 @@ function ArbitrationDecisionCard({
                         <span className="truncate">{sop.title}</span>
                       </span>
                       {sop.action_type && (
-                        <span className="px-1.5 py-0.2 rounded font-mono text-[10px] bg-purple-200/70 dark:bg-purple-500/30 text-purple-900 dark:text-purple-200 shrink-0">
+                        <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-200/70 dark:bg-purple-500/30 text-purple-900 dark:text-purple-200 shrink-0">
                           {formatOcapAction(sop.action_type)}
                         </span>
                       )}
@@ -1265,21 +1265,21 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
       </div>
       <div className="grid grid-cols-1 gap-1 text-[11px] text-amber-950/90 dark:text-amber-100/90">
         <div className="flex items-start gap-1.5">
-          <span className="px-1 py-0.2 rounded bg-amber-200/80 dark:bg-amber-500/30 font-mono text-[10px] font-bold shrink-0">
+          <span className="px-1 py-0.5 rounded bg-amber-200/80 dark:bg-amber-500/30 font-mono text-[10px] font-bold shrink-0">
             ① 冲突
           </span>
           <span className="leading-snug break-words">{sanitizeDisplayText(conflictEvent.summary || meta.desc)}</span>
         </div>
         {actions.length > 0 && (
           <div className="flex items-start gap-1.5">
-            <span className="px-1 py-0.2 rounded bg-sky-200/80 dark:bg-sky-500/30 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-bold shrink-0">
+            <span className="px-1 py-0.5 rounded bg-sky-200/80 dark:bg-sky-500/30 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-bold shrink-0">
               ② 反查
             </span>
             <span className="leading-snug break-words">{sanitizeDisplayText(actions[0])}</span>
           </div>
         )}
         <div className="flex items-start gap-1.5">
-          <span className="px-1 py-0.2 rounded bg-indigo-200/80 dark:bg-indigo-500/30 text-indigo-900 dark:text-indigo-200 font-mono text-[10px] font-bold shrink-0">
+          <span className="px-1 py-0.5 rounded bg-indigo-200/80 dark:bg-indigo-500/30 text-indigo-900 dark:text-indigo-200 font-mono text-[10px] font-bold shrink-0">
             ③ 结论
           </span>
           <span className="leading-snug break-words">

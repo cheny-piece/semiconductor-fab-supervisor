@@ -480,6 +480,10 @@ def test_random_blind_box_injection_seals_all_spoilers_until_grading(
     assert "useState(true)" in sidebar_src and "blindMode" in sidebar_src
     assert 'useState("random_blind")' in modal_src and "blind_sealed" in modal_src
 
+    # Regression guard: DispatchGanttPanel must never use invalid Tailwind v3 height `h-6.5` (collapses bars to 0px)
+    gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
+    assert "h-6.5" not in gantt_src and "h-7" in gantt_src
+
 
 # ---------------- Round 21 Regressions: FAB-22, FAB-23, FAB-24 ----------------
 

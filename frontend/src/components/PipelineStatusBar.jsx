@@ -500,7 +500,7 @@ export default function PipelineStatusBar({
                       </span>
                     </span>
                     {step.activeRing && (
-                      <span className="px-1 py-0.2 rounded text-[9px] font-bold bg-indigo-600 text-white shrink-0">
+                      <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-indigo-600 text-white shrink-0">
                         当前
                       </span>
                     )}
