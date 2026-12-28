@@ -18,7 +18,8 @@ from app.security import require_min_role
 
 router = APIRouter(tags=["bff-proxy"])
 
-MAX_PROXY_BODY_BYTES = 4 * 1024 * 1024  # 4 MiB cap protects 2GB ECS from oversized uploads
+_DEFAULT_MAX_PROXY_BODY_BYTES = 4 * 1024 * 1024
+MAX_PROXY_BODY_BYTES = _DEFAULT_MAX_PROXY_BODY_BYTES  # Default 4 MiB cap; dynamically aligned with cfg.max_json_body_bytes
 
 _BFF_CLIENTS_LOCK = threading.Lock()
 _BFF_LOOP_CLIENTS: Dict[int, httpx.AsyncClient] = {}
@@ -297,7 +298,12 @@ async def _proxy_request(
     }
     if extra_headers:
         req_headers.update(extra_headers)
-    body = await _read_bounded_body(request, max_bytes=MAX_PROXY_BODY_BYTES)
+    effective_max_body_bytes = (
+        MAX_PROXY_BODY_BYTES
+        if MAX_PROXY_BODY_BYTES != _DEFAULT_MAX_PROXY_BODY_BYTES
+        else cfg.max_json_body_bytes
+    )
+    body = await _read_bounded_body(request, max_bytes=effective_max_body_bytes)
 
     is_stream = normalized.endswith("/stream")
     if is_stream:
@@ -332,8 +338,18 @@ async def _proxy_request(
                             yield f"event: error\ndata: {json.dumps({'error': msg}, ensure_ascii=False)}\n\n".encode("utf-8")
                         return
                     async for chunk in upstream.aiter_bytes():
+                        if await request.is_disconnected():
+                            break
                         yield chunk
+            except (asyncio.CancelledError, GeneratorExit):
+                # Client disconnected mid-stream; re-raise so context manager closes upstream stream cleanly
+                raise
             except Exception as exc:
+                try:
+                    if await request.is_disconnected():
+                        return
+                except Exception:
+                    pass
                 msg = f"{service.upper()} 专家服务连接超时或不可达（{type(exc).__name__}）"
                 if sse_format == "fdc":
                     yield f"data: {json.dumps({'stage': 'error', 'message': msg}, ensure_ascii=False)}\n\n".encode("utf-8")

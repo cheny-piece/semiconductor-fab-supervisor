@@ -272,17 +272,41 @@ async def get_wip_scenarios() -> Dict[str, Any]:
 
 @app.post("/api/supervisor/dispatch/preview")
 async def preview_dispatch_schedule(body: DispatchPreviewRequest) -> Dict[str, Any]:
+    from app.mcp_server.fab_dispatch_mcp import MCPInvalidParamsError, _validate_extra_constraints
+
+    try:
+        validated_constraints = _validate_extra_constraints(body.extra_constraints)
+    except MCPInvalidParamsError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_extra_constraints",
+                "violated_rule": "dispatch_preview_schema",
+                "reason": f"排程预览附加约束参数结构不合法：{exc}",
+            },
+        ) from exc
+
     q_ch = body.quarantined_chamber
-    sched = await asyncio.to_thread(
-        bridge_call_mcp_tool,
-        "solve_etch_dispatch_cpsat",
-        {
-            "quarantined_chamber": q_ch,
-            "down_duration_min": int(body.down_duration_min) if q_ch else 0,
-            "extra_constraints": body.extra_constraints,
-            "wip_scenario_id": (body.wip_scenario_id or "default").strip() or "default",
-        },
-    )
+    try:
+        sched = await asyncio.to_thread(
+            bridge_call_mcp_tool,
+            "solve_etch_dispatch_cpsat",
+            {
+                "quarantined_chamber": q_ch,
+                "down_duration_min": int(body.down_duration_min) if q_ch else 0,
+                "extra_constraints": validated_constraints,
+                "wip_scenario_id": (body.wip_scenario_id or "default").strip() or "default",
+            },
+        )
+    except MCPInvalidParamsError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_extra_constraints",
+                "violated_rule": "dispatch_preview_schema",
+                "reason": f"排程预览附加约束参数结构不合法：{exc}",
+            },
+        ) from exc
     if not q_ch:
         sched["quarantined_chamber"] = None
     reclaim_cold_working_set(60.0)

@@ -341,11 +341,19 @@ def bridge_call_mcp_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
     try:
         mod = importlib.import_module("app.mcp_server.fab_dispatch_mcp")
         fn = getattr(mod, "call_mcp_tool", None)
+        invalid_exc_cls = getattr(mod, "MCPInvalidParamsError", None)
         if callable(fn):
-            res = fn(name, arguments)
+            try:
+                res = fn(name, arguments)
+            except Exception as exc:
+                if invalid_exc_cls is not None and isinstance(exc, invalid_exc_cls):
+                    raise
+                raise
             if isinstance(res, dict):
                 return res
-    except Exception:
+    except Exception as exc:
+        if type(exc).__name__ == "MCPInvalidParamsError":
+            raise
         pass
 
     if name == "calc_blast_radius":

@@ -479,18 +479,89 @@ def _validate_extra_constraints(raw: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(raw, dict):
         raise MCPInvalidParamsError("Parameter 'extra_constraints' must be a JSON object or null.")
+
+    normalized: dict[str, Any] = dict(raw)
+
     if "pm_windows" in raw and raw["pm_windows"] is not None:
-        if not isinstance(raw["pm_windows"], list) or not all(isinstance(item, dict) for item in raw["pm_windows"]):
+        pm_list = raw["pm_windows"]
+        if not isinstance(pm_list, list):
             raise MCPInvalidParamsError("Field 'extra_constraints.pm_windows' must be a list of objects.")
+        if len(pm_list) > 64:
+            raise MCPInvalidParamsError("Field 'extra_constraints.pm_windows' exceeds maximum length of 64.")
+        clean_pms: list[dict[str, Any]] = []
+        for idx, item in enumerate(pm_list):
+            if not isinstance(item, dict):
+                raise MCPInvalidParamsError(f"Field 'extra_constraints.pm_windows[{idx}]' must be an object.")
+            entry = dict(item)
+            if "chamber_id" in entry and entry["chamber_id"] is not None:
+                if not isinstance(entry["chamber_id"], str):
+                    raise MCPInvalidParamsError(
+                        f"Field 'extra_constraints.pm_windows[{idx}].chamber_id' must be a string."
+                    )
+            if "start_min" in entry and entry["start_min"] is not None:
+                entry["start_min"] = _parse_strict_int(
+                    entry["start_min"],
+                    f"extra_constraints.pm_windows[{idx}].start_min",
+                    0,
+                    min_value=0,
+                    max_value=1440,
+                )
+            if "end_min" in entry and entry["end_min"] is not None:
+                entry["end_min"] = _parse_strict_int(
+                    entry["end_min"],
+                    f"extra_constraints.pm_windows[{idx}].end_min",
+                    60,
+                    min_value=0,
+                    max_value=1440,
+                )
+            if "duration_min" in entry and entry["duration_min"] is not None:
+                entry["duration_min"] = _parse_strict_int(
+                    entry["duration_min"],
+                    f"extra_constraints.pm_windows[{idx}].duration_min",
+                    60,
+                    min_value=1,
+                    max_value=1440,
+                )
+            if "reason" in entry and entry["reason"] is not None and not isinstance(entry["reason"], str):
+                raise MCPInvalidParamsError(
+                    f"Field 'extra_constraints.pm_windows[{idx}].reason' must be a string."
+                )
+            clean_pms.append(entry)
+        normalized["pm_windows"] = clean_pms
+
     if "temp_banned_chambers" in raw and raw["temp_banned_chambers"] is not None:
-        if not isinstance(raw["temp_banned_chambers"], list):
-            raise MCPInvalidParamsError("Field 'extra_constraints.temp_banned_chambers' must be a list.")
+        banned = raw["temp_banned_chambers"]
+        if not isinstance(banned, list):
+            raise MCPInvalidParamsError("Field 'extra_constraints.temp_banned_chambers' must be a list of strings.")
+        if len(banned) > 16:
+            raise MCPInvalidParamsError("Field 'extra_constraints.temp_banned_chambers' exceeds maximum length of 16.")
+        for idx, ch in enumerate(banned):
+            if not isinstance(ch, str) or not ch.strip():
+                raise MCPInvalidParamsError(
+                    f"Field 'extra_constraints.temp_banned_chambers[{idx}]' must be a non-empty string."
+                )
+
     if "priority_boost_lots" in raw and raw["priority_boost_lots"] is not None:
-        if not isinstance(raw["priority_boost_lots"], list):
-            raise MCPInvalidParamsError("Field 'extra_constraints.priority_boost_lots' must be a list.")
+        boosts = raw["priority_boost_lots"]
+        if not isinstance(boosts, list):
+            raise MCPInvalidParamsError("Field 'extra_constraints.priority_boost_lots' must be a list of strings.")
+        if len(boosts) > 64:
+            raise MCPInvalidParamsError("Field 'extra_constraints.priority_boost_lots' exceeds maximum length of 64.")
+        for idx, lot_id in enumerate(boosts):
+            if not isinstance(lot_id, str) or not lot_id.strip():
+                raise MCPInvalidParamsError(
+                    f"Field 'extra_constraints.priority_boost_lots[{idx}]' must be a non-empty string."
+                )
+
     if "down_duration_min" in raw and raw["down_duration_min"] is not None:
-        _parse_strict_int(raw["down_duration_min"], "extra_constraints.down_duration_min", 0, min_value=0, max_value=1440)
-    return raw
+        normalized["down_duration_min"] = _parse_strict_int(
+            raw["down_duration_min"],
+            "extra_constraints.down_duration_min",
+            0,
+            min_value=0,
+            max_value=1440,
+        )
+    return normalized
 
 
 def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:

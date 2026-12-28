@@ -983,10 +983,13 @@ export default function App() {
           body?.detail && typeof body.detail === "object"
             ? body.detail
             : body;
+        const errCode = detail?.code || "constraint_violation";
         setConstraintViolation({
           status: 422,
-          code: detail?.code || "constraint_violation",
-          violated_rule: detail?.violated_rule || "qualification_hard_matrix",
+          code: errCode,
+          violated_rule:
+            detail?.violated_rule ||
+            (errCode === "constraint_violation" ? "qualification_hard_matrix" : ""),
           reason:
             detail?.reason ||
             (typeof body?.detail === "string" ? body.detail : null) ||
@@ -1080,10 +1083,14 @@ export default function App() {
           `已切换至「${body.schedule.wip_scenario_label || targetTier}」只读预览（当前工单版本保持 v${version}）`
         );
       } else {
+        const detail =
+          body?.detail && typeof body.detail === "object"
+            ? body.detail
+            : body;
         setConstraintViolation({
           status: resp.status,
-          code: "preview_failed",
-          violated_rule: "dispatch_preview",
+          code: detail?.code || "preview_failed",
+          violated_rule: detail?.violated_rule || "dispatch_preview",
           reason: extractReadableError(body, resp.status),
         });
       }
