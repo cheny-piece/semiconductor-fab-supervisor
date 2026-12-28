@@ -53,27 +53,46 @@ def run_replay_verification() -> dict[str, Any]:
                 rej_data = rej.json()
                 pitfall_id = rej_data.get("pitfall_id")
 
-                # Step 3: Export bad-cases.jsonl and verify lossless replay metadata
+                # Step 3: Export bad-cases.jsonl and verify lossless replay metadata + zero verified-memory pollution
                 exp = client.get("/api/evals/bad-cases.jsonl")
                 assert exp.status_code == 200
                 lines = [json.loads(line) for line in exp.text.splitlines() if line.strip()]
                 assert len(lines) >= 1
+                assert any(
+                    item.get("pitfall_id") == pitfall_id
+                    and item.get("reject_category") == "wrong_arbitration"
+                    and item.get("scenario_id") == "SCEN-10"
+                    for item in lines
+                ), "Exported bad-cases.jsonl missing lossless rejection metadata"
 
-                # Step 4: Re-run the same scenario and verify PITFALL warning is injected into arbitration/evidence
+                obs = client.get("/api/observability")
+                assert obs.status_code == 200
+                flywheel = obs.json().get("memory_flywheel") or {}
+                assert int(flywheel.get("verified_cases_count", 0)) == 0, "Rejected case must never pollute verified memory"
+                assert int(flywheel.get("pitfall_cases_count", 0)) >= 1
+
+                # Step 4: Re-run the same scenario and verify structured PITFALL warning is injected at rank #1
                 r2 = client.post(
                     "/api/supervisor/incidents/stream",
                     json={"scenario_id": "SCEN-10", "transport_mode": "snapshot"},
                 )
                 assert r2.status_code == 200
                 rec2 = _extract_done_record(r2.text)
-                dumped = json.dumps(rec2, ensure_ascii=False)
-                pitfall_injected = bool(pitfall_id and pitfall_id in dumped) or ("PITFALL-" in dumped)
+                arb2 = rec2.get("arbitration") or {}
+                injected_warnings = arb2.get("pitfall_warnings") or []
+                pitfall_injected = bool(
+                    pitfall_id
+                    and injected_warnings
+                    and injected_warnings[0].get("pitfall_id") == pitfall_id
+                    and pitfall_id in str(arb2.get("executive_summary") or "")
+                )
 
                 return {
-                    "ok": True,
+                    "ok": pitfall_injected,
                     "rejected_incident_id": inc_id,
                     "generated_pitfall_id": pitfall_id,
                     "exported_bad_cases_count": len(lines),
+                    "verified_cases_count": int(flywheel.get("verified_cases_count", 0)),
                     "pitfall_injected_on_replay": pitfall_injected,
                 }
         finally:

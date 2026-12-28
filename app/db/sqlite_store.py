@@ -783,38 +783,54 @@ class SQLiteSupervisorStore:
         conflict_type: Optional[str] = None,
         limit: int = 3,
     ) -> List[Dict[str, Any]]:
-        """Retrieve relevant PITFALL-* warnings for automatic pitfall injection in subsequent similar consultations."""
+        """Retrieve relevant PITFALL-* warnings ranked by exact match relevance (scenario > conflict > pattern) then recency."""
         clauses: List[str] = []
-        params: List[Any] = []
+        where_params: List[Any] = []
+        score_terms: List[str] = []
+        score_params: List[Any] = []
+
         if scenario_id:
             clauses.append("scenario_id = ?")
-            params.append(scenario_id)
-        if defect_pattern and defect_pattern.lower() not in {"none", "normal", ""}:
-            clauses.append("defect_pattern = ?")
-            params.append(defect_pattern)
+            where_params.append(scenario_id)
+            score_terms.append("CASE WHEN scenario_id = ? THEN 4 ELSE 0 END")
+            score_params.append(scenario_id)
         if conflict_type:
             clauses.append("conflict_type = ?")
-            params.append(conflict_type)
+            where_params.append(conflict_type)
+            score_terms.append("CASE WHEN conflict_type = ? THEN 2 ELSE 0 END")
+            score_params.append(conflict_type)
+        if defect_pattern and defect_pattern.lower() not in {"none", "normal", ""}:
+            clauses.append("defect_pattern = ?")
+            where_params.append(defect_pattern)
+            score_terms.append("CASE WHEN defect_pattern = ? THEN 1 ELSE 0 END")
+            score_params.append(defect_pattern)
         if not clauses:
             return []
 
         where_sql = " OR ".join(clauses)
-        params.append(max(1, int(limit)))
+        score_sql = " + ".join(score_terms) if score_terms else "0"
+        query_params = [*score_params, *where_params, max(1, int(limit))]
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
                     f"""
                     SELECT pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
-                           conflict_type, reject_category, reviewer_note, created_at
+                           conflict_type, reject_category, reviewer_note, created_at,
+                           ({score_sql}) AS match_score
                     FROM pitfall_cases
                     WHERE {where_sql}
-                    ORDER BY created_at DESC, rowid DESC
+                    ORDER BY match_score DESC, created_at DESC, rowid DESC
                     LIMIT ?;
                     """,
-                    tuple(params),
+                    tuple(query_params),
                 ).fetchall()
-                return [dict(r) for r in rows]
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    item = dict(r)
+                    item.pop("match_score", None)
+                    out.append(item)
+                return out
             finally:
                 conn.close()
 
@@ -838,27 +854,28 @@ class SQLiteSupervisorStore:
 
         where_sql = " OR ".join(clauses)
         params.append(max(1, int(limit)))
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                f"""
-                SELECT case_memory_id, incident_id, scenario_id, defect_pattern, conflict_type,
-                       primary_root_json, joint_confidence, executive_summary, reviewer_note, created_at
-                FROM verified_arbitration_cases
-                WHERE {where_sql}
-                ORDER BY created_at DESC, rowid DESC
-                LIMIT ?;
-                """,
-                tuple(params),
-            ).fetchall()
-            out: List[Dict[str, Any]] = []
-            for r in rows:
-                d = dict(r)
-                d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
-                out.append(d)
-            return out
-        finally:
-            conn.close()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT case_memory_id, incident_id, scenario_id, defect_pattern, conflict_type,
+                           primary_root_json, joint_confidence, executive_summary, reviewer_note, created_at
+                    FROM verified_arbitration_cases
+                    WHERE {where_sql}
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    tuple(params),
+                ).fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    d = dict(r)
+                    d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
 
     def list_verified_cases(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -945,26 +962,27 @@ class SQLiteSupervisorStore:
                 conn.close()
 
     def list_audit_events(self, incident_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
-        conn = self._connect()
-        try:
-            if incident_id:
-                rows = conn.execute(
-                    "SELECT * FROM audit_events WHERE incident_id = ? ORDER BY audit_id ASC LIMIT ?;",
-                    (incident_id, int(limit)),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM audit_events ORDER BY audit_id DESC LIMIT ?;",
-                    (int(limit),),
-                ).fetchall()
-            out: List[Dict[str, Any]] = []
-            for r in rows:
-                d = dict(r)
-                d["detail"] = json.loads(d.pop("detail_json") or "{}")
-                out.append(d)
-            return out
-        finally:
-            conn.close()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if incident_id:
+                    rows = conn.execute(
+                        "SELECT * FROM audit_events WHERE incident_id = ? ORDER BY audit_id ASC LIMIT ?;",
+                        (incident_id, int(limit)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM audit_events ORDER BY audit_id DESC LIMIT ?;",
+                        (int(limit),),
+                    ).fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    d = dict(r)
+                    d["detail"] = json.loads(d.pop("detail_json") or "{}")
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
 
     # ---------------- Atomic Daily LLM Quota ----------------
 
@@ -1100,74 +1118,75 @@ class SQLiteSupervisorStore:
                 conn.close()
 
     def get_observability_stats(self, daily_limit: int) -> Dict[str, Any]:
-        conn = self._connect()
-        try:
-            status_rows = conn.execute(
-                "SELECT status, COUNT(*) AS cnt FROM incidents GROUP BY status;"
-            ).fetchall()
-            routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
+        with self._lock:
+            conn = self._connect()
+            try:
+                status_rows = conn.execute(
+                    "SELECT status, COUNT(*) AS cnt FROM incidents GROUP BY status;"
+                ).fetchall()
+                routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
 
-            conflict_rows = conn.execute(
-                "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents GROUP BY ctype;"
-            ).fetchall()
-            conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
+                conflict_rows = conn.execute(
+                    "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents GROUP BY ctype;"
+                ).fetchall()
+                conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
 
-            v_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM verified_arbitration_cases;").fetchone()["c"])
-            p_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM pitfall_cases;").fetchone()["c"])
-            a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
+                v_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM verified_arbitration_cases;").fetchone()["c"])
+                p_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM pitfall_cases;").fetchone()["c"])
+                a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
 
-            recent_rows = conn.execute(
-                """
-                SELECT incident_id, scenario_id, status, conflict_type, joint_confidence,
-                       latency_ms, token_usage_json, created_at
-                FROM incidents
-                ORDER BY created_at DESC, rowid DESC
-                LIMIT 30;
-                """
-            ).fetchall()
-            trends: List[Dict[str, Any]] = []
-            latencies: List[float] = []
-            for r in recent_rows:
-                tu = json.loads(r["token_usage_json"] or "{}")
-                lat = float(r["latency_ms"])
-                latencies.append(lat)
-                trends.append(
-                    {
-                        "incident_id": r["incident_id"],
-                        "scenario_id": r["scenario_id"],
-                        "status": r["status"],
-                        "conflict_type": r["conflict_type"],
-                        "joint_confidence": float(r["joint_confidence"]),
-                        "latency_ms": round(lat, 2),
-                        "total_tokens": int(tu.get("total_tokens", 0)),
-                        "created_at": r["created_at"],
-                    }
+                recent_rows = conn.execute(
+                    """
+                    SELECT incident_id, scenario_id, status, conflict_type, joint_confidence,
+                           latency_ms, token_usage_json, created_at
+                    FROM incidents
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT 30;
+                    """
+                ).fetchall()
+                trends: List[Dict[str, Any]] = []
+                latencies: List[float] = []
+                for r in recent_rows:
+                    tu = json.loads(r["token_usage_json"] or "{}")
+                    lat = float(r["latency_ms"])
+                    latencies.append(lat)
+                    trends.append(
+                        {
+                            "incident_id": r["incident_id"],
+                            "scenario_id": r["scenario_id"],
+                            "status": r["status"],
+                            "conflict_type": r["conflict_type"],
+                            "joint_confidence": float(r["joint_confidence"]),
+                            "latency_ms": round(lat, 2),
+                            "total_tokens": int(tu.get("total_tokens", 0)),
+                            "created_at": r["created_at"],
+                        }
+                    )
+                s_lat = sorted(latencies)
+                avg_lat = round(sum(s_lat) / len(s_lat), 2) if s_lat else 0.0
+                p95_lat = (
+                    round(s_lat[min(len(s_lat) - 1, int(round(0.95 * (len(s_lat) - 1))))], 2)
+                    if s_lat
+                    else 0.0
                 )
-            s_lat = sorted(latencies)
-            avg_lat = round(sum(s_lat) / len(s_lat), 2) if s_lat else 0.0
-            p95_lat = (
-                round(s_lat[min(len(s_lat) - 1, int(round(0.95 * (len(s_lat) - 1))))], 2)
-                if s_lat
-                else 0.0
-            )
-            return {
-                "quota": self.get_quota_status(daily_limit=daily_limit),
-                "routing_breakdown": routing_breakdown,
-                "conflict_stats": conflict_stats,
-                "memory_flywheel": {
-                    "verified_cases_count": v_cnt,
-                    "pitfall_cases_count": p_cnt,
-                    "audit_events_count": a_cnt,
-                },
-                "latency_summary": {
-                    "sample_count": len(s_lat),
-                    "avg_latency_ms": avg_lat,
-                    "p95_latency_ms": p95_lat,
-                },
-                "recent_incidents": trends,
-            }
-        finally:
-            conn.close()
+                return {
+                    "quota": self.get_quota_status(daily_limit=daily_limit),
+                    "routing_breakdown": routing_breakdown,
+                    "conflict_stats": conflict_stats,
+                    "memory_flywheel": {
+                        "verified_cases_count": v_cnt,
+                        "pitfall_cases_count": p_cnt,
+                        "audit_events_count": a_cnt,
+                    },
+                    "latency_summary": {
+                        "sample_count": len(s_lat),
+                        "avg_latency_ms": avg_lat,
+                        "p95_latency_ms": p95_lat,
+                    },
+                    "recent_incidents": trends,
+                }
+            finally:
+                conn.close()
 
 
 _STORE_CACHE_LOCK = threading.RLock()

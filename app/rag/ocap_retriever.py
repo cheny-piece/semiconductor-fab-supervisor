@@ -54,12 +54,12 @@ _FAB_DOMAIN_ANCHOR_RE = re.compile(
     r"线宽|侧壁|钝化|氯腐蚀|卤素|等离子|射频|偏压|匹配器|匹配箱|匹配网络|背冷|氦气|本底真空|压升率|检漏|"
     r"终点|光谱|微粒|颗粒|良率|环状|划伤|划痕|刮痕|混杂|假阳性|亚阈值|漂移|慢爬|降阈|复合缺陷|"
     r"置信度|弃权|专家委员会|仲裁|会诊|爆炸半径|围堵|扣留|扣批|排程|排产|改派|重排|禁派|加急|甘特图|配方|资质|限时排队|天车|搬运|"
-    r"\b(?:ocap|sop|etch|wafer|lot|wip|fab|mes|chamber|chuck|esc|helium|chiller|rf|tcp|icp|match|"
+    r"(?<![a-z0-9])(?:ocap|sop|etch|wafer|lot|wip|fab|mes|chamber|chuck|esc|helium|chiller|rf|tcp|icp|match|"
     r"focus|edge-ring|scratch|throttle|apc|tmp|ror|mfc|bsgs|cl2|hbr|bcl3|n2|o2|oes|epd|endpoint|"
     r"gate|metal|al-cu|tin|barc|qual|seasoning|pm|particle|cd|aei|adi|wat|goi|fdc|yms|pca|spe|subthreshold|confounder|"
     r"conflict|arbitration|abstain|council|hold|cpsat|cp-sat|ortools|or-tools|hitl|approval_token|"
     r"expected_version|commit_disposition|infeasible|superhot|cmp|slurry|litho|defocus|overlay|cvd|pecvd|"
-    r"showerhead|liner|de-chuck|rcp_etch|q-time|qtime|oht|edd)\b)",
+    r"showerhead|liner|de-chuck|rcp_etch|q-time|qtime|oht|edd)(?![a-z0-9]))",
     re.IGNORECASE,
 )
 
@@ -120,10 +120,12 @@ def _is_adversarial_or_hard_ood(query: str) -> bool:
 
 
 def _tokenize_bm25(text: str) -> list[str]:
-    """Bilingual tokenizer: English words/hyphen-parts + CJK unigrams & bigrams."""
+    """Bilingual tokenizer: English words/hyphen-or-underscore-parts + CJK unigrams & bigrams."""
     lower = text.lower().replace("：", ":")
     # Normalize colon IDs like ocap:sop-01 -> ocap_sop_01 + sop-01
     lower = re.sub(r"\bocap:sop-(\d+)\b", r"ocap_sop_\1 sop-\1 sop\1", lower)
+    # Bridge underscore conflict enums (CONFLICT_A_CONFOUNDER) with hyphenated SOP tags (Conflict-A)
+    lower = re.sub(r"(?<![a-z0-9])conflict_([abc])(?=_|[^a-z0-9]|$)", r"conflict_\1 conflict-\1", lower)
     tokens: list[str] = []
 
     for match in _WORD_RE.finditer(lower):
@@ -132,8 +134,8 @@ def _tokenize_bm25(text: str) -> list[str]:
             continue
         if len(tok) >= 2 or tok in {"z", "q"}:
             tokens.append(tok)
-        if "-" in tok:
-            parts = [p for p in tok.split("-") if len(p) >= 2 and p not in _STOP_TOKENS]
+        if "-" in tok or "_" in tok:
+            parts = [p for p in re.split(r"[-_]+", tok) if len(p) >= 2 and p not in _STOP_TOKENS]
             tokens.extend(parts)
 
     for match in _CJK_BLOCK_RE.finditer(lower):
@@ -160,6 +162,7 @@ def _extract_dense_features(text: str) -> list[str]:
     """Extract word tokens + informative character 2/3-grams for LSA TF-IDF."""
     lower = text.lower().replace("：", ":")
     lower = re.sub(r"\bocap:sop-(\d+)\b", r"ocap_sop_\1 sop-\1", lower)
+    lower = re.sub(r"(?<![a-z0-9])conflict_([abc])(?=_|[^a-z0-9]|$)", r"conflict_\1 conflict-\1", lower)
     feats: list[str] = []
 
     for match in _WORD_RE.finditer(lower):
@@ -167,8 +170,8 @@ def _extract_dense_features(text: str) -> list[str]:
         if tok in _STOP_TOKENS or len(tok) < 2:
             continue
         feats.append(f"w:{tok}")
-        if "-" in tok:
-            for p in tok.split("-"):
+        if "-" in tok or "_" in tok:
+            for p in re.split(r"[-_]+", tok):
                 if len(p) >= 2 and p not in _STOP_TOKENS:
                     feats.append(f"w:{p}")
         if len(tok) >= 4:
@@ -455,15 +458,29 @@ class _OCAPHybridIndex:
 
 _INDEX_LOCK = threading.Lock()
 _CACHED_INDEX: _OCAPHybridIndex | None = None
+_CACHED_KB_PATH: Path | None = None
+
+
+def _resolve_active_kb_path() -> Path:
+    try:
+        from app.config import get_settings
+
+        cfg_path = get_settings().ocap_kb_path
+        if cfg_path.is_file():
+            return cfg_path.resolve()
+    except Exception:
+        pass
+    return (_CONFIG_KB_PATH if _CONFIG_KB_PATH.is_file() else _DATA_KB_PATH).resolve()
 
 
 def get_ocap_index() -> _OCAPHybridIndex:
-    global _CACHED_INDEX
-    if _CACHED_INDEX is None:
+    global _CACHED_INDEX, _CACHED_KB_PATH
+    kb_path = _resolve_active_kb_path()
+    if _CACHED_INDEX is None or _CACHED_KB_PATH != kb_path:
         with _INDEX_LOCK:
-            if _CACHED_INDEX is None:
-                kb_path = _CONFIG_KB_PATH if _CONFIG_KB_PATH.is_file() else _DATA_KB_PATH
+            if _CACHED_INDEX is None or _CACHED_KB_PATH != kb_path:
                 _CACHED_INDEX = _OCAPHybridIndex(kb_path, lsa_dims=112)
+                _CACHED_KB_PATH = kb_path
     return _CACHED_INDEX
 
 

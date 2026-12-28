@@ -477,12 +477,13 @@ async def verify_and_finalize_arbitration(
                         if cleaned_id and cleaned_id not in dedup_cited:
                             dedup_cited.append(cleaned_id)
                     candidate_decision = dict(decision)
-                    candidate_decision["executive_summary"] = str(parsed.get("executive_summary") or "").strip()
-                    candidate_decision["cited_evidence_ids"] = dedup_cited
-                    if pitfall_warnings:
+                    candidate_summary = str(parsed.get("executive_summary") or "").strip()
+                    if candidate_summary and pitfall_warnings:
                         for p in pitfall_warnings[:2]:
-                            if p["pitfall_id"] not in candidate_decision["executive_summary"]:
-                                candidate_decision["executive_summary"] += f" [避坑警示:{p['pitfall_id']}]"
+                            if p["pitfall_id"] not in candidate_summary:
+                                candidate_summary += f" [避坑警示:{p['pitfall_id']}]"
+                    candidate_decision["executive_summary"] = candidate_summary
+                    candidate_decision["cited_evidence_ids"] = dedup_cited
                     ok, err_list = validate_arbitration_output(
                         candidate_decision,
                         evidence_registry=evidence_registry,

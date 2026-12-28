@@ -313,6 +313,7 @@ const TELEMETRY_KEY_LABELS = {
   CONFLICT_A_CONFOUNDER: "冲突A·混杂证伪",
   CONFLICT_B_SUBTHRESHOLD: "冲突B·亚阈值漂移",
   CONFLICT_C_COMPOSITE: "冲突C·复合双源",
+  NONE_OR_ALIGNED: "无冲突直通",
   none: "无冲突直通",
 };
 
@@ -577,6 +578,7 @@ export default function ProtocolAndEvalView({
 
   const routingBreakdown = obs.routing_breakdown || obs.status_counts || {};
   const conflictStats = obs.conflict_stats || obs.conflict_counts || {};
+  const memoryFlywheel = obs.memory_flywheel || {};
   const totalIncidents =
     obs.total_incidents ??
     obs.incident_count ??
@@ -938,6 +940,18 @@ export default function ProtocolAndEvalView({
                   {formatTelemetryKey(k)}：<strong className="font-mono">{String(v)}</strong>
                 </span>
               ))}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-600 dark:text-slate-300">
+            <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/30">
+              已验案例：<strong className="font-mono">{Number(memoryFlywheel.verified_cases_count ?? 0)}</strong>
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30">
+              避坑条目：<strong className="font-mono">{Number(memoryFlywheel.pitfall_cases_count ?? 0)}</strong>
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+              审计日志：<strong className="font-mono">{Number(memoryFlywheel.audit_events_count ?? 0)}</strong>
+            </span>
           </div>
         </div>
       </div>

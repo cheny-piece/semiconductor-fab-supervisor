@@ -66,6 +66,13 @@ const DEFECT_PATTERN_LABELS = {
 };
 
 const OCAP_ACTION_LABELS = {
+  chamber_quarantine: "停腔隔离检修",
+  subthreshold_probe: "降阈复核探测",
+  preventive_maintenance: "预防性清腔保养",
+  lot_hold_containment: "爆炸半径扣批围堵",
+  qual_release: "复机首件 Qual 验收",
+  dispatch_governance: "排程红线与审批门禁",
+  cross_process_arbitration: "跨工序联合仲裁",
   containment_and_qual: "停腔围堵与首件 Qual",
   containment: "紧急围堵扣留",
   quarantine: "故障停腔隔离",
@@ -74,6 +81,13 @@ const OCAP_ACTION_LABELS = {
   maintenance: "预防性保养检修",
   escalation: "升级专家会诊",
   fast_pass: "常规放行归档",
+};
+
+const REJECT_CATEGORY_LABELS = {
+  wrong_arbitration: "仲裁根因偏差",
+  missed_secondary_root: "漏判次生根因",
+  unrealistic_schedule: "排程方案失真",
+  hallucinated_citation: "证据引用不实",
 };
 
 const DEMO_QUICK_CARDS = [
@@ -731,6 +745,7 @@ function ArbitrationDecisionCard({ decision }) {
   const falsified = Array.isArray(decision.falsified_suspects) ? decision.falsified_suspects : [];
   const breakdown = Array.isArray(decision.score_breakdown) ? decision.score_breakdown : [];
   const ocapSops = Array.isArray(decision.ocap_sops) ? decision.ocap_sops : [];
+  const pitfallWarnings = Array.isArray(decision.pitfall_warnings) ? decision.pitfall_warnings : [];
   const citedIds = Array.isArray(decision.cited_evidence_ids) ? decision.cited_evidence_ids : [];
 
   return (
@@ -859,9 +874,9 @@ function ArbitrationDecisionCard({ decision }) {
                 </thead>
                 <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
                   {breakdown.map((row, idx) => {
-                    const sStat = row.s_yms_stat ?? row.yms_stat_score ?? row.stat_score ?? row.yms_score;
-                    const sPhys = row.s_fdc_phys ?? row.fdc_phys_score ?? row.phys_score ?? row.fdc_score;
-                    const sWat = row.s_wat_pm ?? row.wat_pm_score ?? row.wat_score;
+                    const sStat = row.s_stat ?? row.s_yms_stat ?? row.yms_stat_score ?? row.stat_score ?? row.yms_score;
+                    const sPhys = row.s_phys ?? row.s_fdc_phys ?? row.fdc_phys_score ?? row.phys_score ?? row.fdc_score;
+                    const sWat = row.s_wat ?? row.s_wat_pm ?? row.wat_pm_score ?? row.wat_score;
                     const pen = row.p_contradict ?? row.contradiction_penalty ?? row.penalty ?? 0;
                     const total = row.joint_confidence ?? row.c_joint ?? row.final_score ?? row.score ?? 0;
                     return (
@@ -897,6 +912,41 @@ function ArbitrationDecisionCard({ decision }) {
         {decision.executive_summary && (
           <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 leading-relaxed break-words">
             {decision.executive_summary}
+          </div>
+        )}
+
+        {/* Historical HITL Pitfall Warnings (Bad-Case Flywheel Injection) */}
+        {pitfallWarnings.length > 0 && (
+          <div className="p-2.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-500/50 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>历史驳回避坑警示 (HITL Bad-Case 飞轮自动注入)</span>
+            </div>
+            <div className="space-y-1">
+              {pitfallWarnings.slice(0, 3).map((pf, idx) => {
+                const catLabel = REJECT_CATEGORY_LABELS[pf.reject_category] || pf.reject_category || "历史驳回";
+                return (
+                  <div
+                    key={`${pf.pitfall_id || idx}`}
+                    className="p-2 rounded bg-white/85 dark:bg-slate-900/80 border border-amber-200/90 dark:border-amber-500/30 text-[11px] space-y-0.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
+                        {pf.pitfall_id}
+                      </span>
+                      <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-200/80 dark:bg-amber-500/30 text-amber-950 dark:text-amber-100">
+                        {catLabel}
+                      </span>
+                    </div>
+                    {pf.reviewer_note && (
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed break-words">
+                        {pf.reviewer_note}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

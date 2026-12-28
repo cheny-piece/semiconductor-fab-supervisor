@@ -1065,6 +1065,49 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
     }
 
 
+def _build_ocap_arbitration_query(
+    scored: Dict[str, Any],
+    defect_pattern: str,
+    conflict_type: Optional[str],
+) -> str:
+    """Build a targeted OCAP SOP retrieval query tailored to abstention, non-etch, composite, or etch roots."""
+    status = str(scored.get("status") or "")
+    if status == "escalated_human_council":
+        parts = [
+            "escalated_human_council abstain C_joint < 0.65 诚实弃权 升级人工专家委员会",
+            defect_pattern if defect_pattern and defect_pattern.lower() not in {"none", "unknown"} else "",
+            str(conflict_type or ""),
+        ]
+        return " ".join(p for p in parts if p)
+
+    primary = scored.get("primary_root") or {}
+    step_id = str(primary.get("step_id") or "ETCH_MAIN")
+    sub = str(primary.get("primary_subsystem") or "")
+    is_etch_root = is_etch_entity(step_id, str(primary.get("tool_id") or ""))
+
+    conflict_hint_map = {
+        "CONFLICT_A_CONFOUNDER": "Conflict-A 路由混杂 假阳性 防误停腔",
+        "CONFLICT_B_SUBTHRESHOLD": "Conflict-B 亚阈值漂移 3.5σ降阈复核",
+        "CONFLICT_C_COMPOSITE": "Conflict-C 复合缺陷 双根因解耦",
+    }
+    conflict_hint = conflict_hint_map.get(str(conflict_type or ""), str(conflict_type or ""))
+
+    secondary_steps = [
+        str(sec.get("step_id") or "")
+        for sec in (scored.get("secondary_roots") or [])
+        if isinstance(sec, dict) and sec.get("step_id")
+    ]
+    ocap_query_parts = [
+        step_id,
+        "" if sub == "non_etch_process" else sub,
+        defect_pattern if defect_pattern and defect_pattern.lower() not in {"none", "unknown"} else "",
+        conflict_hint,
+        " ".join(secondary_steps),
+        "OCAP 围堵 Hold Qual" if is_etch_root else "跨工序鉴别 围堵 Hold",
+    ]
+    return " ".join(p for p in ocap_query_parts if p)
+
+
 async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
     ctx = _get_ctx(state["incident_id"])
     ctx.emit(
@@ -1090,16 +1133,9 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
         conflict_type=c_type,
     )
 
-    # Retrieve OCAP SOPs based on root subsystem / defect pattern / conflict type
-    primary = scored.get("primary_root") or {}
-    ocap_query_parts = [
-        str(primary.get("step_id") or "ETCH_MAIN"),
-        str(primary.get("primary_subsystem") or ""),
-        defect_pattern,
-        str(c_type or ""),
-        "OCAP 围堵 Hold Qual",
-    ]
-    ocap_sops = bridge_search_ocap_knowledge(" ".join(p for p in ocap_query_parts if p), mode="hybrid", top_k=3)
+    # Retrieve OCAP SOPs based on arbitration status, root subsystem / step, defect pattern, and conflict type
+    ocap_query = _build_ocap_arbitration_query(scored, defect_pattern=defect_pattern, conflict_type=c_type)
+    ocap_sops = bridge_search_ocap_knowledge(ocap_query, mode="hybrid", top_k=3)
 
     pitfalls = ctx.store.get_matching_pitfalls(
         scenario_id=state.get("scenario_id"),
