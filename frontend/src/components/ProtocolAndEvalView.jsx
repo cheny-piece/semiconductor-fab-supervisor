@@ -661,6 +661,13 @@ export default function ProtocolAndEvalView({
   const routingBreakdown = obs.routing_breakdown || obs.status_counts || {};
   const conflictStats = obs.conflict_stats || obs.conflict_counts || {};
   const memoryFlywheel = obs.memory_flywheel || {};
+  const storageStats = obs.storage || null;
+  const storageTables = storageStats?.tables || {};
+  const storageTotalMb =
+    storageStats?.total_size_mb != null ? Number(storageStats.total_size_mb) : null;
+  const storageTooltip = storageStats
+    ? `SQLite 存储水位：主库 ${Number(storageStats.db_size_mb ?? 0).toFixed(2)} MB + WAL ${Number(storageStats.wal_size_mb ?? 0).toFixed(2)} MB（预算 <= ${Number(storageStats.storage_budget_mb ?? 64).toFixed(0)} MB）· 工单 ${Number(storageTables.incidents ?? 0)} / 事件 ${Number(storageTables.incident_events ?? 0)} / 审计 ${Number(storageTables.audit_events ?? 0)}`
+    : "";
   const activeReplayCheck = localReplayCheck || obs.last_replay_check || null;
   const rejectCatEntries = Object.entries(memoryFlywheel.reject_category_breakdown || {});
   const totalIncidents =
@@ -963,6 +970,11 @@ export default function ProtocolAndEvalView({
             <span>累计工单 {totalIncidents}</span>
             <span>均耗 {avgLatencyMs != null && Number(avgLatencyMs) > 0 ? `${Number(avgLatencyMs).toFixed(1)} ms` : "--"}</span>
             <span>审计 {Number(memoryFlywheel.audit_events_count ?? 0)} 条</span>
+            {storageTotalMb != null && (
+              <span title={storageTooltip}>
+                SQLite {storageTotalMb.toFixed(2)} MB
+              </span>
+            )}
             <span>Token {totalTokens}</span>
           </div>
           {Object.keys({ ...routingBreakdown, ...conflictStats }).length > 0 && (

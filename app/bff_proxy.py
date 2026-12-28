@@ -211,8 +211,24 @@ def _enforce_bff_mutation_rbac(
     return None
 
 
-async def _read_bounded_body(request: Request, max_bytes: int = MAX_PROXY_BODY_BYTES) -> bytes:
+def _format_byte_limit(max_bytes: int) -> str:
+    if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
+        return f"{max_bytes // (1024 * 1024)} MB"
+    if max_bytes >= 1024 * 1024:
+        return f"{max_bytes / (1024 * 1024):.1f} MB"
+    if max_bytes >= 1024:
+        return f"{max_bytes // 1024} KB"
+    return f"{max_bytes} B"
+
+
+async def _read_bounded_body(
+    request: Request,
+    max_bytes: int = MAX_PROXY_BODY_BYTES,
+    *,
+    scope_label: str = "BFF",
+) -> bytes:
     """Read request body with strict byte cap to protect 2GB ECS from memory exhaustion."""
+    limit_label = _format_byte_limit(max_bytes)
     raw_len = (request.headers.get("content-length") or "").strip()
     if raw_len:
         try:
@@ -222,7 +238,7 @@ async def _read_bounded_body(request: Request, max_bytes: int = MAX_PROXY_BODY_B
                     detail={
                         "code": "payload_too_large",
                         "max_bytes": max_bytes,
-                        "message": f"请求体超过 BFF 安全上限（{max_bytes // (1024 * 1024)} MB），请精简后重试。",
+                        "message": f"请求体超过 {scope_label} 安全上限（{limit_label}），请精简后重试。",
                     },
                 )
         except ValueError:
@@ -239,7 +255,7 @@ async def _read_bounded_body(request: Request, max_bytes: int = MAX_PROXY_BODY_B
                 detail={
                     "code": "payload_too_large",
                     "max_bytes": max_bytes,
-                    "message": f"请求体超过 BFF 安全上限（{max_bytes // (1024 * 1024)} MB），请精简后重试。",
+                    "message": f"请求体超过 {scope_label} 安全上限（{limit_label}），请精简后重试。",
                 },
             )
     return bytes(buf)

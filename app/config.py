@@ -415,6 +415,8 @@ class Settings:
     max_constraint_edits: int = 3
     rss_budget_mb: float = 128.0
     container_mem_limit_mb: float = 256.0
+    max_json_body_bytes: int = 4 * 1024 * 1024
+    sqlite_storage_budget_mb: float = 64.0
 
 
 def get_settings() -> Settings:
@@ -455,4 +457,6 @@ def get_settings() -> Settings:
         demo_protect_delete=_as_bool(os.getenv("DEMO_PROTECT_DELETE"), False),
         rss_budget_mb=_as_float(os.getenv("RSS_BUDGET_MB"), 128.0),
         container_mem_limit_mb=_as_float(os.getenv("CONTAINER_MEM_LIMIT_MB"), 256.0),
+        max_json_body_bytes=max(1024, _as_int(os.getenv("MAX_JSON_BODY_BYTES"), 4 * 1024 * 1024)),
+        sqlite_storage_budget_mb=max(1.0, _as_float(os.getenv("SQLITE_STORAGE_BUDGET_MB"), 64.0)),
     )

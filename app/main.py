@@ -18,11 +18,11 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.a2a.client import close_shared_http_clients
 from app.a2a.protocol import build_supervisor_agent_card, format_sse_data
-from app.bff_proxy import close_bff_http_clients, router as bff_proxy_router
+from app.bff_proxy import _read_bounded_body, close_bff_http_clients, router as bff_proxy_router
 from app.config import (
     BASE_DIR,
     get_memory_telemetry,
@@ -30,7 +30,11 @@ from app.config import (
     get_settings,
     reclaim_cold_working_set,
 )
-from app.db.sqlite_store import OptimisticLockError, get_sqlite_store
+from app.db.sqlite_store import (
+    IncidentAlreadyFinalizedError,
+    OptimisticLockError,
+    get_sqlite_store,
+)
 from app.security import (
     enforce_demo_delete_guard,
     evaluate_input_safety,
@@ -82,6 +86,46 @@ class ApproveDispositionRequest(BaseModel):
     expected_version: int = Field(..., ge=1)
     reviewer_note: str = ""
     reject_category: Optional[str] = None
+
+
+class StoragePruneRequest(BaseModel):
+    keep_recent_incidents: int = Field(default=100, ge=5, le=2000)
+    max_audit_events: int = Field(default=1000, ge=50, le=20000)
+    dry_run: bool = False
+
+
+async def _read_bounded_json_dict(
+    request: Request,
+    *,
+    max_bytes: int,
+    allow_empty: bool = False,
+) -> Dict[str, Any]:
+    """Read and parse a JSON object request body with a strict byte ceiling to protect 2GB ECS from OOM."""
+    raw_bytes = await _read_bounded_body(
+        request,
+        max_bytes=max_bytes,
+        scope_label="服务端 JSON",
+    )
+    if not raw_bytes.strip():
+        if allow_empty:
+            return {}
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "empty_json_body", "reason": "请求体不能为空，请传入合法 JSON 对象。"},
+        )
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_json_body", "reason": f"请求体不是合法 JSON：{exc}"},
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_json_object", "reason": "请求体必须是 JSON 对象。"},
+        )
+    return parsed
 
 
 @asynccontextmanager
@@ -299,8 +343,20 @@ async def get_agent_mesh(
 
 
 @app.post("/api/supervisor/incidents/stream")
-async def stream_incident_consultation(body: IncidentStreamRequest, request: Request) -> StreamingResponse:
+async def stream_incident_consultation(request: Request) -> StreamingResponse:
     cfg = get_settings()
+    raw_payload = await _read_bounded_json_dict(
+        request,
+        max_bytes=cfg.max_json_body_bytes,
+        allow_empty=True,
+    )
+    try:
+        body = IncidentStreamRequest.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_incident_stream_request", "errors": exc.errors()},
+        ) from exc
     trace_id = _trace_id_from_request(request)
     store = get_sqlite_store(cfg.supervisor_db_path)
 
@@ -524,6 +580,15 @@ async def update_incident_nl_constraints(
                 "reason": str(exc),
             },
         ) from exc
+    except IncidentAlreadyFinalizedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "incident_already_finalized",
+                "hitl_status": exc.hitl_status,
+                "reason": "该工单已完成签批或驳回，禁止继续修改排产约束。",
+            },
+        ) from exc
 
     return {
         "ok": True,
@@ -631,6 +696,15 @@ async def approve_or_reject_incident(
                     "reason": str(exc),
                 },
             ) from exc
+        except IncidentAlreadyFinalizedError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "incident_already_finalized",
+                    "hitl_status": exc.hitl_status,
+                    "reason": "该工单已完成最终签批/驳回，不可重复提交。",
+                },
+            ) from exc
 
     # Rejected branch -> mandatory reject_category -> PITFALL-* bad-case flywheel (never pollutes verified memory)
     rej_cat = (body.reject_category or "").strip()
@@ -663,6 +737,15 @@ async def approve_or_reject_incident(
                 "reason": str(exc),
             },
         ) from exc
+    except IncidentAlreadyFinalizedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "incident_already_finalized",
+                "hitl_status": exc.hitl_status,
+                "reason": "该工单已完成最终签批/驳回，不可重复提交。",
+            },
+        ) from exc
 
 
 # ---------------- Admin, MCP JSON-RPC, Observability & Bad-Case Export ----------------
@@ -691,9 +774,29 @@ async def reset_quota_admin(request: Request) -> Dict[str, Any]:
     return {"ok": True, "quota": quota}
 
 
-@app.post("/api/mcp/rpc")
-async def mcp_jsonrpc_endpoint(payload: Dict[str, Any], request: Request) -> JSONResponse:
+@app.post("/api/admin/storage/prune")
+async def prune_storage_admin(body: StoragePruneRequest, request: Request) -> Dict[str, Any]:
     cfg = get_settings()
+    role = require_min_role(request, min_role="admin", settings=cfg)
+    if not body.dry_run:
+        enforce_demo_delete_guard(cfg)
+    trace_id = _trace_id_from_request(request)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    return await asyncio.to_thread(
+        store.prune_old_records,
+        keep_recent_incidents=body.keep_recent_incidents,
+        max_audit_events=body.max_audit_events,
+        dry_run=body.dry_run,
+        actor_role=role,
+        trace_id=trace_id,
+        storage_budget_mb=cfg.sqlite_storage_budget_mb,
+    )
+
+
+@app.post("/api/mcp/rpc")
+async def mcp_jsonrpc_endpoint(request: Request) -> JSONResponse:
+    cfg = get_settings()
+    payload = await _read_bounded_json_dict(request, max_bytes=cfg.max_json_body_bytes)
     store = get_sqlite_store(cfg.supervisor_db_path)
     rpc_resp = await asyncio.to_thread(bridge_handle_mcp_jsonrpc, payload, store)
     reclaim_cold_working_set(60.0)
@@ -899,7 +1002,10 @@ async def _run_isolated_flywheel_self_check(actor_role: str = "approver") -> Dic
 async def get_observability() -> Dict[str, Any]:
     cfg = get_settings()
     store = get_sqlite_store(cfg.supervisor_db_path)
-    stats = store.get_observability_stats(daily_limit=cfg.daily_llm_quota)
+    stats = store.get_observability_stats(
+        daily_limit=cfg.daily_llm_quota,
+        storage_budget_mb=cfg.sqlite_storage_budget_mb,
+    )
 
     benchmark_summary, benchmark_source, benchmark_meta = _load_benchmark_summary(cfg.benchmark_summary_path)
     routing_breakdown = stats["routing_breakdown"]
@@ -932,6 +1038,7 @@ async def get_observability() -> Dict[str, Any]:
         "conflict_stats": stats["conflict_stats"],
         "memory_flywheel": stats["memory_flywheel"],
         "latency_summary": latency_summary,
+        "storage": stats["storage"],
         "recent_incidents": stats["recent_incidents"],
         "benchmark_summary": benchmark_summary,
         "benchmark_source": benchmark_source,

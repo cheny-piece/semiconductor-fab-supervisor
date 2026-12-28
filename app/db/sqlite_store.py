@@ -13,6 +13,9 @@ from typing import Any, Dict, List, Optional
 from app.config import get_settings
 
 
+FINALIZED_HITL_STATUSES = frozenset({"approved", "rejected"})
+
+
 class OptimisticLockError(Exception):
     """Raised when expected_version does not match the persisted incident version."""
 
@@ -23,6 +26,17 @@ class OptimisticLockError(Exception):
         self.incident_id = incident_id
         self.expected_version = expected_version
         self.current_version = current_version
+
+
+class IncidentAlreadyFinalizedError(Exception):
+    """Raised inside a write transaction when an incident is already in a terminal HITL state."""
+
+    def __init__(self, incident_id: str, hitl_status: str) -> None:
+        super().__init__(
+            f"Incident {incident_id} is already finalized (hitl_status={hitl_status})"
+        )
+        self.incident_id = incident_id
+        self.hitl_status = hitl_status
 
 
 def _utc_now_iso() -> str:
@@ -490,7 +504,7 @@ class SQLiteSupervisorStore:
             try:
                 conn.execute("BEGIN IMMEDIATE;")
                 row = conn.execute(
-                    "SELECT version, constraint_edit_count, wip_scenario_id FROM incidents WHERE incident_id = ?;",
+                    "SELECT version, hitl_status, constraint_edit_count, wip_scenario_id FROM incidents WHERE incident_id = ?;",
                     (incident_id,),
                 ).fetchone()
                 if row is None:
@@ -500,6 +514,10 @@ class SQLiteSupervisorStore:
                 if cur_ver != int(expected_version):
                     conn.execute("ROLLBACK;")
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+                cur_hitl = str(row["hitl_status"] or "").strip().lower()
+                if cur_hitl in FINALIZED_HITL_STATUSES:
+                    conn.execute("ROLLBACK;")
+                    raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
 
                 new_ver = cur_ver + 1
                 new_edit_count = int(row["constraint_edit_count"]) + 1
@@ -513,7 +531,7 @@ class SQLiteSupervisorStore:
                         schedule_json = ?,
                         constraint_edit_count = ?,
                         updated_at = ?
-                    WHERE incident_id = ? AND version = ?;
+                    WHERE incident_id = ? AND version = ? AND hitl_status NOT IN ('approved', 'rejected');
                     """,
                     (
                         new_ver,
@@ -670,6 +688,10 @@ class SQLiteSupervisorStore:
                 if cur_ver != int(expected_version):
                     conn.execute("ROLLBACK;")
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+                cur_hitl = str(row["hitl_status"] or "").strip().lower()
+                if cur_hitl in FINALIZED_HITL_STATUSES:
+                    conn.execute("ROLLBACK;")
+                    raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
 
                 arb = json.loads(row["arbitration_json"] or "{}")
                 new_ver = cur_ver + 1
@@ -681,7 +703,7 @@ class SQLiteSupervisorStore:
                         hitl_status = 'approved',
                         committed_order_json = ?,
                         updated_at = ?
-                    WHERE incident_id = ? AND version = ?;
+                    WHERE incident_id = ? AND version = ? AND hitl_status NOT IN ('approved', 'rejected');
                     """,
                     (new_ver, json.dumps(committed_order, ensure_ascii=False), now, incident_id, cur_ver),
                 )
@@ -787,6 +809,10 @@ class SQLiteSupervisorStore:
                 if cur_ver != int(expected_version):
                     conn.execute("ROLLBACK;")
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
+                cur_hitl = str(row["hitl_status"] or "").strip().lower()
+                if cur_hitl in FINALIZED_HITL_STATUSES:
+                    conn.execute("ROLLBACK;")
+                    raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
 
                 new_ver = cur_ver + 1
                 cur = conn.execute(
@@ -796,7 +822,7 @@ class SQLiteSupervisorStore:
                         status = 'rejected',
                         hitl_status = 'rejected',
                         updated_at = ?
-                    WHERE incident_id = ? AND version = ?;
+                    WHERE incident_id = ? AND version = ? AND hitl_status NOT IN ('approved', 'rejected');
                     """,
                     (new_ver, now, incident_id, cur_ver),
                 )
@@ -1435,7 +1461,231 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
-    def get_observability_stats(self, daily_limit: int) -> Dict[str, Any]:
+    def _file_size_bytes(self, path: Path) -> int:
+        try:
+            return int(path.stat().st_size) if path.is_file() else 0
+        except OSError:
+            return 0
+
+    def get_storage_telemetry(self, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
+        """Return SQLite on-disk size (db + wal + shm) and per-table row counts for 2GB ECS 7x24 governance."""
+        mib = 1024.0 * 1024.0
+        with self._lock:
+            conn = self._connect()
+            try:
+                table_names = (
+                    "incidents",
+                    "incident_events",
+                    "audit_events",
+                    "approval_tokens",
+                    "verified_arbitration_cases",
+                    "pitfall_cases",
+                    "sim_scenarios",
+                )
+                tables: Dict[str, int] = {}
+                for tbl in table_names:
+                    tables[tbl] = int(conn.execute(f"SELECT COUNT(*) AS c FROM {tbl};").fetchone()["c"])
+                span = conn.execute(
+                    "SELECT MIN(created_at) AS oldest_at, MAX(created_at) AS newest_at FROM incidents;"
+                ).fetchone()
+                oldest_at = span["oldest_at"] if span else None
+                newest_at = span["newest_at"] if span else None
+            finally:
+                conn.close()
+
+        db_bytes = self._file_size_bytes(self.db_path)
+        wal_bytes = self._file_size_bytes(Path(f"{self.db_path}-wal"))
+        shm_bytes = self._file_size_bytes(Path(f"{self.db_path}-shm"))
+        total_bytes = db_bytes + wal_bytes + shm_bytes
+        total_mb = round(total_bytes / mib, 3)
+        budget = max(1.0, float(storage_budget_mb))
+        return {
+            "db_path": str(self.db_path.name),
+            "db_size_bytes": db_bytes,
+            "wal_size_bytes": wal_bytes,
+            "shm_size_bytes": shm_bytes,
+            "total_size_bytes": total_bytes,
+            "db_size_mb": round(db_bytes / mib, 3),
+            "wal_size_mb": round(wal_bytes / mib, 3),
+            "total_size_mb": total_mb,
+            "storage_budget_mb": budget,
+            "within_budget": total_mb <= budget,
+            "tables": tables,
+            "oldest_incident_at": oldest_at,
+            "newest_incident_at": newest_at,
+        }
+
+    def prune_old_records(
+        self,
+        *,
+        keep_recent_incidents: int = 100,
+        max_audit_events: int = 1000,
+        dry_run: bool = False,
+        actor_role: str = "admin",
+        trace_id: str = "",
+        storage_budget_mb: float = 64.0,
+    ) -> Dict[str, Any]:
+        """Prune old unprotected incidents, their SSE events, stale tokens, and excess audit events while preserving verified/pitfall case memory."""
+        keep_inc = max(1, int(keep_recent_incidents))
+        keep_audit = max(10, int(max_audit_events))
+        now_iso = _utc_now_iso()
+        now_ts = time.time()
+        storage_before = self.get_storage_telemetry(storage_budget_mb=storage_budget_mb)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                protected_rows = conn.execute(
+                    """
+                    SELECT incident_id FROM verified_arbitration_cases
+                    UNION
+                    SELECT incident_id FROM pitfall_cases;
+                    """
+                ).fetchall()
+                protected_ids = {str(r["incident_id"]) for r in protected_rows if r["incident_id"]}
+
+                all_inc_rows = conn.execute(
+                    "SELECT incident_id FROM incidents ORDER BY created_at DESC, rowid DESC;"
+                ).fetchall()
+                all_inc_ids = [str(r["incident_id"]) for r in all_inc_rows]
+                recent_keep = set(all_inc_ids[:keep_inc])
+                prune_inc_ids = [
+                    iid for iid in all_inc_ids if iid not in recent_keep and iid not in protected_ids
+                ]
+
+                if prune_inc_ids:
+                    ph = ",".join("?" for _ in prune_inc_ids)
+                    prune_events_cnt = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) AS c FROM incident_events WHERE incident_id IN ({ph});",
+                            tuple(prune_inc_ids),
+                        ).fetchone()["c"]
+                    )
+                else:
+                    prune_events_cnt = 0
+
+                prune_tokens_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
+                        (now_ts,),
+                    ).fetchone()["c"]
+                )
+
+                audit_total = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
+                prune_audit_cnt = max(0, audit_total - keep_audit)
+
+                if dry_run:
+                    conn.execute("ROLLBACK;")
+                    return {
+                        "ok": True,
+                        "dry_run": True,
+                        "keep_recent_incidents": keep_inc,
+                        "max_audit_events": keep_audit,
+                        "pruned_incidents": len(prune_inc_ids),
+                        "pruned_incident_events": prune_events_cnt,
+                        "pruned_audit_events": prune_audit_cnt,
+                        "pruned_approval_tokens": prune_tokens_cnt,
+                        "protected_case_incidents": len(protected_ids),
+                        "storage_before": storage_before,
+                        "storage_after": storage_before,
+                    }
+
+                deleted_events = 0
+                deleted_incidents = 0
+                if prune_inc_ids:
+                    ph = ",".join("?" for _ in prune_inc_ids)
+                    deleted_events = int(
+                        conn.execute(
+                            f"DELETE FROM incident_events WHERE incident_id IN ({ph});",
+                            tuple(prune_inc_ids),
+                        ).rowcount
+                        or 0
+                    )
+                    deleted_incidents = int(
+                        conn.execute(
+                            f"DELETE FROM incidents WHERE incident_id IN ({ph});",
+                            tuple(prune_inc_ids),
+                        ).rowcount
+                        or 0
+                    )
+
+                deleted_tokens = int(
+                    conn.execute(
+                        "DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
+                        (now_ts,),
+                    ).rowcount
+                    or 0
+                )
+
+                deleted_audits = 0
+                if prune_audit_cnt > 0:
+                    deleted_audits = int(
+                        conn.execute(
+                            """
+                            DELETE FROM audit_events
+                            WHERE audit_id NOT IN (
+                                SELECT audit_id FROM audit_events ORDER BY audit_id DESC LIMIT ?
+                            );
+                            """,
+                            (keep_audit,),
+                        ).rowcount
+                        or 0
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
+                    VALUES (NULL, ?, 'storage_retention_prune', NULL, NULL, ?, ?, ?);
+                    """,
+                    (
+                        actor_role,
+                        json.dumps(
+                            {
+                                "keep_recent_incidents": keep_inc,
+                                "max_audit_events": keep_audit,
+                                "pruned_incidents": deleted_incidents,
+                                "pruned_incident_events": deleted_events,
+                                "pruned_audit_events": deleted_audits,
+                                "pruned_approval_tokens": deleted_tokens,
+                                "protected_case_incidents": len(protected_ids),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        trace_id,
+                        now_iso,
+                    ),
+                )
+                conn.execute("COMMIT;")
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                except Exception:
+                    pass
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+        storage_after = self.get_storage_telemetry(storage_budget_mb=storage_budget_mb)
+        return {
+            "ok": True,
+            "dry_run": False,
+            "keep_recent_incidents": keep_inc,
+            "max_audit_events": keep_audit,
+            "pruned_incidents": deleted_incidents,
+            "pruned_incident_events": deleted_events,
+            "pruned_audit_events": deleted_audits,
+            "pruned_approval_tokens": deleted_tokens,
+            "protected_case_incidents": len(protected_ids),
+            "storage_before": storage_before,
+            "storage_after": storage_after,
+        }
+
+    def get_observability_stats(self, daily_limit: int, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
@@ -1516,6 +1766,7 @@ class SQLiteSupervisorStore:
                         "avg_latency_ms": avg_lat,
                         "p95_latency_ms": p95_lat,
                     },
+                    "storage": self.get_storage_telemetry(storage_budget_mb=storage_budget_mb),
                     "recent_incidents": trends,
                 }
             finally:
