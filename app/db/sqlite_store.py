@@ -1438,18 +1438,25 @@ class SQLiteSupervisorStore:
                 conn.close()
 
     def clear_sim_scenarios(self) -> Dict[str, int]:
+        """Clear ONLY isolated simulation sandbox scenarios/incidents; never touch production or case-memory rows."""
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE;")
                 c1 = conn.execute("DELETE FROM sim_scenarios;").rowcount
                 sim_inc_rows = conn.execute(
-                    "SELECT incident_id FROM incidents WHERE COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';"
+                    """
+                    SELECT incident_id FROM incidents
+                    WHERE (COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')
+                      AND incident_id NOT IN (SELECT incident_id FROM verified_arbitration_cases)
+                      AND incident_id NOT IN (SELECT incident_id FROM pitfall_cases);
+                    """
                 ).fetchall()
                 sim_inc_ids = [str(r["incident_id"]) for r in sim_inc_rows]
                 if sim_inc_ids:
                     placeholders = ",".join("?" for _ in sim_inc_ids)
                     conn.execute(f"DELETE FROM incident_events WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids))
+                    conn.execute(f"DELETE FROM approval_tokens WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids))
                     c2 = conn.execute(f"DELETE FROM incidents WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids)).rowcount
                 else:
                     c2 = 0

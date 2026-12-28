@@ -229,10 +229,14 @@ export default function App() {
   const [hitlSpotlightTick, setHitlSpotlightTick] = useState(0);
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [simGrade, setSimGrade] = useState(null);
+  const [simGradeError, setSimGradeError] = useState("");
+  const [simGradeLoading, setSimGradeLoading] = useState(false);
 
   const streamAbortRef = useRef(null);
   const historyAbortRef = useRef(null);
   const historyLoadSeqRef = useRef(0);
+  const simGradeAbortRef = useRef(null);
+  const simGradeSeqRef = useRef(0);
   const timerRef = useRef(null);
   const transportModeRef = useRef(transportMode);
   const autoHydratedRef = useRef(false);
@@ -292,21 +296,53 @@ export default function App() {
 
   const fetchSimGradeForIncident = useCallback(async (scenId, incId) => {
     const sid = String(scenId || "").trim().toUpperCase();
+    if (simGradeAbortRef.current) {
+      simGradeAbortRef.current.abort();
+      simGradeAbortRef.current = null;
+    }
+    const seq = ++simGradeSeqRef.current;
     if (!sid.startsWith("SIM-") || !incId) {
       setSimGrade(null);
+      setSimGradeError("");
+      setSimGradeLoading(false);
       return;
     }
+    const ctrl = new AbortController();
+    simGradeAbortRef.current = ctrl;
+    setSimGradeLoading(true);
+    setSimGradeError("");
     try {
       const r = await fetch(
-        apiUrl(`/api/sim/scenarios/${encodeURIComponent(sid)}/grade/${encodeURIComponent(incId)}`)
+        apiUrl(`/api/sim/scenarios/${encodeURIComponent(sid)}/grade/${encodeURIComponent(incId)}`),
+        { signal: ctrl.signal }
       );
+      if (simGradeSeqRef.current !== seq) return;
       if (r.ok) {
-        setSimGrade(await r.json());
+        const data = await r.json();
+        if (simGradeSeqRef.current !== seq) return;
+        setSimGrade(data);
+        setSimGradeError("");
       } else {
+        const raw = await r.text().catch(() => "");
+        if (simGradeSeqRef.current !== seq) return;
         setSimGrade(null);
+        if (r.status === 404) {
+          setSimGradeError(`仿真场景 ${sid} 的真值记录已从沙箱清空或不存在，无法开封盲测对账。`);
+        } else {
+          setSimGradeError(`盲测真值对账接口返回异常（${extractReadableError(raw, r.status)}）。`);
+        }
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === "AbortError" || simGradeSeqRef.current !== seq) return;
       setSimGrade(null);
+      setSimGradeError(`加载盲测真值对账失败：${err?.message || "网络连接中断"}`);
+    } finally {
+      if (simGradeAbortRef.current === ctrl) {
+        simGradeAbortRef.current = null;
+      }
+      if (simGradeSeqRef.current === seq) {
+        setSimGradeLoading(false);
+      }
     }
   }, []);
 
@@ -315,7 +351,14 @@ export default function App() {
     if (String(selectedScenarioId || "").toUpperCase().startsWith("SIM-")) {
       fetchSimGradeForIncident(selectedScenarioId, incidentId);
     } else {
+      if (simGradeAbortRef.current) {
+        simGradeAbortRef.current.abort();
+        simGradeAbortRef.current = null;
+      }
+      simGradeSeqRef.current += 1;
       setSimGrade(null);
+      setSimGradeError("");
+      setSimGradeLoading(false);
     }
   }, [streaming, incidentId, arbitration, selectedScenarioId, fetchSimGradeForIncident]);
 
@@ -460,6 +503,7 @@ export default function App() {
       stopElapsedTimer();
       if (streamAbortRef.current) streamAbortRef.current.abort();
       if (historyAbortRef.current) historyAbortRef.current.abort();
+      if (simGradeAbortRef.current) simGradeAbortRef.current.abort();
     };
   }, []);
 
@@ -586,7 +630,14 @@ export default function App() {
     streamAbortRef.current = controller;
 
     resetWorkbenchForNewRun();
+    if (simGradeAbortRef.current) {
+      simGradeAbortRef.current.abort();
+      simGradeAbortRef.current = null;
+    }
+    simGradeSeqRef.current += 1;
     setSimGrade(null);
+    setSimGradeError("");
+    setSimGradeLoading(false);
     setStreaming(true);
 
     const tStart = performance.now();
@@ -1300,6 +1351,13 @@ export default function App() {
                 schedule={schedule}
                 hitlStatus={hitlStatus}
                 simGrade={simGrade}
+                simGradeError={simGradeError}
+                simGradeLoading={simGradeLoading}
+                onRetrySimGrade={
+                  incidentId && String(selectedScenarioId || "").toUpperCase().startsWith("SIM-")
+                    ? () => fetchSimGradeForIncident(selectedScenarioId, incidentId)
+                    : null
+                }
                 streaming={streaming}
                 stageMessage={stageMessage}
                 errorMsg={errorMsg}
@@ -1401,7 +1459,14 @@ export default function App() {
               if (res?.sim_id) setSelectedScenarioId(res.sim_id);
             }}
             onResetDone={() => {
+              if (simGradeAbortRef.current) {
+                simGradeAbortRef.current.abort();
+                simGradeAbortRef.current = null;
+              }
+              simGradeSeqRef.current += 1;
               setSimGrade(null);
+              setSimGradeError("");
+              setSimGradeLoading(false);
               refreshScenariosCatalog();
               fetchTelemetryAndLists(transportModeRef.current, false);
             }}

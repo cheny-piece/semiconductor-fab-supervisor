@@ -1412,6 +1412,9 @@ export default function ArbitrationSwimlane({
   schedule,
   hitlStatus,
   simGrade = null,
+  simGradeError = "",
+  simGradeLoading = false,
+  onRetrySimGrade = null,
   streaming,
   stageMessage,
   errorMsg,
@@ -1686,6 +1689,25 @@ export default function ArbitrationSwimlane({
                 <ConflictStoryStrip conflictEvent={conflictEvent} decision={arbitration} />
 
                 {simGrade && <SimBlindGradeCard simGrade={simGrade} />}
+
+                {!simGrade && simGradeError && (
+                  <div className="rounded-xl border border-amber-300 dark:border-amber-500/45 bg-amber-50/80 dark:bg-amber-950/30 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span className="break-words">{simGradeError}</span>
+                    </div>
+                    {onRetrySimGrade && (
+                      <button
+                        type="button"
+                        disabled={simGradeLoading}
+                        onClick={onRetrySimGrade}
+                        className="px-2 py-0.5 rounded border border-amber-400 dark:border-amber-500/50 bg-white dark:bg-slate-900 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-[11px] font-semibold shrink-0 disabled:opacity-50"
+                      >
+                        {simGradeLoading ? "对账中..." : "重试对账"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Right 5/12: Spacious YMS Wafer + FDC Physical Proof Cards + Next-Step Primary CTA */}

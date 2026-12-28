@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  Eye,
+  EyeOff,
   FlaskConical,
   History,
   PanelLeftClose,
@@ -52,6 +54,10 @@ const CATEGORY_META = {
   aligned_single_root: {
     badge: "单源一致",
     cls: "bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40",
+  },
+  blind_sealed: {
+    badge: "盲盒密封",
+    cls: "bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-500/40",
   },
 };
 
@@ -119,26 +125,37 @@ export default function IncidentSidebar({
   onOpenSimInjector,
 }) {
   const [categoryFilter, setCategoryFilter] = useState("featured");
+  const [blindMode, setBlindMode] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
 
   const visibleTabs = useMemo(() => {
     const list = Array.isArray(scenarios) ? scenarios : [];
+    if (blindMode) {
+      const tabs = [{ id: "featured", label: "★ 精选" }];
+      if (list.some((s) => s.is_simulated)) {
+        tabs.push({ id: "sim_only", label: "盲测单" });
+      }
+      tabs.push({ id: "all", label: "全部" });
+      return tabs;
+    }
     return CATEGORY_TABS.filter((t) => {
       if (t.id === "all" || t.id === "featured") return true;
       return list.some((s) => s.category === t.id);
     });
-  }, [scenarios]);
+  }, [scenarios, blindMode]);
 
   const filteredScenarios = useMemo(() => {
     const list = Array.isArray(scenarios) ? scenarios : [];
     if (categoryFilter === "all") return list;
+    if (categoryFilter === "sim_only") return list.filter((s) => s.is_simulated);
     if (categoryFilter === "featured") {
       const feat = list.filter((s) => s.featured);
       return feat.length > 0 ? feat : list.slice(0, 8);
     }
+    if (blindMode) return list;
     return list.filter((s) => s.category === categoryFilter);
-  }, [scenarios, categoryFilter]);
+  }, [scenarios, categoryFilter, blindMode]);
 
   const meshAgents = Array.isArray(mesh?.agents) ? mesh.agents : [];
   const ymsAgent = meshAgents.find((a) => (a.agent_id || a.id || "").includes("yms"));
@@ -270,24 +287,45 @@ export default function IncidentSidebar({
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1">
-          {visibleTabs.map((tab) => {
-            const active = categoryFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setCategoryFilter(tab.id)}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition ${
-                  active
-                    ? "bg-indigo-600 text-white border-indigo-600 dark:bg-indigo-500 dark:border-indigo-500"
-                    : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex flex-wrap gap-1 min-w-0">
+            {visibleTabs.map((tab) => {
+              const active = categoryFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(tab.id)}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition ${
+                    active
+                      ? "bg-indigo-600 text-white border-indigo-600 dark:bg-indigo-500 dark:border-indigo-500"
+                      : "bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !blindMode;
+              setBlindMode(next);
+              if (next && !["featured", "sim_only", "all"].includes(categoryFilter)) {
+                setCategoryFilter("featured");
+              }
+            }}
+            title={blindMode ? "当前为盲测模式（隐藏冲突分类与答案剧透）；点击切到演示标签视角" : "当前显示演示标签；点击切回盲测无剧透视角"}
+            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border inline-flex items-center gap-1 shrink-0 transition ${
+              blindMode
+                ? "bg-slate-900 text-white border-slate-900 dark:bg-indigo-500/25 dark:text-indigo-200 dark:border-indigo-400/50"
+                : "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-500/40"
+            }`}
+          >
+            {blindMode ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+            <span>{blindMode ? "盲测" : "标签"}</span>
+          </button>
         </div>
       </div>
 
@@ -302,10 +340,26 @@ export default function IncidentSidebar({
         ) : (
           filteredScenarios.map((scen) => {
             const selected = scen.scenario_id === selectedScenarioId;
-            const cat = CATEGORY_META[scen.category] || {
-              badge: scen.category || "常规",
-              cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
-            };
+            const hideSpoilers = blindMode || Boolean(scen.blind_sealed);
+            const cat = hideSpoilers
+              ? scen.is_simulated
+                ? {
+                    badge: "盲盒密封",
+                    cls: "bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-500/40",
+                  }
+                : {
+                    badge: "待仲裁",
+                    cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+                  }
+              : CATEGORY_META[scen.category] || {
+                  badge: scen.category || "常规",
+                  cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+                };
+            const displayTitle = hideSpoilers
+              ? scen.is_simulated
+                ? `待仲裁盲测单 · ${scen.lot_id || scen.scenario_id}`
+                : `批次 ${scen.lot_id || scen.scenario_id} CP 良率异常告警`
+              : scen.title || `${scen.lot_id} 异常会诊`;
             return (
               <button
                 key={scen.scenario_id}
@@ -331,7 +385,7 @@ export default function IncidentSidebar({
                   </span>
                 </div>
                 <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100 leading-snug line-clamp-1">
-                  {scen.title || `${scen.lot_id} 异常会诊`}
+                  {displayTitle}
                 </div>
                 <div className="flex items-center justify-between gap-1 mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                   <span className="truncate">{scen.lot_id || "-"}</span>
@@ -339,6 +393,8 @@ export default function IncidentSidebar({
                     <span className="px-1 py-0.2 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200 font-sans font-bold text-[9px] shrink-0">
                       Live 盲测
                     </span>
+                  ) : hideSpoilers ? (
+                    <span className="text-slate-500 dark:text-slate-400 font-sans shrink-0">待排查</span>
                   ) : scen.should_quarantine_etch_chamber ? (
                     <span className="text-rose-600 dark:text-rose-400 font-semibold shrink-0">
                       {scen.should_quarantine_etch_chamber}

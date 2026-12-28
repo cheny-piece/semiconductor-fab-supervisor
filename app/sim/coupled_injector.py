@@ -9,11 +9,14 @@ Grounded in 4 verifiable public semiconductor benchmarks:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 from datetime import datetime, timezone
 import io
 import json
+import random
 import secrets
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 import zipfile
 
@@ -21,6 +24,51 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.db.sqlite_store import SQLiteSupervisorStore, get_sqlite_store
+
+_SIM_CLIENTS_LOCK = threading.RLock()
+_SIM_LOOP_CLIENTS: Dict[int, Tuple[Any, httpx.AsyncClient]] = {}
+
+SIM_ETCH_DOWNSTREAM_STEPS: Tuple[str, ...] = ("AEI_CD_SEM", "ASH_STRIP", "WET_CLEAN", "CMP_QUEUE")
+SIM_CMP_DOWNSTREAM_STEPS: Tuple[str, ...] = ("POST_CMP_CLEAN", "CP_PROBER", "WAT_TEST", "FINAL_QA")
+
+
+def get_sim_http_client() -> httpx.AsyncClient:
+    """Return a loop-scoped keep-alive httpx.AsyncClient for coupled 3-service digital twin calls."""
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    factory = httpx.AsyncClient
+    with _SIM_CLIENTS_LOCK:
+        entry = _SIM_LOOP_CLIENTS.get(loop_id)
+        if entry is not None:
+            cached_factory, client = entry
+            if cached_factory is factory and not getattr(client, "is_closed", False):
+                return client
+        if len(_SIM_LOOP_CLIENTS) > 8:
+            _SIM_LOOP_CLIENTS.clear()
+        client = factory(
+            limits=httpx.Limits(
+                max_connections=10,
+                max_keepalive_connections=6,
+                keepalive_expiry=30.0,
+            ),
+            timeout=httpx.Timeout(connect=2.5, read=20.0, write=5.0, pool=3.0),
+            trust_env=False,
+        )
+        _SIM_LOOP_CLIENTS[loop_id] = (factory, client)
+        return client
+
+
+async def close_sim_http_clients() -> None:
+    """Close all loop-scoped digital twin httpx clients during app shutdown."""
+    with _SIM_CLIENTS_LOCK:
+        clients = [client for _, client in _SIM_LOOP_CLIENTS.values()]
+        _SIM_LOOP_CLIENTS.clear()
+    for client in clients:
+        if not getattr(client, "is_closed", False):
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
 VALID_ETCH_CHAMBERS: Tuple[str, ...] = (
     "ETCH-01:CH-A",
@@ -194,8 +242,8 @@ def _build_sim_mes_trackout_rows(
     rows: List[Dict[str, Any]] = []
     products = ("N7_LOGIC_A", "N5_SOC_B", "N3_HPC_X")
     priorities = ("SuperHot", "Hot", "Normal", "Normal")
-    stages_etch = ("AEI_CD_SEM", "ASH_STRIP", "WET_CLEAN", "CMP_QUEUE")
-    stages_cmp = ("POST_CMP_CLEAN", "CP_PROBER", "WAT_TEST", "FINAL_QA")
+    stages_etch = SIM_ETCH_DOWNSTREAM_STEPS
+    stages_cmp = SIM_CMP_DOWNSTREAM_STEPS
 
     count = max(2, min(int(affected_lot_count), 8))
     roots: List[Tuple[str, str, str]] = []
@@ -253,6 +301,60 @@ def _mes_rows_to_csv(rows: List[Dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
+async def _compensate_partial_injection(
+    *,
+    client: httpx.AsyncClient,
+    cfg: Settings,
+    lot_id: str,
+    yms_injected: bool,
+    fdc_injected_count: int,
+    prior_sim_count: int,
+) -> str:
+    """Best-effort rollback of orphan upstream sandbox entries when coupled injection partially fails."""
+    if not yms_injected and fdc_injected_count <= 0:
+        return ""
+    if prior_sim_count > 0:
+        return (
+            f"（因沙箱内尚有 {prior_sim_count} 个已激活仿真场景，已保留现有沙箱数据未执行全局重置；"
+            f"孤儿批次 {lot_id} 可随时通过「清空三端仿真数据」一并回收）"
+        )
+
+    rollback_timeout = httpx.Timeout(connect=2.0, read=6.0, write=3.0, pool=2.0)
+    cleaned: List[str] = []
+    failed: List[str] = []
+    if yms_injected:
+        try:
+            r_y = await client.delete(
+                f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/reset",
+                timeout=rollback_timeout,
+            )
+            if r_y.status_code < 400:
+                cleaned.append("YMS")
+            else:
+                failed.append(f"YMS(HTTP {r_y.status_code})")
+        except Exception as exc:
+            failed.append(f"YMS({type(exc).__name__})")
+    if fdc_injected_count > 0:
+        try:
+            r_f = await client.delete(
+                f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset",
+                timeout=rollback_timeout,
+            )
+            if r_f.status_code < 400:
+                cleaned.append("FDC")
+            else:
+                failed.append(f"FDC(HTTP {r_f.status_code})")
+        except Exception as exc:
+            failed.append(f"FDC({type(exc).__name__})")
+
+    parts: List[str] = []
+    if cleaned:
+        parts.append(f"已自动补偿清理 {'/'.join(cleaned)} 孤儿仿真数据")
+    if failed:
+        parts.append(f"{'/'.join(failed)} 补偿清理未确认，建议手动清空沙箱")
+    return f"（{'；'.join(parts)}）" if parts else ""
+
+
 async def inject_coupled_sim_scenario(
     *,
     template_id: str,
@@ -261,17 +363,34 @@ async def inject_coupled_sim_scenario(
     alpha: Optional[float] = None,
     affected_lot_count: int = 4,
     seed: Optional[int] = None,
+    blind_mode: Optional[bool] = None,
     settings: Optional[Settings] = None,
     store: Optional[SQLiteSupervisorStore] = None,
     http_client: Optional[httpx.AsyncClient] = None,
 ) -> Dict[str, Any]:
-    tpl = PHYSICAL_FAULT_TEMPLATES.get(str(template_id or "").strip())
-    if tpl is None:
-        raise ValueError(f"不支持的物理故障模板：{template_id}")
+    raw_tid = str(template_id or "").strip()
+    is_random_blind = raw_tid == "random_blind"
+    eff_seed = int(seed) if seed is not None else int(secrets.randbelow(899999) + 100000)
+    eff_blind = True if is_random_blind else bool(blind_mode)
+
+    if is_random_blind:
+        rng = random.Random(eff_seed)
+        tpl = rng.choice(list(PHYSICAL_FAULT_TEMPLATES.values()))
+        picked_ch = rng.choice(list(VALID_ETCH_CHAMBERS))
+        if tpl["template_id"] == "conflict_a_confounder":
+            target_chamber = None
+            confounder_chamber = picked_ch
+        else:
+            target_chamber = picked_ch
+            confounder_chamber = None
+        alpha = None
+    else:
+        tpl = PHYSICAL_FAULT_TEMPLATES.get(raw_tid)
+        if tpl is None:
+            raise ValueError(f"不支持的物理故障模板：{template_id}")
 
     cfg = settings or get_settings()
     st = store or get_sqlite_store(cfg.supervisor_db_path)
-    eff_seed = int(seed) if seed is not None else int(secrets.randbelow(899999) + 100000)
     eff_affected = max(2, min(int(affected_lot_count), 8))
 
     primary_root: Optional[Tuple[str, str, str]] = None
@@ -333,16 +452,25 @@ async def inject_coupled_sim_scenario(
         "seed": eff_seed,
     }
 
-    own_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(connect=2.5, read=20.0, write=5.0, pool=3.0), trust_env=False)
+    prior_sim_count = len(st.list_sim_scenarios())
+    client = http_client if http_client is not None else get_sim_http_client()
+    req_timeout = httpx.Timeout(connect=2.5, read=20.0, write=5.0, pool=3.0)
+    yms_injected = False
+    fdc_injected_count = 0
+
     try:
         try:
-            yms_resp = await client.post(f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/inject", json=yms_payload)
+            yms_resp = await client.post(
+                f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/inject",
+                json=yms_payload,
+                timeout=req_timeout,
+            )
         except Exception as exc:
             raise RuntimeError(f"无法连接 YMS 服务（{cfg.yms_base_url}）：{type(exc).__name__}") from exc
         if yms_resp.status_code >= 400:
             raise RuntimeError(f"YMS 沙箱注入失败（HTTP {yms_resp.status_code}）：{yms_resp.text[:240]}")
         yms_res = yms_resp.json()
+        yms_injected = True
 
         fdc_wafer_map: Dict[str, str] = {}
         fdc_provenance_map: Dict[str, Dict[str, Any]] = {}
@@ -363,97 +491,151 @@ async def inject_coupled_sim_scenario(
                 "seed": eff_seed + idx * 17,
             }
             try:
-                fdc_resp = await client.post(f"{cfg.fdc_base_url.rstrip('/')}/api/sim/inject", json=fdc_payload)
+                fdc_resp = await client.post(
+                    f"{cfg.fdc_base_url.rstrip('/')}/api/sim/inject",
+                    json=fdc_payload,
+                    timeout=req_timeout,
+                )
             except Exception as exc:
                 raise RuntimeError(f"无法连接 FDC 服务（{cfg.fdc_base_url}）：{type(exc).__name__}") from exc
             if fdc_resp.status_code >= 400:
                 raise RuntimeError(f"FDC 波形沙箱注入失败（HTTP {fdc_resp.status_code}）：{fdc_resp.text[:240]}")
             fdc_res = fdc_resp.json()
+            fdc_injected_count += 1
             fdc_wafer_map[ch_key] = fdc_wid
             fdc_provenance_map[ch_key] = dict(fdc_res.get("provenance") or {})
             raw_bundle_files[f"fdc_{fdc_wid}.csv"] = str(fdc_res.get("csv_text") or "")
-    finally:
-        if own_client:
-            await client.aclose()
 
-    mes_trackout_rows = _build_sim_mes_trackout_rows(
-        trigger_lot_id=lot_id,
-        primary_root=primary_root,
-        secondary_root=secondary_root,
-        affected_lot_count=eff_affected,
-        seed=eff_seed,
-    )
-    raw_bundle_files["supervisor_mes_trackout.csv"] = _mes_rows_to_csv(mes_trackout_rows)
+        mes_trackout_rows = _build_sim_mes_trackout_rows(
+            trigger_lot_id=lot_id,
+            primary_root=primary_root,
+            secondary_root=secondary_root,
+            affected_lot_count=eff_affected,
+            seed=eff_seed,
+        )
+        raw_bundle_files["supervisor_mes_trackout.csv"] = _mes_rows_to_csv(mes_trackout_rows)
 
-    expected_roots: List[Dict[str, str]] = []
-    if primary_root:
-        expected_roots.append({"step_id": primary_root[0], "tool_id": primary_root[1], "chamber_id": primary_root[2]})
-    if secondary_root:
-        expected_roots.append({"step_id": secondary_root[0], "tool_id": secondary_root[1], "chamber_id": secondary_root[2]})
+        expected_roots: List[Dict[str, str]] = []
+        if primary_root:
+            expected_roots.append({"step_id": primary_root[0], "tool_id": primary_root[1], "chamber_id": primary_root[2]})
+        if secondary_root:
+            expected_roots.append({"step_id": secondary_root[0], "tool_id": secondary_root[1], "chamber_id": secondary_root[2]})
 
-    expected_quarantine: Optional[str] = None
-    if primary_root and primary_root[0] == "ETCH_MAIN":
-        expected_quarantine = f"{primary_root[1]}:{primary_root[2]}"
+        expected_quarantine: Optional[str] = None
+        if primary_root and primary_root[0] == "ETCH_MAIN":
+            expected_quarantine = f"{primary_root[1]}:{primary_root[2]}"
 
-    sealed_ground_truth: Dict[str, Any] = {
-        "template_id": tpl["template_id"],
-        "template_label": tpl["label"],
-        "expected_abstain": tpl["template_id"] == "abstain_weak_noise",
-        "expected_roots": expected_roots,
-        "expected_confounder": (
-            {"step_id": confounder_root[0], "tool_id": confounder_root[1], "chamber_id": confounder_root[2]}
-            if confounder_root
-            else None
-        ),
-        "expected_quarantine_chamber": expected_quarantine,
-        "expected_blast_lot_ids": [r["lot_id"] for r in mes_trackout_rows],
-    }
+        sealed_ground_truth: Dict[str, Any] = {
+            "template_id": tpl["template_id"],
+            "template_label": tpl["label"],
+            "expected_abstain": tpl["template_id"] == "abstain_weak_noise",
+            "expected_roots": expected_roots,
+            "expected_confounder": (
+                {"step_id": confounder_root[0], "tool_id": confounder_root[1], "chamber_id": confounder_root[2]}
+                if confounder_root
+                else None
+            ),
+            "expected_quarantine_chamber": expected_quarantine,
+            "expected_blast_lot_ids": [r["lot_id"] for r in mes_trackout_rows],
+        }
 
-    provenance: Dict[str, Any] = {
-        "sim_id": sim_id,
-        "lot_id": lot_id,
-        "seed": eff_seed,
-        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "template_id": tpl["template_id"],
-        "template_label": tpl["label"],
-        "yms_provenance": yms_res.get("provenance") or {},
-        "fdc_provenance": fdc_provenance_map,
-        "smt2020_ledger": {
-            "standard": "SMT2020 (Kopp et al., WSC 2020)",
-            "affected_mes_lots": len(mes_trackout_rows),
-            "default_wip_queue": "20-lot / 6-chamber Qualification + CQT Q-Time",
-        },
-        "references": PUBLIC_DATA_REFERENCES,
-    }
-    raw_bundle_files["provenance.json"] = json.dumps(provenance, ensure_ascii=False, indent=2)
+        provenance: Dict[str, Any] = {
+            "sim_id": sim_id,
+            "lot_id": lot_id,
+            "seed": eff_seed,
+            "blind_sealed": eff_blind,
+            "is_random_blind": is_random_blind,
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "template_id": tpl["template_id"],
+            "template_label": tpl["label"],
+            "yms_provenance": yms_res.get("provenance") or {},
+            "fdc_provenance": fdc_provenance_map,
+            "smt2020_ledger": {
+                "standard": "SMT2020 (Kopp et al., WSC 2020)",
+                "affected_mes_lots": len(mes_trackout_rows),
+                "default_wip_queue": "20-lot / 6-chamber Qualification + CQT Q-Time",
+            },
+            "references": PUBLIC_DATA_REFERENCES,
+        }
+        raw_bundle_files["provenance.json"] = json.dumps(provenance, ensure_ascii=False, indent=2)
 
-    target_desc = (
-        f"混杂陷阱（真凶 CMP · 冤大头 {confounder_root[1]}:{confounder_root[2]}）"
-        if confounder_root
-        else f"真凶候选 {primary_root[1]}:{primary_root[2]}" if primary_root else "弱噪声边界反例"
-    )
-    title = f"[实测注入] {tpl['label']}"
-    description = f"种子 #{eff_seed} · {target_desc} · 强制 Live 跨进程联调 YMS(:8002) + FDC(:8001) + OR-Tools。"
+        avg_yld = float(yms_res.get("avg_yield_pct") or 0.0)
+        abn_cnt = int(yms_res.get("abnormal_wafers") or 0)
+        if eff_blind:
+            title = f"待仲裁盲盒单 · {lot_id}"
+            description = (
+                f"CP 良率异常告警（均值 {avg_yld:.1f}%，异常 {abn_cnt} 片）· "
+                "真值已加密封存，待三服务 Live 联合仲裁后自动拆封核验。"
+            )
+        else:
+            target_desc = (
+                f"混杂陷阱（真凶 CMP · 冤大头 {confounder_root[1]}:{confounder_root[2]}）"
+                if confounder_root
+                else f"真凶候选 {primary_root[1]}:{primary_root[2]}" if primary_root else "弱噪声边界反例"
+            )
+            title = f"[实测注入] {tpl['label']}"
+            description = f"种子 #{eff_seed} · {target_desc} · 强制 Live 跨进程联调 YMS(:8002) + FDC(:8001) + OR-Tools。"
 
-    trigger_wafer_id = str(yms_res.get("trigger_wafer_id") or f"{lot_id}-W01")
-    saved = st.save_sim_scenario(
-        sim_id=sim_id,
-        lot_id=lot_id,
-        wafer_id=trigger_wafer_id,
-        template_id=tpl["template_id"],
-        category=str(tpl["category"]),
-        title=title,
-        description=description,
-        fdc_wafer_map=fdc_wafer_map,
-        mes_trackout_rows=mes_trackout_rows,
-        sealed_ground_truth=sealed_ground_truth,
-        provenance=provenance,
-        raw_bundle_files=raw_bundle_files,
-    )
+        trigger_wafer_id = str(yms_res.get("trigger_wafer_id") or f"{lot_id}-W01")
+        saved = st.save_sim_scenario(
+            sim_id=sim_id,
+            lot_id=lot_id,
+            wafer_id=trigger_wafer_id,
+            template_id=tpl["template_id"],
+            category=str(tpl["category"]),
+            title=title,
+            description=description,
+            fdc_wafer_map=fdc_wafer_map,
+            mes_trackout_rows=mes_trackout_rows,
+            sealed_ground_truth=sealed_ground_truth,
+            provenance=provenance,
+            raw_bundle_files=raw_bundle_files,
+        )
+    except Exception as exc:
+        if yms_injected or fdc_injected_count > 0:
+            comp_note = await _compensate_partial_injection(
+                client=client,
+                cfg=cfg,
+                lot_id=lot_id,
+                yms_injected=yms_injected,
+                fdc_injected_count=fdc_injected_count,
+                prior_sim_count=prior_sim_count,
+            )
+            if comp_note and isinstance(exc, RuntimeError):
+                raise RuntimeError(f"{exc}{comp_note}") from exc
+        raise
 
     first_fdc_chamber, first_fdc_wafer = next(iter(fdc_wafer_map.items()), ("", ""))
+    if eff_blind:
+        return {
+            "ok": True,
+            "blind_sealed": True,
+            "is_random_blind": is_random_blind,
+            "sim_id": sim_id,
+            "lot_id": lot_id,
+            "wafer_id": trigger_wafer_id,
+            "fdc_wafer_id": first_fdc_wafer,
+            "fdc_chamber": "",
+            "fdc_wafer_map": {},
+            "category": "blind_sealed",
+            "title": title,
+            "description": description,
+            "avg_yield_pct": yms_res.get("avg_yield_pct"),
+            "abnormal_wafers": yms_res.get("abnormal_wafers"),
+            "evicted_sim_ids": saved.get("evicted_sim_ids") or [],
+            "provenance": {
+                "blind_sealed": True,
+                "is_random_blind": is_random_blind,
+                "seed": eff_seed,
+                "references": PUBLIC_DATA_REFERENCES,
+            },
+            "bundle_url": f"/api/sim/scenarios/{sim_id}/bundle.zip",
+        }
+
     return {
         "ok": True,
+        "blind_sealed": False,
+        "is_random_blind": False,
         "sim_id": sim_id,
         "lot_id": lot_id,
         "wafer_id": trigger_wafer_id,
@@ -629,40 +811,43 @@ async def reset_all_sim_sandboxes(
 ) -> Dict[str, Any]:
     cfg = settings or get_settings()
     st = store or get_sqlite_store(cfg.supervisor_db_path)
-    own_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(connect=2.0, read=10.0, write=3.0, pool=2.0), trust_env=False)
+    client = http_client if http_client is not None else get_sim_http_client()
+    reset_timeout = httpx.Timeout(connect=2.0, read=10.0, write=3.0, pool=2.0)
     yms_ok = False
     fdc_ok = False
     yms_removed = 0
     fdc_removed = 0
     warnings_list: List[str] = []
     try:
-        try:
-            r_y = await client.delete(f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/reset")
-            if r_y.status_code < 400:
-                yms_ok = True
-                yms_removed = int((r_y.json() or {}).get("removed_lots") or 0)
-            else:
-                warnings_list.append(f"YMS reset HTTP {r_y.status_code}")
-        except Exception as exc:
-            warnings_list.append(f"YMS reset skipped ({type(exc).__name__})")
+        r_y = await client.delete(
+            f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/reset",
+            timeout=reset_timeout,
+        )
+        if r_y.status_code < 400:
+            yms_ok = True
+            yms_removed = int((r_y.json() or {}).get("removed_lots") or 0)
+        else:
+            warnings_list.append(f"YMS reset HTTP {r_y.status_code}")
+    except Exception as exc:
+        warnings_list.append(f"YMS reset skipped ({type(exc).__name__})")
 
-        try:
-            r_f = await client.delete(f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset")
-            if r_f.status_code < 400:
-                fdc_ok = True
-                fdc_removed = int((r_f.json() or {}).get("removed_wafers") or 0)
-            else:
-                warnings_list.append(f"FDC reset HTTP {r_f.status_code}")
-        except Exception as exc:
-            warnings_list.append(f"FDC reset skipped ({type(exc).__name__})")
-    finally:
-        if own_client:
-            await client.aclose()
+    try:
+        r_f = await client.delete(
+            f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset",
+            timeout=reset_timeout,
+        )
+        if r_f.status_code < 400:
+            fdc_ok = True
+            fdc_removed = int((r_f.json() or {}).get("removed_wafers") or 0)
+        else:
+            warnings_list.append(f"FDC reset HTTP {r_f.status_code}")
+    except Exception as exc:
+        warnings_list.append(f"FDC reset skipped ({type(exc).__name__})")
 
     sup_cleared = st.clear_sim_scenarios()
     return {
         "ok": True,
+        "sandbox_only": True,
         "supervisor_removed_scenarios": sup_cleared["removed_scenarios"],
         "supervisor_removed_incidents": sup_cleared["removed_incidents"],
         "yms_reset_ok": yms_ok,

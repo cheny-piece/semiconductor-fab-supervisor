@@ -33,8 +33,10 @@ class _FakeSimUpstreamResponse:
 class _MockThreeServiceHttpClient:
     """In-memory mock for YMS (:8002) and FDC (:8001) sandbox inject/reset HTTP calls."""
 
-    def __init__(self, fail_fdc: bool = False) -> None:
+    def __init__(self, fail_fdc: bool = False, fdc_status_code: int = 200) -> None:
         self.fail_fdc = fail_fdc
+        self.fdc_status_code = fdc_status_code
+        self.is_closed = False
         self.calls: List[Dict[str, Any]] = []
 
     async def post(self, url: str, json: Dict[str, Any] | None = None, **kwargs: Any) -> _FakeSimUpstreamResponse:
@@ -64,6 +66,8 @@ class _MockThreeServiceHttpClient:
         if "/api/sim/inject" in url:
             if self.fail_fdc:
                 raise RuntimeError("simulated FDC connect error")
+            if self.fdc_status_code >= 400:
+                return _FakeSimUpstreamResponse(self.fdc_status_code, {"detail": "simulated FDC HTTP failure"})
             wid = str(body.get("wafer_id") or "sim_test_root")
             subsys = str(body.get("target_subsystem") or "rf_power")
             alpha = float(body.get("alpha") or 0.0)
@@ -99,6 +103,7 @@ class _MockThreeServiceHttpClient:
         return _FakeSimUpstreamResponse(200, {"ok": True})
 
     async def aclose(self) -> None:
+        self.is_closed = True
         return None
 
 
@@ -435,3 +440,250 @@ def test_sim_coupled_blast_radius_and_blind_grading_end_to_end(
     assert grade["root_hit"] is True
     assert grade["zero_false_quarantine"] is True
     assert grade["blast_radius_recall"] == 1.0
+
+
+def test_random_blind_box_injection_seals_all_spoilers_until_grading(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Random blind-box mode hides template, conflict category, and culprit chamber from both inject & scenarios list."""
+    mock_http = _MockThreeServiceHttpClient()
+    monkeypatch.setattr(coupled_injector.httpx, "AsyncClient", lambda *a, **kw: mock_http)
+
+    r_inj = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "random_blind", "affected_lot_count": 3, "seed": 424242},
+    )
+    assert r_inj.status_code == 200, r_inj.text
+    inj = r_inj.json()
+    assert inj["blind_sealed"] is True
+    assert inj["is_random_blind"] is True
+    assert inj["category"] == "blind_sealed"
+    assert inj["fdc_chamber"] == ""
+    assert inj["fdc_wafer_map"] == {}
+    assert "Conflict-" not in inj["title"]
+    assert "template_label" not in inj["provenance"]
+
+    # Scenarios listing also keeps the blind-box sealed with zero spoilers
+    scens = api_client.get("/api/supervisor/scenarios").json()["scenarios"]
+    sim_entry = next((s for s in scens if s["scenario_id"] == inj["sim_id"]), None)
+    assert sim_entry is not None
+    assert sim_entry["blind_sealed"] is True
+    assert sim_entry["category"] == "blind_sealed"
+    assert sim_entry["template_id"] == "blind_sealed"
+    assert sim_entry["fdc_wafer_map"] == {}
+
+    # Frontend contract: IncidentSidebar defaults to blindMode=true and SimInjectorModal defaults to random_blind
+    sidebar_src = (REPO_ROOT / "frontend" / "src" / "components" / "IncidentSidebar.jsx").read_text(encoding="utf-8")
+    modal_src = (REPO_ROOT / "frontend" / "src" / "components" / "SimInjectorModal.jsx").read_text(encoding="utf-8")
+    assert "useState(true)" in sidebar_src and "blindMode" in sidebar_src
+    assert 'useState("random_blind")' in modal_src and "blind_sealed" in modal_src
+
+
+# ---------------- Round 21 Regressions: FAB-22, FAB-23, FAB-24 ----------------
+
+
+def test_sim_http_client_pool_reuse_and_partial_failure_compensation(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAB-23: Reuse loop-scoped Keep-Alive client across inject/reset and compensate orphan YMS lot on FDC failure."""
+    created_clients: List[_MockThreeServiceHttpClient] = []
+
+    def _factory(*args: Any, **kwargs: Any) -> _MockThreeServiceHttpClient:
+        cli = _MockThreeServiceHttpClient()
+        created_clients.append(cli)
+        return cli
+
+    monkeypatch.setattr(coupled_injector.httpx, "AsyncClient", _factory)
+
+    # 1. Partial failure on clean sandbox (prior_sim_count == 0): YMS succeeds, FDC throws -> auto YMS rollback!
+    failing_cli = _MockThreeServiceHttpClient(fail_fdc=True)
+    monkeypatch.setattr(coupled_injector.httpx, "AsyncClient", lambda *a, **kw: failing_cli)
+    r_fail = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "rf_single_root", "target_chamber": "ETCH-03:CH-B", "seed": 510001},
+    )
+    assert r_fail.status_code == 503
+    assert r_fail.json()["detail"]["code"] == "sim_upstream_unavailable"
+    assert "已自动补偿清理 YMS 孤儿仿真数据" in r_fail.json()["detail"]["reason"]
+    assert any(c["method"] == "DELETE" and "/api/yms/sim/reset" in c["url"] for c in failing_cli.calls)
+    assert api_client.get("/api/sim/scenarios").json()["count"] == 0
+
+    # 2. Keep-Alive pool reuse across multiple injections + reset (single AsyncClient instantiation)
+    monkeypatch.setattr(coupled_injector.httpx, "AsyncClient", _factory)
+    r1 = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "rf_single_root", "target_chamber": "ETCH-03:CH-B", "seed": 510002},
+    )
+    assert r1.status_code == 200
+    r2 = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "vacuum_single_root", "target_chamber": "ETCH-02:CH-A", "seed": 510003},
+    )
+    assert r2.status_code == 200
+    assert len(created_clients) == 1
+    assert created_clients[0].is_closed is False
+
+    # 3. Partial failure when prior active SIM scenarios exist (prior_sim_count == 2): MUST NOT wipe existing YMS lots
+    created_clients[0].fdc_status_code = 500
+    r_partial = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "conflict_c_composite", "target_chamber": "ETCH-03:CH-A", "seed": 510004},
+    )
+    assert r_partial.status_code == 503
+    assert "已保留现有沙箱数据未执行全局重置" in r_partial.json()["detail"]["reason"]
+    assert not any(c["method"] == "DELETE" and "/api/yms/sim/reset" in c["url"] for c in created_clients[0].calls)
+    assert api_client.get("/api/sim/scenarios").json()["count"] == 2
+
+    # 4. Explicit reset reuses the exact same pooled client
+    created_clients[0].fdc_status_code = 200
+    r_reset = api_client.delete("/api/sim/reset", headers={"X-Role": "approver"})
+    assert r_reset.status_code == 200
+    assert len(created_clients) == 1
+    assert api_client.get("/api/sim/scenarios").json()["count"] == 0
+
+
+def test_sim_reset_sandbox_isolation_under_demo_protect_delete(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAB-22: Under DEMO_PROTECT_DELETE=1, production DELETE stays 403 while /api/sim/reset clears ONLY sandbox records."""
+    monkeypatch.setenv("DEMO_PROTECT_DELETE", "1")
+    mock_http = _MockThreeServiceHttpClient()
+    monkeypatch.setattr(coupled_injector.httpx, "AsyncClient", lambda *a, **kw: mock_http)
+
+    store = get_sqlite_store()
+    # Create & approve a real production incident (must survive sandbox reset)
+    store.create_or_replace_incident(
+        {
+            "incident_id": "INC-PROD-KEEP-01",
+            "scenario_id": "SCEN-10",
+            "lot_id": "LOT-202612-10",
+            "wafer_id": "W-LOT10-01",
+            "defect_pattern": "Scratch",
+            "transport_mode": "snapshot",
+            "version": 1,
+            "status": "awaiting_hitl",
+            "hitl_status": "pending",
+            "joint_confidence": 0.96,
+            "quarantined_chamber": None,
+            "is_simulated": False,
+            "arbitration": {
+                "status": "resolved",
+                "primary_root": {"step_id": "CMP_PLANAR", "tool_id": "CMP-01", "chamber_id": "PLATEN-2"},
+                "joint_confidence": 0.96,
+                "executive_summary": "Production incident protected by DEMO_PROTECT_DELETE",
+            },
+        }
+    )
+    r_appr = api_client.post(
+        "/api/supervisor/incidents/INC-PROD-KEEP-01/approve",
+        headers={"X-Role": "approver"},
+        json={"decision": "approved", "expected_version": 1, "reviewer_note": "正式工单签批保护校验"},
+    )
+    assert r_appr.status_code == 200
+    assert api_client.get("/api/supervisor/knowledge/cases").json()["verified_count"] == 1
+
+    # Production DELETE must still be blocked with 403 demo_protected
+    r_del_prod = api_client.delete(
+        "/api/supervisor/incidents/INC-PROD-KEEP-01",
+        headers={"X-Role": "admin", "X-API-Key": "unit-test-admin-key"},
+    )
+    assert r_del_prod.status_code == 403
+    assert r_del_prod.json()["detail"]["code"] == "demo_protected"
+
+    # Inject a simulated scenario + simulated incident + approval token
+    r_inj = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "rf_single_root", "target_chamber": "ETCH-03:CH-B", "seed": 620001},
+    )
+    assert r_inj.status_code == 200
+    sim_id = r_inj.json()["sim_id"]
+    store.create_or_replace_incident(
+        {
+            "incident_id": "INC-SIM-CLEAR-01",
+            "scenario_id": sim_id,
+            "lot_id": f"LOT-{sim_id}",
+            "wafer_id": f"LOT-{sim_id}-W01",
+            "defect_pattern": "Edge-Ring",
+            "transport_mode": "live",
+            "version": 1,
+            "status": "awaiting_hitl",
+            "hitl_status": "pending",
+            "joint_confidence": 0.93,
+            "quarantined_chamber": "ETCH-03:CH-B",
+            "is_simulated": True,
+        }
+    )
+    store.issue_approval_token("INC-SIM-CLEAR-01", expected_version=1, issued_by_role="approver")
+
+    # Sandbox reset succeeds even under DEMO_PROTECT_DELETE=1 and clears ONLY SIM-* data
+    r_reset = api_client.delete("/api/sim/reset", headers={"X-Role": "approver"})
+    assert r_reset.status_code == 200
+    body = r_reset.json()
+    assert body["sandbox_only"] is True
+    assert body["demo_delete_guard_preserved_production"] is True
+    assert body["supervisor_removed_scenarios"] == 1
+    assert body["supervisor_removed_incidents"] == 1
+
+    # Read-back verification: SIM-* cleared, production incident & verified case 100% preserved
+    assert api_client.get("/api/sim/scenarios").json()["count"] == 0
+    assert api_client.get("/api/supervisor/incidents/INC-SIM-CLEAR-01").status_code == 404
+    assert api_client.get("/api/supervisor/incidents/INC-PROD-KEEP-01").status_code == 200
+    assert api_client.get("/api/supervisor/knowledge/cases").json()["verified_count"] == 1
+
+
+def test_sim_frontend_resilience_and_downstream_step_zh_contract() -> None:
+    """FAB-22 & FAB-24: Guard SimInjectorModal/App AbortController + error retry UX and 100% Chinese downstream_step mapping."""
+    import re
+
+    modal_src = (REPO_ROOT / "frontend" / "src" / "components" / "SimInjectorModal.jsx").read_text(encoding="utf-8")
+    app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+    swim_src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
+    gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
+
+    # FAB-22: SimInjectorModal has no silent .catch(() => {}), cleans up 3 AbortControllers, and provides retry button
+    assert ".catch(() => {})" not in modal_src
+    for tok in ("tplAbortRef", "injectAbortRef", "resetAbortRef", "AbortController", "tplErr", "重试加载模板"):
+        assert tok in modal_src, f"SimInjectorModal.jsx missing resilience token '{tok}'"
+
+    # FAB-22: App + ArbitrationSwimlane guard simGrade fetch with AbortController + visible error + retry
+    for tok in ("simGradeAbortRef", "simGradeSeqRef", "simGradeError", "onRetrySimGrade"):
+        assert tok in app_src, f"App.jsx missing simGrade resilience token '{tok}'"
+    for tok in ("simGradeError", "onRetrySimGrade", "重试对账"):
+        assert tok in swim_src, f"ArbitrationSwimlane.jsx missing simGrade error/retry token '{tok}'"
+
+    # FAB-24: Extract DOWNSTREAM_STEP_LABELS keys and verify 100% coverage of all backend sim + preset downstream_step enums
+    match = re.search(r"const\s+DOWNSTREAM_STEP_LABELS\s*=\s*\{([^}]+)\};", gantt_src, re.S)
+    assert match is not None, "DOWNSTREAM_STEP_LABELS block missing from DispatchGanttPanel.jsx"
+    mapped_keys = set(re.findall(r"([A-Z0-9_]+)\s*:\s*\"[^\"]+\"", match.group(1)))
+
+    # All simulated Etch & CMP downstream steps
+    sim_rows = coupled_injector._build_sim_mes_trackout_rows(
+        trigger_lot_id="LOT-SIM-TEST",
+        primary_root=("ETCH_MAIN", "ETCH-03", "CH-B"),
+        secondary_root=("CMP_POLISH", "CMP-01", "PLATEN-2"),
+        affected_lot_count=8,
+        seed=123456,
+    )
+    expected_steps = (
+        set(coupled_injector.SIM_ETCH_DOWNSTREAM_STEPS)
+        | set(coupled_injector.SIM_CMP_DOWNSTREAM_STEPS)
+        | {str(r["downstream_step"]) for r in sim_rows}
+    )
+
+    # Plus all preset mes_trackout_history downstream steps from config/etch_wip_scenarios.json
+    wip_cfg = json.loads((REPO_ROOT / "config" / "etch_wip_scenarios.json").read_text(encoding="utf-8"))
+    for row in wip_cfg.get("mes_trackout_history") or []:
+        if row.get("downstream_step"):
+            expected_steps.add(str(row["downstream_step"]))
+
+    missing_steps = sorted(expected_steps - mapped_keys)
+    assert not missing_steps, f"Unmapped downstream_step enums in DispatchGanttPanel.jsx: {missing_steps}"

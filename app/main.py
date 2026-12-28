@@ -134,6 +134,9 @@ async def _lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
     get_sqlite_store(cfg.supervisor_db_path)
     reclaim_cold_working_set(60.0)
     yield
+    from app.sim.coupled_injector import close_sim_http_clients
+
+    await close_sim_http_clients()
     await close_bff_http_clients()
     await close_shared_http_clients()
 
@@ -222,6 +225,7 @@ class SimInjectRequest(BaseModel):
     alpha: Optional[float] = Field(default=None, ge=0.0, le=2.5)
     affected_lot_count: int = Field(default=4, ge=2, le=8)
     seed: Optional[int] = Field(default=None, ge=1, le=99999999)
+    blind_mode: Optional[bool] = None
 
 
 @app.get("/api/supervisor/scenarios")
@@ -230,24 +234,28 @@ async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) ->
     store = get_sqlite_store(cfg.supervisor_db_path)
     transport = resolve_transport(transport_mode=transport_mode, settings=cfg)
     sim_rows = store.list_sim_scenarios()
-    sim_summaries = [
-        {
-            "scenario_id": s["sim_id"],
-            "featured": True,
-            "is_simulated": True,
-            "transport_required": "live",
-            "template_id": s["template_id"],
-            "category": s["category"],
-            "title": s["title"],
-            "description": s["description"],
-            "lot_id": s["lot_id"],
-            "wafer_id": s["wafer_id"],
-            "fdc_wafer_map": dict(s.get("fdc_wafer_map") or {}),
-            "provenance": s.get("provenance") or {},
-            "created_at": s.get("created_at"),
-        }
-        for s in sim_rows
-    ]
+    sim_summaries = []
+    for s in sim_rows:
+        prov = s.get("provenance") or {}
+        is_sealed = bool(prov.get("blind_sealed"))
+        sim_summaries.append(
+            {
+                "scenario_id": s["sim_id"],
+                "featured": True,
+                "is_simulated": True,
+                "blind_sealed": is_sealed,
+                "transport_required": "live",
+                "template_id": "blind_sealed" if is_sealed else s["template_id"],
+                "category": "blind_sealed" if is_sealed else s["category"],
+                "title": s["title"],
+                "description": s["description"],
+                "lot_id": s["lot_id"],
+                "wafer_id": s["wafer_id"],
+                "fdc_wafer_map": {} if is_sealed else dict(s.get("fdc_wafer_map") or {}),
+                "provenance": {"blind_sealed": True, "seed": prov.get("seed")} if is_sealed else prov,
+                "created_at": s.get("created_at"),
+            }
+        )
     return {
         "transport_mode": transport.mode,
         "scenarios": sim_summaries + transport.list_scenarios(),
@@ -1199,6 +1207,7 @@ async def inject_sim_scenario_endpoint(body: SimInjectRequest, request: Request)
             alpha=body.alpha,
             affected_lot_count=body.affected_lot_count,
             seed=body.seed,
+            blind_mode=body.blind_mode,
             settings=cfg,
             store=store,
         )
@@ -1259,12 +1268,19 @@ async def download_sim_raw_bundle(sim_id: str) -> Response:
 
 @app.delete("/api/sim/reset")
 async def reset_sim_sandbox_endpoint(request: Request) -> Dict[str, Any]:
+    """Reset isolated SIM-* sandbox data across Supervisor/YMS/FDC.
+
+    Intentionally scoped to simulated sandbox records so interactive demo users can reset their
+    own SIM-* experiments even when DEMO_PROTECT_DELETE=1 protects production/preset incidents
+    and verified/pitfall case memories.
+    """
     from app.sim.coupled_injector import reset_all_sim_sandboxes
 
     cfg = get_settings()
     role = require_min_role(request, min_role="approver", settings=cfg)
     store = get_sqlite_store(cfg.supervisor_db_path)
     res = await reset_all_sim_sandboxes(settings=cfg, store=store)
+    res["demo_delete_guard_preserved_production"] = bool(cfg.demo_protect_delete)
     store.record_audit_event(
         actor_role=role,
         action="sim_sandbox_reset",
