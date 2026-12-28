@@ -158,6 +158,39 @@ def test_pipeline_status_bar_and_app_five_domain_mobile_and_context_sync_contrac
     assert "visitedTabs.has(\"protocol\")" in app_src
 
 
+def test_yms_and_fdc_workbenches_enforce_ux_four_redlines_contract() -> None:
+    """Verify FAB-13 (YMS) and FAB-14 (FDC) satisfy UX-First 4 redlines: conclusion-first, next-action guide, 3-step flow, progressive disclosure, and zero raw JSON fallback."""
+    yms_src = (REPO_ROOT / "frontend" / "src" / "components" / "YmsWorkbenchView.jsx").read_text(encoding="utf-8")
+    fdc_src = (REPO_ROOT / "frontend" / "src" / "components" / "FdcWorkbenchView.jsx").read_text(encoding="utf-8")
+
+    # FAB-13: YMS Workbench 4 Redlines
+    assert "ymsNextActionGuide" in yms_src
+    assert "第 1 步 · 选片并归因" in yms_src
+    assert "第 3 步 · 复核沉淀或送总控" in yms_src
+    assert "核心归因结论（3 秒速览）" in yms_src
+    assert "3 步完成单晶圆良率归因与跨系统联动" in yms_src
+    assert 'id="yms-review-panel"' in yms_src
+    assert "const [showOnnxDetail, setShowOnnxDetail] = useState(false);" in yms_src
+    assert "const [showEvidenceMeta, setShowEvidenceMeta] = useState(false);" in yms_src
+    assert "const [showToolTrace, setShowToolTrace] = useState(false);" in yms_src
+    assert "chamber: topChamberKey || undefined" in yms_src
+    assert "ONNX Ready" not in yms_src and "VLM Fallback" not in yms_src
+
+    # FAB-14: FDC Workbench 4 Redlines
+    assert "fdcNextActionGuide" in fdc_src
+    assert "第 1 步 · 看波形并发起排障" in fdc_src
+    assert "第 3 步 · 复核沉淀或联动总控" in fdc_src
+    assert "物理根因快检结论（点击传感器即时置顶看波形）" in fdc_src
+    assert "3 步完成 72 维多模态波形排障与总控联动" in fdc_src
+    assert 'id="fdc-review-panel"' in fdc_src
+    assert "const [showAllWaveforms, setShowAllWaveforms] = useState(false);" in fdc_src
+    assert "const [showMultimodalDetail, setShowMultimodalDetail] = useState(false);" in fdc_src
+    assert "const [showToolTrace, setShowToolTrace] = useState(false);" in fdc_src
+    assert "lotId: activeContext?.lotId" in fdc_src
+    assert "JSON.stringify(diag" not in fdc_src
+    assert "JSON.stringify(obs)" not in fdc_src
+
+
 # ---------------- Category 5: Write -> Read-Back Closure (Consultation -> HITL -> Knowledge Center) ----------------
 
 

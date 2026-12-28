@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileCode2,
   Layers,
@@ -171,10 +173,18 @@ export default function FdcWorkbenchView({
   const [followups, setFollowups] = useState([]);
   const [reviewNote, setReviewNote] = useState("已核对波形与因果链，结论准确。");
   const [reviewMsg, setReviewMsg] = useState("");
+  const [reviewStatus, setReviewStatus] = useState("pending");
   const [reviewBusy, setReviewBusy] = useState(false);
   const [promoteBusy, setPromoteBusy] = useState(false);
 
+  const [showAllWaveforms, setShowAllWaveforms] = useState(false);
+  const [showMultimodalDetail, setShowMultimodalDetail] = useState(false);
+  const [showToolTrace, setShowToolTrace] = useState(false);
+  const [reviewSpotlightTick, setReviewSpotlightTick] = useState(0);
+  const [reviewPulse, setReviewPulse] = useState(false);
+
   const fileInputRef = useRef(null);
+  const reviewPanelRef = useRef(null);
   const alarmsAbortRef = useRef(null);
   const abortRef = useRef(null);
   const channelAbortRef = useRef(null);
@@ -277,6 +287,9 @@ export default function FdcWorkbenchView({
     setToolTrace([]);
     setFollowups([]);
     setReviewMsg("");
+    setReviewStatus("pending");
+    setShowAllWaveforms(false);
+    setShowToolTrace(false);
     setErr("");
     fetch(fdcApiUrl(`api/wafers/${encodeURIComponent(selectedWafer)}`), { signal: controller.signal })
       .then(async (r) => {
@@ -346,6 +359,8 @@ export default function FdcWorkbenchView({
     setAnalysisResult(null);
     setFollowups([]);
     setReviewMsg("");
+    setReviewStatus("pending");
+    setShowToolTrace(false);
     setStageMsg("正在连接 FDC SSE 推理流...");
 
     try {
@@ -464,6 +479,8 @@ export default function FdcWorkbenchView({
       setAnalysisResult(null);
       setFollowups([]);
       setReviewMsg("");
+      setReviewStatus("pending");
+      setShowToolTrace(false);
       setStageMsg(`已实时渲染 ${file.name} 曲线，正在流式执行 FDC 检测与排障...`);
       setErr("");
       try {
@@ -578,7 +595,12 @@ export default function FdcWorkbenchView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision, note: reviewNote || "EE 复核确认" }),
       });
-      setReviewMsg(resp.ok ? (decision === "confirmed" ? "已提交 EE 确认复核" : "已提交驳回标注") : `复核失败: HTTP ${resp.status}`);
+      if (resp.ok) {
+        setReviewStatus(decision === "confirmed" ? "confirmed" : "rejected");
+        setReviewMsg(decision === "confirmed" ? "已提交 EE 确认复核，可继续一键沉淀为长期案例。" : "已提交驳回标注。");
+      } else {
+        setReviewMsg(`复核失败: HTTP ${resp.status}`);
+      }
     } catch (e) {
       setReviewMsg(`复核请求异常：${e.message}`);
     } finally {
@@ -595,7 +617,8 @@ export default function FdcWorkbenchView({
       const resp = await fetch(fdcApiUrl(`api/analyses/${aid}/promote-case`), { method: "POST" });
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) {
-        setReviewMsg(`已成功沉淀至 FDC Case Memory（${data.chunk_id || data.title || "OK"}），可在「知识与案例」中心管理。`);
+        setReviewStatus("promoted");
+        setReviewMsg(`已成功沉淀至 FDC 案例记忆（${data.chunk_id || data.title || "OK"}），可在「知识与案例」中心管理。`);
       } else {
         const msg = data?.detail?.message || data?.detail || `HTTP ${resp.status}`;
         setReviewMsg(`沉淀未通过：${msg}`);
@@ -613,8 +636,84 @@ export default function FdcWorkbenchView({
   const mm = detail?.multimodal || {};
   const causal = detail?.causal_analysis || {};
   const plotEntries = Object.entries(detail?.plot_series || {});
+  const visiblePlots = showAllWaveforms ? plotEntries.slice(0, 4) : plotEntries.slice(0, 2);
   const analysisId = analysisResult?.id || analysisResult?.analysis_id;
   const diag = analysisResult?.diagnosis || analysisResult?.report || analysisResult;
+  const hasAnalysis = Boolean(analysisResult);
+  const upstreamRoots = causal.likely_upstream_roots || [];
+  const topContributor = (detail?.top_contributors || [])[0] || null;
+
+  useEffect(() => {
+    if (!reviewSpotlightTick || !reviewPanelRef.current) return;
+    reviewPanelRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    setReviewPulse(true);
+    const timer = setTimeout(() => setReviewPulse(false), 1800);
+    return () => clearTimeout(timer);
+  }, [reviewSpotlightTick]);
+
+  const handleEscalateCurrentFdc = () => {
+    onEscalateToSupervisor?.({
+      lotId: activeContext?.lotId,
+      fdcWaferId: selectedWafer,
+      chamber: activeContext?.chamber,
+      from: "fdc",
+    });
+  };
+
+  const fdcNextActionGuide = useMemo(() => {
+    if (streaming) {
+      return {
+        tone: "bg-sky-50/90 dark:bg-sky-950/35 border-sky-200 dark:border-sky-500/40 text-sky-950 dark:text-sky-100",
+        stepTag: "第 2 步 · 正在排障",
+        stepTagCls: "bg-sky-600 text-white",
+        text: `FDC 5 工具 Agent 正在结合波形与手册推演根因：${stageMsg || "请稍候..."}`,
+        ctaLabel: null,
+        onCta: null,
+      };
+    }
+    if (!hasAnalysis) {
+      const rootLabel = upstreamRoots.length
+        ? upstreamRoots.map((r) => SUBSYSTEM_ZH[r] || r).join("、")
+        : "";
+      const healthTxt = det.health_index != null ? `健康度 ${Number(det.health_index).toFixed(1)}` : "波形已就绪";
+      return {
+        tone: "bg-indigo-50/85 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-500/40 text-indigo-950 dark:text-indigo-100",
+        stepTag: "第 1 步 · 看波形并发起排障",
+        stepTagCls: "bg-indigo-600 text-white",
+        text: `已加载晶圆 ${selectedWafer || "--"}（${healthTxt}${rootLabel ? ` · 疑似上游 ${rootLabel}` : ""}）。下一步：点击「开始 FDC 排障」生成证据链排障单，或上传自有 CSV。`,
+        ctaLabel: selectedWafer ? "开始 FDC 排障 ▸" : null,
+        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        onCta: () => runSseAnalysis(),
+      };
+    }
+    if (reviewStatus === "promoted" || reviewStatus === "confirmed") {
+      return {
+        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+        stepTag: reviewStatus === "promoted" ? "已沉淀 · 可联动总控" : "已复核 · 可沉淀或联动",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 排障结论已完成复核。下一步：一键联动总控计算在制爆炸半径与 6 腔室止损重排。`,
+        ctaLabel: "联动总控算爆炸半径 ↗",
+        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        onCta: handleEscalateCurrentFdc,
+      };
+    }
+    return {
+      tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+      stepTag: "第 3 步 · 复核沉淀或联动总控",
+      stepTagCls: "bg-emerald-600 text-white",
+      text: `已完成晶圆 ${analysisResult?.wafer_id || selectedWafer} 排障结论与维修步骤。下一步：在右栏 ③ 提交 EE 复核沉淀案例，或一键联动总控算爆炸半径。`,
+      ctaLabel: analysisId ? "定位复核区 ↓" : "联动总控算爆炸半径 ↗",
+      ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      onCta: analysisId ? () => setReviewSpotlightTick((t) => t + 1) : handleEscalateCurrentFdc,
+    };
+  }, [streaming, stageMsg, hasAnalysis, selectedWafer, det.health_index, upstreamRoots, reviewStatus, analysisResult?.wafer_id, analysisId, activeContext?.lotId, activeContext?.chamber]);
+
+  const fallbackDiagSummary =
+    diag?.summary ||
+    diag?.root_cause_summary ||
+    diag?.conclusion ||
+    diag?.verdict ||
+    "排障已完成，请核对左侧主波形并展开下方工具调用轨迹查看完整证据明细。";
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -655,10 +754,14 @@ export default function FdcWorkbenchView({
             type="button"
             onClick={() => runSseAnalysis()}
             disabled={!selectedWafer}
-            className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+            className={`px-3 py-1 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1.5 transition ${
+              hasAnalysis
+                ? "bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
+            }`}
           >
             <Play className="w-3.5 h-3.5" />
-            开始 FDC 排障
+            {hasAnalysis ? "重新排障" : "开始 FDC 排障"}
           </button>
         )}
 
@@ -706,14 +809,12 @@ export default function FdcWorkbenchView({
           ))}
           <button
             type="button"
-            onClick={() =>
-              onEscalateToSupervisor?.({
-                fdcWaferId: selectedWafer,
-                chamber: activeContext?.chamber,
-                from: "fdc",
-              })
-            }
-            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition"
+            onClick={handleEscalateCurrentFdc}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+              hasAnalysis
+                ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
+                : "bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200"
+            }`}
           >
             <span>联动总控算爆炸半径与重排</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -721,10 +822,37 @@ export default function FdcWorkbenchView({
         </div>
       </div>
 
+      {/* Dynamic Next-Action Guidance Strip (UX-First Redline #2) */}
+      <div className="px-4 pt-3 max-w-[1680px] w-full mx-auto">
+        <div
+          aria-live="polite"
+          className={`px-3 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 transition-colors ${fdcNextActionGuide.tone}`}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${fdcNextActionGuide.stepTagCls}`}>
+              {fdcNextActionGuide.stepTag}
+            </span>
+            <span className="text-[11px] sm:text-xs font-medium leading-snug break-words">
+              {fdcNextActionGuide.text}
+            </span>
+          </div>
+          {fdcNextActionGuide.ctaLabel && fdcNextActionGuide.onCta && (
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={fdcNextActionGuide.onCta}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition shrink-0 disabled:opacity-50 ${fdcNextActionGuide.ctaCls}`}
+            >
+              {fdcNextActionGuide.ctaLabel}
+            </button>
+          )}
+        </div>
+      </div>
+
       {err && (
         <div
           role="alert"
-          className="mx-4 mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-500/40 text-xs text-red-700 dark:text-red-200 flex flex-wrap items-center justify-between gap-2"
+          className="mx-4 mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-500/40 text-xs text-red-700 dark:text-red-200 flex flex-wrap items-center justify-between gap-2 max-w-[1680px] w-auto"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -751,115 +879,141 @@ export default function FdcWorkbenchView({
         </div>
       )}
 
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 max-w-[1680px] w-full mx-auto">
-        <section className="lg:col-span-6 flex flex-col gap-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-sm">
-              <div className="text-[11px] text-slate-500">健康指数</div>
-              <div className="text-xl font-bold text-red-600 dark:text-red-400 mt-0.5">
-                {det.health_index != null ? Number(det.health_index).toFixed(1) : "--"}
-              </div>
+      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 pt-3 max-w-[1680px] w-full mx-auto">
+        <section className="lg:col-span-6 flex flex-col gap-3.5">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                1
+              </span>
+              <h2 className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                物理根因速览与主异常波形
+              </h2>
             </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-sm">
-              <div className="text-[11px] text-slate-500">最大 |Z|</div>
-              <div className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-                {det.max_abs_z != null ? `${Number(det.max_abs_z).toFixed(2)}σ` : "--"}
-              </div>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-sm">
-              <div className="text-[11px] text-slate-500">PCA T²</div>
-              <div className="text-xl font-bold text-sky-600 dark:text-sky-400 mt-0.5">
-                {mv.t2 != null ? Number(mv.t2).toFixed(1) : "--"}
-              </div>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-sm">
-              <div className="text-[11px] text-slate-500">PCA SPE</div>
-              <div className="text-xl font-bold text-purple-600 dark:text-purple-400 mt-0.5">
-                {mv.spe != null ? Number(mv.spe).toFixed(1) : "--"}
-              </div>
-            </div>
+            {activeContext?.chamber && (
+              <span className="text-[11px] font-mono text-indigo-700 dark:text-indigo-300 shrink-0">
+                关联腔室 {activeContext.chamber}
+              </span>
+            )}
           </div>
 
-          {mod.machine_pct != null && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">三模态融合监测（SVID · RFM · OES）</span>
-                  {mm.co_elevated && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-300">
-                      多模态同步抬升
+          {/* Conclusion-First Physical Root Cause & Core 2 KPIs Card */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0 flex-1">
+                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-amber-500" />
+                  物理根因快检结论（点击传感器即时置顶看波形）
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-slate-500">上游根因：</span>
+                  {upstreamRoots.length > 0 ? (
+                    upstreamRoots.map((r) => (
+                      <span
+                        key={r}
+                        className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 dark:bg-red-500/20 dark:text-red-300 font-semibold"
+                      >
+                        {SUBSYSTEM_ZH[r] || r}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 font-semibold">
+                      未见明显异常根因
                     </span>
                   )}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-                  <span className="text-sky-600 dark:text-sky-400">SVID {mod.machine_pct}%</span>
-                  <span className="text-purple-600 dark:text-purple-400">RFM {mod.rfm_pct}%</span>
-                  <span className="text-emerald-600 dark:text-emerald-400">OES {mod.oes_pct}%</span>
+                  {(causal.likely_downstream_symptoms || []).length > 0 && (
+                    <>
+                      <span className="text-slate-500 ml-1">伴随传导：</span>
+                      {causal.likely_downstream_symptoms.map((s, i) => {
+                        const sub = typeof s === "string" ? s : s.subsystem;
+                        return (
+                          <span key={i} className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {SUBSYSTEM_ZH[sub] || sub}
+                          </span>
+                        );
+                      })}
+                    </>
+                  )}
                 </div>
               </div>
-              <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex">
-                <div className="bg-sky-500 h-full" style={{ width: `${mod.machine_pct}%` }} />
-                <div className="bg-purple-500 h-full" style={{ width: `${mod.rfm_pct}%` }} />
-                <div className="bg-emerald-500 h-full" style={{ width: `${mod.oes_pct}%` }} />
-              </div>
-
-              {(mm.rfm || mm.oes) && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                  <div className="rounded-lg border border-purple-200/80 dark:border-purple-500/30 bg-purple-50/40 dark:bg-purple-950/20 p-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[11px] text-purple-900 dark:text-purple-200">RFM 射频谐波</span>
-                      {mm.rfm && (
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${mm.rfm.is_anomaly ? "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"}`}>
-                          {mm.rfm.is_anomaly ? "超限" : "正常"} · {Number(mm.rfm.top5_rms_z || 0).toFixed(2)}σ
-                        </span>
-                      )}
-                    </div>
-                    {(mm.rfm?.top_channels || []).slice(0, 3).map((ch, idx) => (
-                      <div key={idx} className="flex justify-between text-[11px] font-mono">
-                        <span className="truncate max-w-[70%] text-slate-700 dark:text-slate-200">{ch.channel}</span>
-                        <span className="text-slate-600 dark:text-slate-400">{Number(ch.z_score).toFixed(2)}σ</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="rounded-lg border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 p-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[11px] text-emerald-900 dark:text-emerald-200">OES 等离子光谱</span>
-                      {mm.oes && (
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${mm.oes.is_anomaly ? "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"}`}>
-                          {mm.oes.is_anomaly ? "超限" : "正常"} · {Number(mm.oes.top5_rms_z || 0).toFixed(2)}σ
-                        </span>
-                      )}
-                    </div>
-                    {(mm.oes?.top_channels || []).slice(0, 3).map((ch, idx) => (
-                      <div key={idx} className="flex justify-between text-[11px] font-mono">
-                        <span className="truncate max-w-[70%] text-slate-700 dark:text-slate-200">{ch.channel}</span>
-                        <span className="text-slate-600 dark:text-slate-400">{Number(ch.z_score).toFixed(2)}σ</span>
-                      </div>
-                    ))}
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-center">
+                  <div className="text-[10px] text-slate-500">健康指数</div>
+                  <div
+                    className={`text-lg font-bold leading-tight ${
+                      det.health_index != null && Number(det.health_index) >= 85
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-red-600 dark:text-red-400"
+                    }`}
+                  >
+                    {det.health_index != null ? Number(det.health_index).toFixed(1) : "--"}
                   </div>
                 </div>
-              )}
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-center">
+                  <div className="text-[10px] text-slate-500">最大 |Z|</div>
+                  <div className="text-lg font-bold leading-tight text-amber-600 dark:text-amber-400">
+                    {det.max_abs_z != null ? `${Number(det.max_abs_z).toFixed(2)}σ` : "--"}
+                  </div>
+                </div>
+              </div>
             </div>
-          )}
 
+            {(detail?.top_contributors || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                {(detail.top_contributors || []).slice(0, 6).map((c, idx) => (
+                  <button
+                    type="button"
+                    key={idx}
+                    onClick={() => inspectChannel(c.variable)}
+                    className={`px-2 py-1 rounded-lg border text-xs font-mono flex items-center gap-1.5 transition ${
+                      selectedChannelVar === c.variable
+                        ? "bg-indigo-50 border-indigo-400 dark:bg-indigo-500/20 dark:border-indigo-400"
+                        : "bg-slate-50 hover:bg-indigo-50 dark:bg-slate-950 dark:hover:bg-indigo-500/15 border-slate-200 dark:border-slate-800"
+                    }`}
+                  >
+                    <span className="font-bold text-slate-900 dark:text-slate-100">{c.variable}</span>
+                    <span className="text-red-600 dark:text-red-400">{Number(c.z_score).toFixed(1)}σ</span>
+                    {(c.shape_label || c.shape) && (
+                      <span className="text-[10px] text-indigo-600 dark:text-indigo-300 font-sans">
+                        {c.shape_label || SHAPE_ZH[c.shape] || c.shape}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Primary Abnormal Waveforms (Top 2 by default, 1-click expand all 4) */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <Waves className="w-3.5 h-3.5 text-indigo-500" />
-                SVID 机台状态波形（18 通道 · ±2σ 基线）
+                主异常波形（±2σ 基线{topContributor ? ` · 首推 ${topContributor.variable}` : ""}）
               </h3>
-              <select
-                value={selectedChannelVar}
-                onChange={(e) => inspectChannel(e.target.value)}
-                className="max-w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100"
-              >
-                <option value="">切换查看任意 18 通道...</option>
-                {(detail?.all_signals || []).map((s) => (
-                  <option key={s.variable} value={s.variable}>
-                    {s.variable} ({Number(s.z_score).toFixed(2)}σ)
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {plotEntries.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllWaveforms((v) => !v)}
+                    className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline px-1.5"
+                  >
+                    {showAllWaveforms ? "收起至主波形" : `展开全部 ${Math.min(plotEntries.length, 4)} 张`}
+                  </button>
+                )}
+                <select
+                  value={selectedChannelVar}
+                  onChange={(e) => inspectChannel(e.target.value)}
+                  className="max-w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100"
+                >
+                  <option value="">切换查看任意 18 通道...</option>
+                  {(detail?.all_signals || []).map((s) => (
+                    <option key={s.variable} value={s.variable}>
+                      {s.variable} ({Number(s.z_score).toFixed(2)}σ)
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {extraChannel?.series && (
@@ -873,82 +1027,144 @@ export default function FdcWorkbenchView({
               </div>
             )}
 
-            <div className={`grid grid-cols-1 ${plotEntries.length === 3 ? "md:grid-cols-1" : "md:grid-cols-2"} gap-3`}>
-              {plotEntries.slice(0, 4).map(([name, pts]) => (
+            <div className={`grid grid-cols-1 ${visiblePlots.length === 3 ? "md:grid-cols-1" : "md:grid-cols-2"} gap-3`}>
+              {visiblePlots.map(([name, pts]) => (
                 <WaveformCard key={name} name={name} points={pts} isDark={isDark} />
               ))}
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-2.5">
-            <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-amber-500" />
-              物理因果拓扑 & Top 贡献传感器（点击传感器看波形）
-            </h3>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500">上游根因：</span>
-              {(causal.likely_upstream_roots || []).map((r) => (
-                <span key={r} className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 dark:bg-red-500/20 dark:text-red-300 font-semibold">
-                  {SUBSYSTEM_ZH[r] || r}
-                </span>
-              ))}
-              {(causal.likely_downstream_symptoms || []).length > 0 && (
-                <>
-                  <span className="text-slate-500 ml-2">下游伴随：</span>
-                  {causal.likely_downstream_symptoms.map((s, i) => {
-                    const sub = typeof s === "string" ? s : s.subsystem;
-                    return (
-                      <span key={i} className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        {SUBSYSTEM_ZH[sub] || sub}
-                      </span>
-                    );
-                  })}
-                </>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(detail?.top_contributors || []).map((c, idx) => (
-                <button
-                  type="button"
-                  key={idx}
-                  onClick={() => inspectChannel(c.variable)}
-                  className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-indigo-50 dark:bg-slate-950 dark:hover:bg-indigo-500/15 border border-slate-200 dark:border-slate-800 text-xs font-mono flex items-center gap-1.5"
-                >
-                  <span className="font-bold text-slate-900 dark:text-slate-100">{c.variable}</span>
-                  <span className="text-red-600 dark:text-red-400">{Number(c.z_score).toFixed(1)}σ</span>
-                  {(c.shape_label || c.shape) && (
-                    <span className="text-[10px] text-indigo-600 dark:text-indigo-300 font-sans">
-                      {c.shape_label || SHAPE_ZH[c.shape] || c.shape}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className="lg:col-span-6 flex flex-col gap-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {QUESTION_PRESETS.map((qp) => (
-                  <button
-                    type="button"
-                    key={qp.label}
-                    onClick={() => setQuestion(qp.text)}
-                    className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-500/20 text-xs font-medium text-slate-700 dark:text-slate-200"
-                  >
-                    {qp.label}
-                  </button>
-                ))}
-              </div>
+          {/* Progressive Disclosure: PCA Statistics & 3-Modality Breakdown (Collapsed by default) */}
+          {(mod.machine_pct != null || mv.t2 != null || mv.spe != null) && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm text-xs">
               <button
                 type="button"
-                onClick={() => onOpenKnowledge?.("fdc")}
-                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                onClick={() => setShowMultimodalDetail((v) => !v)}
+                aria-expanded={showMultimodalDetail}
+                className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
               >
-                机台手册与阈值配置 ↗
+                <div className="flex flex-wrap items-center gap-2">
+                  {showMultimodalDetail ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  <span className="font-semibold text-slate-800 dark:text-slate-100">
+                    三模态占比与 PCA 统计明细
+                  </span>
+                  {mm.co_elevated && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-300">
+                      多模态同步抬升
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                  {mod.machine_pct != null && (
+                    <span>
+                      SVID {mod.machine_pct}% · RFM {mod.rfm_pct}% · OES {mod.oes_pct}%
+                    </span>
+                  )}
+                  <span className="font-sans text-indigo-600 dark:text-indigo-400 font-medium">
+                    {showMultimodalDetail ? "收起" : "展开明细"}
+                  </span>
+                </div>
               </button>
+
+              {showMultimodalDetail && (
+                <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                      <div className="text-[11px] text-slate-500">PCA T² 统计量</div>
+                      <div className="text-base font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                        {mv.t2 != null ? Number(mv.t2).toFixed(1) : "--"}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                      <div className="text-[11px] text-slate-500">PCA SPE 残差</div>
+                      <div className="text-base font-bold text-purple-600 dark:text-purple-400 mt-0.5">
+                        {mv.spe != null ? Number(mv.spe).toFixed(1) : "--"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {mod.machine_pct != null && (
+                    <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex">
+                      <div className="bg-sky-500 h-full" style={{ width: `${mod.machine_pct}%` }} />
+                      <div className="bg-purple-500 h-full" style={{ width: `${mod.rfm_pct}%` }} />
+                      <div className="bg-emerald-500 h-full" style={{ width: `${mod.oes_pct}%` }} />
+                    </div>
+                  )}
+
+                  {(mm.rfm || mm.oes) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="rounded-lg border border-purple-200/80 dark:border-purple-500/30 bg-purple-50/40 dark:bg-purple-950/20 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[11px] text-purple-900 dark:text-purple-200">RFM 射频谐波</span>
+                          {mm.rfm && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${mm.rfm.is_anomaly ? "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"}`}>
+                              {mm.rfm.is_anomaly ? "超限" : "正常"} · {Number(mm.rfm.top5_rms_z || 0).toFixed(2)}σ
+                            </span>
+                          )}
+                        </div>
+                        {(mm.rfm?.top_channels || []).slice(0, 3).map((ch, idx) => (
+                          <div key={idx} className="flex justify-between text-[11px] font-mono">
+                            <span className="truncate max-w-[70%] text-slate-700 dark:text-slate-200">{ch.channel}</span>
+                            <span className="text-slate-600 dark:text-slate-400">{Number(ch.z_score).toFixed(2)}σ</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="rounded-lg border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[11px] text-emerald-900 dark:text-emerald-200">OES 等离子光谱</span>
+                          {mm.oes && (
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${mm.oes.is_anomaly ? "bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"}`}>
+                              {mm.oes.is_anomaly ? "超限" : "正常"} · {Number(mm.oes.top5_rms_z || 0).toFixed(2)}σ
+                            </span>
+                          )}
+                        </div>
+                        {(mm.oes?.top_channels || []).slice(0, 3).map((ch, idx) => (
+                          <div key={idx} className="flex justify-between text-[11px] font-mono">
+                            <span className="truncate max-w-[70%] text-slate-700 dark:text-slate-200">{ch.channel}</span>
+                            <span className="text-slate-600 dark:text-slate-400">{Number(ch.z_score).toFixed(2)}σ</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="lg:col-span-6 flex flex-col gap-3.5">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                2
+              </span>
+              <h2 className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                智能排障结论、维修步骤与案例复核
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenKnowledge?.("fdc")}
+              className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+            >
+              机台手册与阈值配置 ↗
+            </button>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500">排查方向：</span>
+              {QUESTION_PRESETS.map((qp) => (
+                <button
+                  type="button"
+                  key={qp.label}
+                  onClick={() => setQuestion(qp.text)}
+                  className="px-2.5 py-0.5 rounded-full bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-500/20 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                >
+                  {qp.label}
+                </button>
+              ))}
             </div>
             <div className="flex gap-2">
               <input
@@ -967,26 +1183,32 @@ export default function FdcWorkbenchView({
                 type="button"
                 onClick={() => runSseAnalysis()}
                 disabled={streaming || !selectedWafer}
-                className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
               >
-                {streaming ? "推理中..." : "发送排查"}
+                {streaming ? "推理中..." : "按此方向排查"}
               </button>
             </div>
           </div>
 
           {stageMsg && (
-            <div className="bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-500/40 rounded-xl p-3 text-xs text-indigo-800 dark:text-indigo-200 flex items-center gap-2 animate-pulse font-medium">
+            <div
+              role="status"
+              className="bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-500/40 rounded-xl p-3 text-xs text-indigo-800 dark:text-indigo-200 flex items-center gap-2 animate-pulse font-medium"
+            >
               <Sparkles className="w-4 h-4 shrink-0" />
               {stageMsg}
             </div>
           )}
 
           {analysisResult ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                    核心排障结论
+                  </span>
                   <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    FDC 排障结论（{analysisResult.wafer_id || selectedWafer}）
+                    晶圆 {analysisResult.wafer_id || selectedWafer}
                   </span>
                   {analysisResult.mode && (
                     <span className="text-[10px] px-2 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300 font-medium">
@@ -1002,29 +1224,19 @@ export default function FdcWorkbenchView({
                     className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 font-medium"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    导出 .md
+                    导出报告
                   </a>
                 )}
               </div>
 
               {diag && (diag.observations || diag.possible_causes || diag.recommended_checks) ? (
                 <div className="space-y-3 text-xs">
-                  {Array.isArray(diag.observations) && diag.observations.length > 0 && (
-                    <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200 mb-1.5">核心异常观测</div>
-                      <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300">
-                        {diag.observations.map((obs, i) => (
-                          <li key={i}>{typeof obs === "string" ? obs : obs.text || JSON.stringify(obs)}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
+                  {/* Conclusion-First: Put Root Cause Hypotheses BEFORE verbose observations */}
                   {Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0 && (
                     <div className="space-y-2">
-                      <div className="font-semibold text-slate-700 dark:text-slate-300">根因假设与证据链</div>
+                      <div className="font-semibold text-amber-800 dark:text-amber-300">首要根因假设与手册证据链</div>
                       {diag.possible_causes.map((c, i) => (
-                        <div key={i} className="bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 rounded-lg p-3">
+                        <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-3">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <span className="font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
                               #{i + 1} {typeof c === "string" ? c : c.text}
@@ -1059,10 +1271,21 @@ export default function FdcWorkbenchView({
                       ))}
                     </div>
                   )}
+
+                  {Array.isArray(diag.observations) && diag.observations.length > 0 && (
+                    <div className="bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
+                      <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">支撑异常观测</div>
+                      <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400">
+                        {diag.observations.map((obs, i) => (
+                          <li key={i}>{typeof obs === "string" ? obs : obs.text || "异常信号偏移"}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 whitespace-pre-wrap">
-                  {diag?.summary || diag?.root_cause_summary || diag?.conclusion || JSON.stringify(diag, null, 2)}
+                  {fallbackDiagSummary}
                 </div>
               )}
 
@@ -1070,7 +1293,7 @@ export default function FdcWorkbenchView({
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                   <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                     <MessageSquare className="w-3.5 h-3.5 text-indigo-500" />
-                    继续追问 FDC Agent
+                    继续追问 FDC 排障专家
                   </div>
                   {followups.map((f, i) => (
                     <div key={i} className="text-xs bg-slate-50 dark:bg-slate-950 rounded-lg p-2.5 border border-slate-200 dark:border-slate-800 space-y-1">
@@ -1105,23 +1328,47 @@ export default function FdcWorkbenchView({
                 </div>
               )}
 
+              {/* Step 3: Dedicated EE Review & Case Memory Promotion Panel */}
               {analysisId && (
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div
+                  id="fdc-review-panel"
+                  ref={reviewPanelRef}
+                  className={`rounded-xl p-3.5 border space-y-2.5 transition-all ${
+                    reviewStatus === "pending"
+                      ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/40"
+                      : "bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800"
+                  } ${reviewPulse ? "ring-2 ring-emerald-500 ring-offset-2 dark:ring-offset-slate-900" : ""}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                        3
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100">EE 复核与案例记忆沉淀</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenKnowledge?.("fdc")}
+                      className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      在知识与案例中心管理 ↗
+                    </button>
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       value={reviewNote}
                       onChange={(e) => setReviewNote(e.target.value)}
-                      className="flex-1 min-w-[180px] bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs"
+                      className="flex-1 min-w-[180px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs"
                       placeholder="EE 复核依据..."
                     />
                     <button
                       type="button"
                       disabled={reviewBusy}
                       onClick={() => handleReview("confirmed")}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1"
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1 shadow-sm"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      确认
+                      确认复核
                     </button>
                     <button
                       type="button"
@@ -1136,43 +1383,96 @@ export default function FdcWorkbenchView({
                       type="button"
                       onClick={handlePromoteCase}
                       disabled={promoteBusy}
-                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1"
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1"
                     >
                       <Pin className="w-3.5 h-3.5" />
                       {promoteBusy ? "沉淀中..." : "沉淀案例"}
                     </button>
                   </div>
-                  {reviewMsg && <div className="text-xs text-emerald-600 dark:text-emerald-400">{reviewMsg}</div>}
+                  {reviewMsg && <div className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">{reviewMsg}</div>}
                 </div>
               )}
             </div>
           ) : !streaming ? (
-            <div className="bg-white dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-600 dark:text-slate-400">
-              左侧已实时加载 72 维多模态波形、PCA 统计量与物理因果拓扑；点击上方 <span className="font-semibold text-indigo-600 dark:text-indigo-300">「开始 FDC 排障」</span> 或快捷案例即可流式运行 5 工具排障 Agent。
+            <div className="bg-white dark:bg-slate-900/70 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-sm">
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  3 步完成 72 维多模态波形排障与总控联动
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  左侧已给出当前晶圆的确定性物理根因与主异常波形；点击上方「开始 FDC 排障」、上传自有 CSV，或点下方典型快测立即推理：
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="font-bold text-indigo-700 dark:text-indigo-300 mb-1">① 看波形定根因</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">自动识别上游子系统，点击任意传感器置顶对照 ±2σ 基线</div>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="font-bold text-indigo-700 dark:text-indigo-300 mb-1">② 手册求证排障</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">5 工具 Agent 结合维修手册与因果拓扑输出可执行排障步骤</div>
+                </div>
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="font-bold text-indigo-700 dark:text-indigo-300 mb-1">③ 复核或送总控</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">EE 确认沉淀案例记忆，或一键送总控算爆炸半径与重排</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {FDC_PRESETS.map((p) => (
+                  <button
+                    type="button"
+                    key={`empty-${p.waferId}`}
+                    onClick={() => {
+                      setSelectedWafer(p.waferId);
+                      setQuestion(p.q);
+                      onContextChange?.({ fdcWaferId: p.waferId });
+                      runSseAnalysis(p.waferId, p.q);
+                    }}
+                    disabled={streaming}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-50 ${p.cls}`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : null}
 
+          {/* Progressive Disclosure: Collapse 5-Tool Raw JSON Trace by Default (Redline #1 & #4) */}
           {toolTrace.length > 0 && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
-              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 mb-2 flex items-center gap-1.5">
-                <FileCode2 className="w-3.5 h-3.5 text-indigo-500" />
-                FDC 5 工具实时调用轨迹（{toolTrace.length} 次）
-              </h3>
-              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                {toolTrace.map((t, i) => (
-                  <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-                    <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
-                      <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
-                      <span className="text-[10px] font-sans font-normal text-slate-500">
-                        {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
-                      </span>
-                    </summary>
-                    <pre className="mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
-                      {JSON.stringify(t.result || t.args || t, null, 2)}
-                    </pre>
-                  </details>
-                ))}
-              </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setShowToolTrace((v) => !v)}
+                aria-expanded={showToolTrace}
+                className="w-full flex items-center justify-between gap-2 text-left"
+              >
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  {showToolTrace ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  <FileCode2 className="w-3.5 h-3.5 text-indigo-500" />
+                  FDC 5 工具实时调用轨迹（{toolTrace.length} 次）
+                </span>
+                <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 shrink-0">
+                  {showToolTrace ? "收起轨迹" : "展开调用明细"}
+                </span>
+              </button>
+              {showToolTrace && (
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1 mt-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                  {toolTrace.map((t, i) => (
+                    <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                      <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
+                        <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
+                        <span className="text-[10px] font-sans font-normal text-slate-500">
+                          {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
+                        </span>
+                      </summary>
+                      <pre className="mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                        {JSON.stringify(t.result || t.args || t, null, 2)}
+                      </pre>
+                    </details>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>
