@@ -10,7 +10,9 @@ from typing import Any
 import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_KB_PATH = _REPO_ROOT / "data" / "ocap_and_arbitration_kb.jsonl"
+_CONFIG_KB_PATH = _REPO_ROOT / "config" / "ocap_and_arbitration_kb.jsonl"
+_DATA_KB_PATH = _REPO_ROOT / "data" / "ocap_and_arbitration_kb.jsonl"
+_DEFAULT_KB_PATH = _CONFIG_KB_PATH if _CONFIG_KB_PATH.is_file() else _DATA_KB_PATH
 
 _CJK_STOP_CHARS = set("的了在是和与及或对将把被等中为有个这那请问吗呢啊吧呀就都而并可也还从到于上下来去")
 
@@ -48,16 +50,16 @@ _HARD_OOD_PATTERNS = [
 _FAB_DOMAIN_ANCHOR_RE = re.compile(
     r"(?:晶圆|硅片|控片|假片|先行片|首件|首片|开线|复机|批次|在制|产线|机台|腔室|专腔|备腔|停腔|停机|"
     r"洗腔|清腔|暖腔|卡盘|聚焦环|顶针|介质窗|观察窗|视窗|内衬|节流阀|分子泵|流量计|特气|喷淋头|"
-    r"抛光|光刻|显影|涂胶|套刻|离焦|镀膜|沉积|薄膜|刻蚀|过刻|欠刻|栅极|栅氧|多晶硅|通孔|抗反射|"
-    r"线宽|侧壁|钝化|氟碳|卤素|等离子|射频|偏压|匹配器|匹配箱|匹配网络|背冷|氦气|本底真空|压升率|检漏|"
+    r"抛光|光刻|显影|涂胶|套刻|离焦|镀膜|沉积|薄膜|刻蚀|过刻|欠刻|栅极|栅氧|多晶硅|金属互连|铝线|抗反射|"
+    r"线宽|侧壁|钝化|氯腐蚀|卤素|等离子|射频|偏压|匹配器|匹配箱|匹配网络|背冷|氦气|本底真空|压升率|检漏|"
     r"终点|光谱|微粒|颗粒|良率|环状|划伤|划痕|刮痕|混杂|假阳性|亚阈值|漂移|慢爬|降阈|复合缺陷|"
-    r"置信度|弃权|专家委员会|仲裁|会诊|爆炸半径|围堵|扣留|扣批|排程|排产|改派|重排|禁派|加急|甘特图|配方|资质|"
+    r"置信度|弃权|专家委员会|仲裁|会诊|爆炸半径|围堵|扣留|扣批|排程|排产|改派|重排|禁派|加急|甘特图|配方|资质|限时排队|天车|搬运|"
     r"\b(?:ocap|sop|etch|wafer|lot|wip|fab|mes|chamber|chuck|esc|helium|chiller|rf|tcp|icp|match|"
-    r"focus|edge-ring|scratch|throttle|apc|tmp|ror|mfc|bsgs|cl2|hbr|bcl3|cf4|c4f8|sf6|oes|epd|endpoint|"
-    r"gate|via|barc|qual|seasoning|pm|particle|cd|aei|adi|wat|goi|fdc|yms|pca|spe|subthreshold|confounder|"
+    r"focus|edge-ring|scratch|throttle|apc|tmp|ror|mfc|bsgs|cl2|hbr|bcl3|n2|o2|oes|epd|endpoint|"
+    r"gate|metal|al-cu|tin|barc|qual|seasoning|pm|particle|cd|aei|adi|wat|goi|fdc|yms|pca|spe|subthreshold|confounder|"
     r"conflict|arbitration|abstain|council|hold|cpsat|cp-sat|ortools|or-tools|hitl|approval_token|"
     r"expected_version|commit_disposition|infeasible|superhot|cmp|slurry|litho|defocus|overlay|cvd|pecvd|"
-    r"showerhead|liner|de-chuck|rcp_etch)\b)",
+    r"showerhead|liner|de-chuck|rcp_etch|q-time|qtime|oht|edd)\b)",
     re.IGNORECASE,
 )
 
@@ -71,22 +73,22 @@ _DOMAIN_SYNONYM_BRIDGES = [
     "卡盘背面漏气 冷却不住 硅片过热烧焦糊胶 ESC 静电卡盘 背冷氦气 Backside Helium Flow He Leak 保压检漏",
     "晶圆中间一片坏点 中心圆斑良率暴跌 内圈温度偏高 Center Pattern Chiller 双温区温控失衡 Chuck Temp",
     "吸不住晶圆 解吸顶碎硅片 顶针卡死漏电大 ESC Clamp Current 吸附电流 De-chuck Lift Pin 碎片风险",
-    "抽不动真空 气压稳不住抖动 阀门开到头开满 Chamber Pressure 腔室压力 Throttle Valve APC 节流阀开度饱和",
+    "抽不动真空 气压稳不住抖动 阀门开到头开满 Chamber Pressure 腔室压力 Throttle Valve APC 节流阀开度饱和 氯化铝 RCP_ETCH_METAL",
     "腔体漏大气 密封圈老化 本底真空差 TMP 分子泵 静态压升率 Rate-of-Rise ROR 氦质谱检漏 O-ring",
-    "掉渣落尘 脏颗粒暴增 内壁聚合物掉皮起皮 Particle Adder 随机微粒 Dry Clean 原位等离子体干法清腔 Liner内衬",
-    "腐蚀气体流量不准 流量计零点飘了 底切击穿 MFC 质量流量计 Cl2 HBr BCl3 CF4 选择比恶化",
-    "侧壁歪斜 腰鼓形 线宽偏大偏小 孔底变细 钝化气配比 C4F8 Sidewall Profile CD偏移 Bowing",
+    "掉渣落尘 脏颗粒暴增 内壁氯化物掉皮起皮 Particle Adder 随机微粒 Dry Clean 原位等离子体干法清腔 Liner内衬",
+    "腐蚀气体流量不准 流量计零点飘了 底切击穿 MFC 质量流量计 Cl2 HBr BCl3 选择比恶化",
+    "侧壁歪斜 侧蚀 线宽偏大偏小 金属线条梯形 钝化气配比 BCl3 N2 HBr O2 Sidewall Profile CD偏移 Notching",
     "特气柜换钢瓶掉压 多台机同时报气压低 管路吹扫 BSGS Gas Delivery Pressure Cycle Purge 共因扰动",
-    "光学窗口起雾脏了 看不清刻蚀停点 刻穿或者没刻透 OES EPD 终点检测 视窗结雾 过刻蚀 欠刻蚀",
+    "光学窗口起雾脏了 看不清刻蚀停点 刻穿或者没刻透 OES EPD 终点检测 视窗结雾 过刻蚀 欠刻蚀 AlCl",
     "栅极刻蚀超时没停 怕把薄栅氧打穿击穿 RCP_ETCH_GATE Gate Etch 终点超时 栅氧击穿 高危扣留",
-    "深孔底部有残胶堵住刻不动 接触电阻开路飙高 RCP_ETCH_VIA 通孔刻蚀 Etch Stop 刻蚀停滞 Rc偏高 电压衬度",
+    "金属刻蚀铝线桥连短路 氯残留腐蚀 接触电阻飙高 RCP_ETCH_METAL Metal Etch Al-Cu TiN Post-Etch Corrosion Rc偏高 Q-Time",
     "抗反射层没开干净 底部留脚条纹桥连 RCP_ETCH_BARC BARC Open Scum残余 显影联动",
     "修好机器后怎么测第一片能不能开线 维修恢复生产验收标准 Qual Wafer 首件放行 Particle控片 Etch Rate 均匀性 Send-Ahead",
     "开腔湿法保养洗干净后先跑假片暖机 首片效应不稳定 PM Wet Clean Seasoning 等离子体暖腔 表面钝化",
-    "没认证的腔室能不能硬派加急单 专腔专用硬红线 Qualification Matrix 工艺资质矩阵 未认证禁派 RCP_ETCH_GATE",
-    "查过去一天受牵连污染的在制批次 锁批暂停流转 爆炸半径 Blast Radius calc_blast_radius Hold Lot 24小时时间窗",
-    "急件插队跨机台分流 故障停机6小时重排甘特图 SuperHot Hot Lot 跨腔重排 OR-Tools CP-SAT 交期止损",
-    "换不同配方要不要洗腔 氟碳转栅极防串味交叉污染 换线清腔 Setup Time Recipe Changeover 20分钟洗腔",
+    "没认证的腔室能不能硬派加急单 专腔专用硬红线 Qualification Matrix 工艺资质矩阵 未认证禁派 RCP_ETCH_GATE RCP_ETCH_METAL",
+    "查过去一天或几天受牵连污染的在制批次 锁批暂停流转 爆炸半径 Blast Radius calc_blast_radius Hold Lot Inline 24小时 CP WAT 96小时滞后追溯",
+    "急件插队跨机台分流 Q-Time限时排队防报废 OHT天车搬运 Greedy EDD 故障停机重排甘特图 SuperHot Hot Lot 跨腔重排 OR-Tools CP-SAT 交期止损",
+    "换不同配方要不要洗腔 金属转栅极暖腔假片防串味交叉污染 换线清腔 Seasoning Setup Time Recipe Changeover 25分钟洗腔",
     "统计检验冤枉好机台 传感器波形其实完全平稳防误杀 Conflict-A 路由混杂 假阳性 防误停腔 exclude_tools 物理证伪",
     "空间图案很明显但FDC默认5.5没报警漏检 Conflict-B 亚阈值漂移 3.5σ降阈复核 斜率R2",
     "两种缺陷叠在一张晶圆上 外圈环加机械刮痕并发 Conflict-C 复合缺陷 is_composite Edge-Ring Scratch 双根因解耦",
@@ -460,7 +462,8 @@ def get_ocap_index() -> _OCAPHybridIndex:
     if _CACHED_INDEX is None:
         with _INDEX_LOCK:
             if _CACHED_INDEX is None:
-                _CACHED_INDEX = _OCAPHybridIndex(_DEFAULT_KB_PATH, lsa_dims=112)
+                kb_path = _CONFIG_KB_PATH if _CONFIG_KB_PATH.is_file() else _DATA_KB_PATH
+                _CACHED_INDEX = _OCAPHybridIndex(kb_path, lsa_dims=112)
     return _CACHED_INDEX
 
 

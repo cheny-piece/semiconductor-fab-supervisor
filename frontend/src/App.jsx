@@ -128,6 +128,8 @@ export default function App() {
   const [arbitration, setArbitration] = useState(null);
   const [blastRadius, setBlastRadius] = useState(null);
   const [schedule, setSchedule] = useState(null);
+  const [wipScenarioId, setWipScenarioId] = useState("default");
+  const [wipPreviewBusy, setWipPreviewBusy] = useState(false);
   const [hitlStatus, setHitlStatus] = useState(null);
   const [approvalReceipt, setApprovalReceipt] = useState(null);
 
@@ -280,6 +282,7 @@ export default function App() {
     if (arb) setArbitration(arb);
     if (rec.blast_radius !== undefined) setBlastRadius(rec.blast_radius);
     if (rec.schedule !== undefined) setSchedule(rec.schedule);
+    setWipScenarioId(rec.wip_scenario_id || rec.schedule?.wip_scenario_id || "default");
 
     const nextHitl = rec.hitl_status || null;
     setHitlStatus(nextHitl);
@@ -365,6 +368,7 @@ export default function App() {
           transport_mode: transportModeRef.current,
           question: "",
           force_deep: forceDeep,
+          wip_scenario_id: wipScenarioId,
         }),
         signal: controller.signal,
       });
@@ -428,7 +432,12 @@ export default function App() {
             }));
           } else if (evType === "dispatch_plan") {
             if (payload.blast_radius !== undefined) setBlastRadius(payload.blast_radius);
-            if (payload.schedule !== undefined) setSchedule(payload.schedule);
+            if (payload.schedule !== undefined) {
+              setSchedule(payload.schedule);
+              if (payload.schedule?.wip_scenario_id) {
+                setWipScenarioId(payload.schedule.wip_scenario_id);
+              }
+            }
             setPipelineState((prev) => ({
               ...prev,
               currentNode: "dispatch_mcp",
@@ -510,6 +519,7 @@ export default function App() {
           body: JSON.stringify({
             instruction: instructionText,
             expected_version: version,
+            wip_scenario_id: wipScenarioId,
           }),
         }
       );
@@ -557,7 +567,10 @@ export default function App() {
       }
 
       if (body.version != null) setVersion(body.version);
-      if (body.schedule) setSchedule(body.schedule);
+      if (body.schedule) {
+        setSchedule(body.schedule);
+        if (body.schedule.wip_scenario_id) setWipScenarioId(body.schedule.wip_scenario_id);
+      }
       setConstraintSuccessMsg(
         `排程已重算并升级至 v${body.version ?? version + 1}：${
           body.parsed_summary || "已合并约束并刷新 OR-Tools 甘特图"
@@ -573,6 +586,51 @@ export default function App() {
       });
     } finally {
       setConstraintBusy(false);
+    }
+  };
+
+  const handlePreviewWipScenario = async (targetTier) => {
+    if (!targetTier || streaming || constraintBusy || approveBusy || wipPreviewBusy) return;
+    setWipScenarioId(targetTier);
+    if (!schedule?.quarantined_chamber) return;
+    setWipPreviewBusy(true);
+    setConstraintViolation(null);
+    setConstraintSuccessMsg("");
+
+    try {
+      const resp = await fetch(apiUrl("/api/supervisor/dispatch/preview"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          quarantined_chamber: schedule.quarantined_chamber,
+          down_duration_min: Number(schedule.down_duration_min || 360),
+          extra_constraints: schedule.applied_constraints || null,
+          wip_scenario_id: targetTier,
+        }),
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (resp.ok && body.schedule) {
+        setSchedule(body.schedule);
+        setConstraintSuccessMsg(
+          `已切换至「${body.schedule.wip_scenario_label || targetTier}」只读预览（当前工单版本保持 v${version}）`
+        );
+      } else {
+        setConstraintViolation({
+          status: resp.status,
+          code: "preview_failed",
+          violated_rule: "dispatch_preview",
+          reason: extractReadableError(body, resp.status),
+        });
+      }
+    } catch (err) {
+      setConstraintViolation({
+        status: 500,
+        code: "network_error",
+        violated_rule: "transport",
+        reason: String(err.message || err),
+      });
+    } finally {
+      setWipPreviewBusy(false);
     }
   };
 
@@ -703,6 +761,10 @@ export default function App() {
                 arbitration={arbitration}
                 blastRadius={blastRadius}
                 schedule={schedule}
+                wipScenarioId={wipScenarioId}
+                wipPreviewBusy={wipPreviewBusy}
+                streaming={streaming}
+                onPreviewWipScenario={handlePreviewWipScenario}
                 hitlStatus={hitlStatus}
                 approvalReceipt={approvalReceipt}
                 onApplyConstraint={handleApplyConstraint}

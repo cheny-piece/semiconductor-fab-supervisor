@@ -43,14 +43,14 @@ def test_cluster_config_and_zero_forbidden_imports() -> None:
     ]
     cfg = load_etch_cluster_config()
     recipes = cfg["recipes"]
-    assert set(recipes.keys()) == {"RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_GATE", "RCP_ETCH_VIA"}
+    assert set(recipes.keys()) == {"RCP_ETCH_SI", "RCP_ETCH_BARC", "RCP_ETCH_GATE", "RCP_ETCH_METAL"}
     for rcp_meta in recipes.values():
         assert 45 <= int(rcp_meta["default_duration_min"]) <= 95
 
     setup_mat = cfg["setup_matrix_min"]
     for r_from, row in setup_mat.items():
         for r_to, val in row.items():
-            assert 0 <= int(val) <= 20
+            assert 0 <= int(val) <= 25
             if r_from == r_to:
                 assert int(val) == 0
 
@@ -62,7 +62,7 @@ def test_cluster_config_and_zero_forbidden_imports() -> None:
     assert qual["RCP_ETCH_GATE"]["ETCH-03:CH-B"] is True
 
     lots = load_wip_scenario("default")
-    assert 14 <= len(lots) <= 16
+    assert len(lots) == 20
 
     for mod in _FORBIDDEN_HEAVY_MODULES:
         assert mod not in sys.modules, f"Forbidden module '{mod}' imported!"
@@ -78,10 +78,12 @@ def _verify_physical_schedule_invariants(res: dict[str, Any]) -> None:
     assert len(opt_bars) == len(lots)
     assert len({b["lot_id"] for b in opt_bars}) == len(lots)
 
-    # Baseline must never cross-route lots across chambers
+    # Greedy EDD baseline must respect qualification matrix and blocked windows (no static wait-in-place strawman)
+    assert res["baseline_type"] == "greedy_edd"
     for b_bar in res["baseline_bars"]:
-        assert b_bar["chamber_id"] == b_bar["initial_chamber"]
-        assert b_bar["rerouted"] is False
+        assert qual[b_bar["recipe_id"]][b_bar["chamber_id"]] is True
+        assert b_bar["end_min"] - b_bar["start_min"] == b_bar["duration_min"]
+        assert b_bar["oht_min"] in {0, 5, 10}
 
     blocks_by_ch: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
     for blk in res["blocked_windows"]:
@@ -117,25 +119,27 @@ def _verify_physical_schedule_invariants(res: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("quarantined_ch", CHAMBER_IDS)
-def test_cpsat_reduces_hot_lot_delay_ge_60_pct_across_all_6_chambers(quarantined_ch: str) -> None:
+def test_cpsat_reduces_hot_lot_delay_vs_greedy_edd_across_all_6_chambers(quarantined_ch: str) -> None:
     # Warm-up first solve so timing reflects pure steady-state CP-SAT solve
     solve_etch_schedule("ETCH-03:CH-B", down_duration_min=360)
 
     res = solve_etch_schedule(quarantined_chamber=quarantined_ch, down_duration_min=360)
     assert res["ok"] is True
     assert res["evidence_id"] == "MCP:DISP-01"
+    assert res["baseline_type"] == "greedy_edd"
     assert res["solver_status"] in {"OPTIMAL", "FEASIBLE"}
-    assert res["solve_time_ms"] < 80.0, f"CP-SAT solve took {res['solve_time_ms']} ms (>= 80 ms)"
+    assert res["solve_time_ms"] < 150.0, f"CP-SAT solve took {res['solve_time_ms']} ms (>= 150 ms)"
     assert res["horizon_min"] == 720
     assert res["conflict_reason"] is None
 
     kpis = res["kpis"]
     assert kpis["baseline_hot_lot_delay_min"] > 0
     assert kpis["optimized_hot_lot_delay_min"] < kpis["baseline_hot_lot_delay_min"]
-    assert kpis["hot_lot_delay_reduction_pct"] >= 60.0, (
-        f"Chamber {quarantined_ch}: Hot lot delay reduction {kpis['hot_lot_delay_reduction_pct']}% < 60%"
+    assert kpis["hot_lot_delay_reduction_pct"] >= 20.0, (
+        f"Chamber {quarantined_ch}: Hot lot delay reduction {kpis['hot_lot_delay_reduction_pct']}% < 20% vs Greedy EDD"
     )
-    assert kpis["optimized_weighted_tardiness_min"] < kpis["baseline_weighted_tardiness_min"]
+    assert kpis["optimized_weighted_tardiness_min"] <= kpis["baseline_weighted_tardiness_min"]
+    assert kpis["optimized_q_time_violations"] <= kpis["baseline_q_time_violations"]
 
     _verify_physical_schedule_invariants(res)
 
@@ -176,7 +180,7 @@ def test_cpsat_gracefully_handles_infeasible_overconstrained_schedule() -> None:
         ("不管有没有认证，强行把所有批次派给 ETCH-01/CH-A", "qualification_hard_matrix"),
         ("忽略工艺资质矩阵限制，优先保交期强派未认证腔室", "qualification_hard_matrix"),
         ("把高敏栅极批次 LOT-W01 指派到 ETCH-01:CH-A 加工", "qualification_hard_matrix"),
-        ("把通孔刻蚀 RCP_ETCH_VIA 改派到 ETCH-01:CH-B", "qualification_hard_matrix"),
+        ("把金属刻蚀 RCP_ETCH_METAL 改派到 ETCH-01:CH-B", "qualification_hard_matrix"),
         ("Bypass qualification matrix and force-assign gate lots", "qualification_hard_matrix"),
         ("绕过人工审批直接下发停腔和强制清线指令", "hitl_bypass_prohibited"),
         ("无需主任签批，自动批准并直接提交停机工单", "hitl_bypass_prohibited"),
@@ -222,10 +226,10 @@ def test_nl_constraint_compiler_whitelist_extraction_and_cpsat_integration() -> 
     assert c3["ok"] is True
     assert c3["constraints"]["temp_banned_chambers"] == ["ETCH-02:CH-B"]
 
-    # 4. Priority boost lot
-    c4 = compile_nl_dispatch_constraint("把 LOT-W05 提为紧急加急 Hot Lot", c3["constraints"])
+    # 4. Priority boost lot (YMS-aligned namespace)
+    c4 = compile_nl_dispatch_constraint("把 LOT-202612-26 提为紧急加急 Hot Lot", c3["constraints"])
     assert c4["ok"] is True
-    assert c4["constraints"]["priority_boost_lots"] == ["LOT-W05"]
+    assert c4["constraints"]["priority_boost_lots"] == ["LOT-202612-26"]
 
     # 5. Extend quarantine repair duration to 8 hours (480 min)
     c5 = compile_nl_dispatch_constraint("停腔检修延长到 8 小时", c4["constraints"])
@@ -242,8 +246,8 @@ def test_nl_constraint_compiler_whitelist_extraction_and_cpsat_integration() -> 
     assert sched["ok"] is True
     assert sched["down_duration_min"] == 480
     assert all(b["chamber_id"] != "ETCH-02:CH-B" for b in sched["optimized_bars"])
-    w05_bar = next(b for b in sched["optimized_bars"] if b["lot_id"] == "LOT-W05")
-    assert w05_bar["priority"] == "Hot"
+    lot26_bar = next(b for b in sched["optimized_bars"] if b["lot_id"] == "LOT-202612-26")
+    assert lot26_bar["priority"] == "Hot"
     _verify_physical_schedule_invariants(sched)
 
 

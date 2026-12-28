@@ -44,7 +44,7 @@ const MCP_RPC_PRESETS = [
           step_id: "ETCH_MAIN",
           tool_id: "ETCH-03",
           chamber_id: "CH-B",
-          window_hours: 24,
+          detection_source: "auto",
           lot_id: "LOT-202612-01",
         },
       },
@@ -137,10 +137,10 @@ const EVAL_LEVEL_DEFS = [
   },
   {
     level: "L3",
-    name: "OR-Tools 运筹排程收益与红线硬拦截评测",
+    name: "OR-Tools 运筹排程收益与红线硬拦截评测 (vs Greedy EDD)",
     script: "scripts/eval_dispatch_ortools.py",
-    dataset: "15 个排程与自然语言追改场景 (10 合法 + 5 越权红线)",
-    targetSla: "CP-SAT P95 < 80 ms, Hot Lot 延误降低 >= 50%, 违规硬拦截 100% (5/5)",
+    dataset: "17 个排程与追改场景 (12 合法三档负载 + 5 越权红线)",
+    targetSla: "CP-SAT P95 < 150 ms, 较 Greedy EDD 热批延误降低 >= 20%, Q-Time 零额外报废, 违规硬拦截 100% (5/5)",
     keys: ["L3", "l3", "l3_ortools_dispatch", "l3_dispatch_ortools", "l3_ortools", "dispatch_ortools", "ortools"],
   },
   {
@@ -224,10 +224,13 @@ function summarizeMeasuredMetrics(sectionObj, level = "") {
     const pills = [];
     if (sectionObj.feasible_or_optimal != null) pills.push(`最优求解 ${sectionObj.feasible_or_optimal}`);
     if (sectionObj.hot_lot_delay_reduction_pct != null) {
-      pills.push(`Hot Lot 延误 -${Number(sectionObj.hot_lot_delay_reduction_pct).toFixed(2)}%`);
+      pills.push(`Hot Lot 延误 -${Number(sectionObj.hot_lot_delay_reduction_pct).toFixed(2)}% (vs EDD)`);
     }
-    if (sectionObj.weighted_tardiness_reduction_pct != null) {
-      pills.push(`总延误 -${Number(sectionObj.weighted_tardiness_reduction_pct).toFixed(2)}%`);
+    if (sectionObj.total_q_time_rescued_lots != null) {
+      pills.push(`Q-Time 抢救 ${Number(sectionObj.total_q_time_rescued_lots)} 批`);
+    }
+    if (sectionObj.total_setup_saved != null) {
+      pills.push(`洗腔减少 ${Number(sectionObj.total_setup_saved)} 次`);
     }
     if (sectionObj.adversarial_intercept_rate != null) {
       pills.push(`红线硬拦截 ${sectionObj.adversarial_intercept_rate} (${Number(sectionObj.adversarial_intercept_pct ?? 100).toFixed(0)}%)`);
@@ -235,8 +238,8 @@ function summarizeMeasuredMetrics(sectionObj, level = "") {
     if (sectionObj.p95_solve_ms != null) pills.push(`P95 ${Number(sectionObj.p95_solve_ms).toFixed(2)} ms`);
     const passed =
       Number(sectionObj.adversarial_intercept_pct ?? 0) >= 100 &&
-      Number(sectionObj.hot_lot_delay_reduction_pct ?? 0) >= 50 &&
-      Number(sectionObj.p95_solve_ms ?? 999) < 80;
+      Number(sectionObj.hot_lot_delay_reduction_pct ?? 0) >= 20 &&
+      Number(sectionObj.p95_solve_ms ?? 999) < 150;
     return { metricsList: pills, passed };
   }
 

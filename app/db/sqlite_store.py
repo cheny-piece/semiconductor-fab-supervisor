@@ -75,6 +75,8 @@ class SQLiteSupervisorStore:
                         reverify_rounds INTEGER NOT NULL DEFAULT 0,
                         joint_confidence REAL NOT NULL DEFAULT 0.0,
                         quarantined_chamber TEXT,
+                        wip_scenario_id TEXT NOT NULL DEFAULT 'default',
+                        detection_source TEXT NOT NULL DEFAULT 'auto',
                         active_constraints_json TEXT NOT NULL DEFAULT '{}',
                         constraint_edit_count INTEGER NOT NULL DEFAULT 0,
                         swimlane_events_json TEXT NOT NULL DEFAULT '[]',
@@ -161,6 +163,17 @@ class SQLiteSupervisorStore:
                     );
                     """
                 )
+                existing_cols = {
+                    str(r["name"]) for r in conn.execute("PRAGMA table_info(incidents);").fetchall()
+                }
+                if "wip_scenario_id" not in existing_cols:
+                    conn.execute(
+                        "ALTER TABLE incidents ADD COLUMN wip_scenario_id TEXT NOT NULL DEFAULT 'default';"
+                    )
+                if "detection_source" not in existing_cols:
+                    conn.execute(
+                        "ALTER TABLE incidents ADD COLUMN detection_source TEXT NOT NULL DEFAULT 'auto';"
+                    )
             finally:
                 conn.close()
 
@@ -195,11 +208,12 @@ class SQLiteSupervisorStore:
                         incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
                         transport_mode, version, status, hitl_status, conflict_type,
                         reverify_rounds, joint_confidence, quarantined_chamber,
+                        wip_scenario_id, detection_source,
                         active_constraints_json, constraint_edit_count,
                         swimlane_events_json, arbitration_json, blast_radius_json,
                         schedule_json, committed_order_json, latency_ms,
                         token_usage_json, trace_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         record["incident_id"],
@@ -215,6 +229,8 @@ class SQLiteSupervisorStore:
                         int(record.get("reverify_rounds", 0)),
                         float(record.get("joint_confidence", 0.0)),
                         record.get("quarantined_chamber"),
+                        str(record.get("wip_scenario_id") or "default"),
+                        str(record.get("detection_source") or "auto"),
                         json.dumps(record.get("active_constraints") or {}, ensure_ascii=False),
                         int(record.get("constraint_edit_count", 0)),
                         json.dumps(record.get("swimlane_events") or [], ensure_ascii=False),
@@ -299,6 +315,7 @@ class SQLiteSupervisorStore:
 
     @staticmethod
     def _row_to_incident(row: sqlite3.Row) -> Dict[str, Any]:
+        keys = set(row.keys())
         return {
             "incident_id": row["incident_id"],
             "scenario_id": row["scenario_id"],
@@ -313,6 +330,8 @@ class SQLiteSupervisorStore:
             "reverify_rounds": int(row["reverify_rounds"]),
             "joint_confidence": float(row["joint_confidence"]),
             "quarantined_chamber": row["quarantined_chamber"],
+            "wip_scenario_id": str(row["wip_scenario_id"] or "default") if "wip_scenario_id" in keys else "default",
+            "detection_source": str(row["detection_source"] or "auto") if "detection_source" in keys else "auto",
             "active_constraints": json.loads(row["active_constraints_json"] or "{}"),
             "constraint_edit_count": int(row["constraint_edit_count"]),
             "swimlane_events": json.loads(row["swimlane_events_json"] or "[]"),
@@ -383,6 +402,7 @@ class SQLiteSupervisorStore:
         parsed_summary: str,
         actor_role: str,
         trace_id: str = "",
+        new_wip_scenario_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         now = _utc_now_iso()
         with self._lock:
@@ -390,7 +410,7 @@ class SQLiteSupervisorStore:
             try:
                 conn.execute("BEGIN IMMEDIATE;")
                 row = conn.execute(
-                    "SELECT version, constraint_edit_count FROM incidents WHERE incident_id = ?;",
+                    "SELECT version, constraint_edit_count, wip_scenario_id FROM incidents WHERE incident_id = ?;",
                     (incident_id,),
                 ).fetchone()
                 if row is None:
@@ -403,10 +423,12 @@ class SQLiteSupervisorStore:
 
                 new_ver = cur_ver + 1
                 new_edit_count = int(row["constraint_edit_count"]) + 1
+                eff_wip = str(new_wip_scenario_id or row["wip_scenario_id"] or "default")
                 cur = conn.execute(
                     """
                     UPDATE incidents
                     SET version = ?,
+                        wip_scenario_id = ?,
                         active_constraints_json = ?,
                         schedule_json = ?,
                         constraint_edit_count = ?,
@@ -415,6 +437,7 @@ class SQLiteSupervisorStore:
                     """,
                     (
                         new_ver,
+                        eff_wip,
                         json.dumps(new_constraints, ensure_ascii=False),
                         json.dumps(new_schedule, ensure_ascii=False),
                         new_edit_count,
@@ -438,7 +461,11 @@ class SQLiteSupervisorStore:
                         cur_ver,
                         new_ver,
                         json.dumps(
-                            {"parsed_summary": parsed_summary, "constraints": new_constraints},
+                            {
+                                "parsed_summary": parsed_summary,
+                                "constraints": new_constraints,
+                                "wip_scenario_id": eff_wip,
+                            },
                             ensure_ascii=False,
                         ),
                         trace_id,

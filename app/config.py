@@ -172,7 +172,12 @@ def get_settings() -> Settings:
             "data/snapshots/a2a_recorded_fixtures.jsonl",
         ),
         agent_mesh_path=_resolve_path(os.getenv("AGENT_MESH_PATH"), "config/agent_mesh.json"),
-        ocap_kb_path=_resolve_path(os.getenv("OCAP_KB_PATH"), "data/ocap_and_arbitration_kb.jsonl"),
+        ocap_kb_path=_resolve_path(
+            os.getenv("OCAP_KB_PATH"),
+            "config/ocap_and_arbitration_kb.jsonl"
+            if (BASE_DIR / "config" / "ocap_and_arbitration_kb.jsonl").is_file()
+            else "data/ocap_and_arbitration_kb.jsonl",
+        ),
         benchmark_summary_path=_resolve_path(
             os.getenv("BENCHMARK_SUMMARY_PATH"),
             "logs/benchmark_summary.json",

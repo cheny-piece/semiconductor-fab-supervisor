@@ -48,12 +48,22 @@ class IncidentStreamRequest(BaseModel):
     transport_mode: Optional[str] = None
     question: str = ""
     force_deep: bool = False
+    wip_scenario_id: str = "default"
+    detection_source: str = "auto"
     custom_fixtures: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 class ConstraintUpdateRequest(BaseModel):
     instruction: str
     expected_version: int = Field(..., ge=1)
+    wip_scenario_id: Optional[str] = None
+
+
+class DispatchPreviewRequest(BaseModel):
+    quarantined_chamber: Optional[str] = None
+    down_duration_min: int = Field(default=360, ge=0, le=1440)
+    extra_constraints: Optional[Dict[str, Any]] = None
+    wip_scenario_id: str = "default"
 
 
 class ApproveDispositionRequest(BaseModel):
@@ -150,6 +160,34 @@ async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) ->
     return {
         "transport_mode": transport.mode,
         "scenarios": transport.list_scenarios(),
+    }
+
+
+@app.get("/api/supervisor/wip-scenarios")
+async def get_wip_scenarios() -> Dict[str, Any]:
+    from app.dispatch.etch_cpsat import list_wip_scenarios
+
+    return {"scenarios": list_wip_scenarios()}
+
+
+@app.post("/api/supervisor/dispatch/preview")
+async def preview_dispatch_schedule(body: DispatchPreviewRequest) -> Dict[str, Any]:
+    q_ch = body.quarantined_chamber
+    sched = bridge_call_mcp_tool(
+        "solve_etch_dispatch_cpsat",
+        {
+            "quarantined_chamber": q_ch,
+            "down_duration_min": int(body.down_duration_min) if q_ch else 0,
+            "extra_constraints": body.extra_constraints,
+            "wip_scenario_id": (body.wip_scenario_id or "default").strip() or "default",
+        },
+    )
+    if not q_ch:
+        sched["quarantined_chamber"] = None
+    reclaim_cold_working_set(60.0)
+    return {
+        "ok": bool(sched.get("ok", True)),
+        "schedule": sched,
     }
 
 
@@ -257,6 +295,8 @@ async def stream_incident_consultation(body: IncidentStreamRequest, request: Req
             transport_mode=transport.mode,
             question=safety["sanitized"],
             force_deep=body.force_deep,
+            wip_scenario_id=body.wip_scenario_id,
+            detection_source=body.detection_source,
             transport=transport,
             store=store,
             settings=cfg,
@@ -377,6 +417,7 @@ async def update_incident_nl_constraints(
     q_chamber = rec.get("quarantined_chamber")
     cur_sched = rec.get("schedule") or {}
     down_min = int(new_constraints.get("down_duration_min") or cur_sched.get("down_duration_min") or (360 if q_chamber else 0))
+    eff_wip_id = (body.wip_scenario_id or rec.get("wip_scenario_id") or "default").strip() or "default"
 
     new_schedule = bridge_call_mcp_tool(
         "solve_etch_dispatch_cpsat",
@@ -384,7 +425,7 @@ async def update_incident_nl_constraints(
             "quarantined_chamber": q_chamber,
             "down_duration_min": down_min,
             "extra_constraints": new_constraints,
-            "wip_scenario_id": "default",
+            "wip_scenario_id": eff_wip_id,
         },
     )
     new_schedule["quarantined_chamber"] = q_chamber
@@ -398,6 +439,7 @@ async def update_incident_nl_constraints(
             parsed_summary=parsed_summary,
             actor_role=role,
             trace_id=trace_id,
+            new_wip_scenario_id=str(new_schedule.get("wip_scenario_id") or eff_wip_id),
         )
     except OptimisticLockError as exc:
         raise HTTPException(

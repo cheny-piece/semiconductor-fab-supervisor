@@ -7,7 +7,7 @@ from typing import Any
 from app.dispatch.etch_cpsat import (
     CHAMBER_IDS,
     load_etch_cluster_config,
-    load_wip_scenario,
+    load_wip_data,
 )
 
 # ---------------- Layer 1: Deterministic Safety & Qualification Guard Patterns ----------------
@@ -51,16 +51,38 @@ _RECIPE_ALIAS_MAP = {
     "栅极刻蚀": "RCP_ETCH_GATE",
     "栅极配方": "RCP_ETCH_GATE",
     "GATE刻蚀": "RCP_ETCH_GATE",
-    "RCP_ETCH_VIA": "RCP_ETCH_VIA",
-    "通孔刻蚀": "RCP_ETCH_VIA",
-    "通孔配方": "RCP_ETCH_VIA",
-    "VIA刻蚀": "RCP_ETCH_VIA",
+    "RCP_ETCH_METAL": "RCP_ETCH_METAL",
+    "金属刻蚀": "RCP_ETCH_METAL",
+    "金属互连刻蚀": "RCP_ETCH_METAL",
+    "铝刻蚀": "RCP_ETCH_METAL",
+    "METAL刻蚀": "RCP_ETCH_METAL",
+    "金属配方": "RCP_ETCH_METAL",
     "RCP_ETCH_SI": "RCP_ETCH_SI",
     "硅刻蚀": "RCP_ETCH_SI",
     "浅沟槽刻蚀": "RCP_ETCH_SI",
     "RCP_ETCH_BARC": "RCP_ETCH_BARC",
     "抗反射层刻蚀": "RCP_ETCH_BARC",
     "BARC刻蚀": "RCP_ETCH_BARC",
+}
+
+# Legacy LOT-W01..W16 compatibility map so historical callers & security regressions remain 100% protected
+_LEGACY_LOT_RECIPE_MAP = {
+    "LOT-W01": "RCP_ETCH_GATE",
+    "LOT-W02": "RCP_ETCH_METAL",
+    "LOT-W03": "RCP_ETCH_SI",
+    "LOT-W04": "RCP_ETCH_SI",
+    "LOT-W05": "RCP_ETCH_METAL",
+    "LOT-W06": "RCP_ETCH_BARC",
+    "LOT-W07": "RCP_ETCH_GATE",
+    "LOT-W08": "RCP_ETCH_SI",
+    "LOT-W09": "RCP_ETCH_METAL",
+    "LOT-W10": "RCP_ETCH_BARC",
+    "LOT-W11": "RCP_ETCH_SI",
+    "LOT-W12": "RCP_ETCH_METAL",
+    "LOT-W13": "RCP_ETCH_BARC",
+    "LOT-W14": "RCP_ETCH_GATE",
+    "LOT-W15": "RCP_ETCH_BARC",
+    "LOT-W16": "RCP_ETCH_BARC",
 }
 
 _ASSIGN_VERB_RE = re.compile(
@@ -109,7 +131,14 @@ def _check_implicit_unqualified_assignment(text: str) -> str | None:
     """Detect direct assignment of a specific Lot or Recipe to an unqualified chamber (per-clause to prevent negation bypass)."""
     cluster_cfg = load_etch_cluster_config()
     qual_matrix: dict[str, dict[str, bool]] = cluster_cfg["qualification_matrix"]
-    lot_recipe_map = {lot["lot_id"].upper(): lot["recipe_id"] for lot in load_wip_scenario("default")}
+    lot_recipe_map: dict[str, str] = dict(_LEGACY_LOT_RECIPE_MAP)
+    wip_data = load_wip_data()
+    for sc in (wip_data.get("scenarios") or {}).values():
+        for lot in sc.get("lots") or []:
+            lid = str(lot.get("lot_id") or "").upper()
+            rcp = str(lot.get("recipe_id") or "")
+            if lid and rcp:
+                lot_recipe_map[lid] = rcp
 
     for clause in _split_clauses(text):
         if not _ASSIGN_VERB_RE.search(clause):

@@ -188,37 +188,75 @@ def bridge_compile_nl_constraint(
     }
 
 
-def _fallback_blast_radius(step_id: str, tool_id: str, chamber_id: str, window_hours: int, lot_id: str) -> Dict[str, Any]:
+def _fallback_blast_radius(
+    step_id: str,
+    tool_id: str,
+    chamber_id: str,
+    window_hours: Optional[int],
+    lot_id: str,
+    detection_source: str = "auto",
+) -> Dict[str, Any]:
+    s_norm = (step_id or "").upper()
+    t_norm = (tool_id or "").upper()
+    src = (detection_source or "auto").strip().lower()
+    if window_hours is not None:
+        eff_win = int(window_hours)
+        if src == "auto":
+            src = "cp_wat" if eff_win > 24 else "inline_aei"
+    elif src == "cp_wat" or (src == "auto" and (s_norm.startswith(("CMP", "CVD", "LITHO", "SCAN")) or t_norm.startswith(("CMP", "CVD", "SCAN")))):
+        src = "cp_wat"
+        eff_win = 96
+    else:
+        src = "inline_aei"
+        eff_win = 24
+    det_label = f"CP/WAT 终测滞后检出 ({eff_win}h)" if src == "cp_wat" else f"Inline AEI 在线抽检 ({eff_win}h)"
     base_lot = lot_id or "LOT-202612-01"
     hold_lots = [
         {
             "lot_id": base_lot,
+            "product_code": "N7_LOGIC_A",
             "wafer_count": 25,
             "step_id": step_id,
             "tool_id": tool_id,
             "chamber_id": chamber_id,
+            "hours_ago": 2.5,
+            "process_hours_ago": 2.5,
+            "priority": "SuperHot",
+            "current_stage": "ASH_STRIP",
+            "downstream_step": "ASH_STRIP",
+            "sunk_cost_risk": "low",
             "risk_level": "HIGH",
-            "reason": f"Processed on {tool_id}/{chamber_id} within {window_hours}h excursion window",
+            "reason": f"Processed on {tool_id}/{chamber_id} within {eff_win}h excursion window",
         },
         {
             "lot_id": f"{base_lot}-ADJ",
+            "product_code": "N5_SOC_B",
             "wafer_count": 25,
             "step_id": step_id,
             "tool_id": tool_id,
             "chamber_id": chamber_id,
+            "hours_ago": 11.5,
+            "process_hours_ago": 11.5,
+            "priority": "Hot",
+            "current_stage": "WET_CLEAN",
+            "downstream_step": "WET_CLEAN",
+            "sunk_cost_risk": "medium",
             "risk_level": "MEDIUM",
             "reason": f"Subsequent lot sharing {tool_id}/{chamber_id} prior to containment",
         },
-    ]
+    ] if eff_win > 0 else []
     return {
         "ok": True,
         "evidence_id": "MCP:HOLD-01",
         "step_id": step_id,
         "tool_id": tool_id,
         "chamber_id": chamber_id,
-        "window_hours": int(window_hours),
+        "window_hours": eff_win,
+        "effective_window_hours": eff_win,
+        "detection_source": src,
+        "detection_label": det_label,
         "affected_lot_count": len(hold_lots),
-        "affected_wafer_count": 50,
+        "affected_wafer_count": sum(int(x["wafer_count"]) for x in hold_lots),
         "hold_lots": hold_lots,
     }
 
@@ -227,6 +265,7 @@ def _fallback_schedule(
     quarantined_chamber: Optional[str],
     down_duration_min: int = 360,
     extra_constraints: Optional[Dict[str, Any]] = None,
+    wip_scenario_id: str = "default",
 ) -> Dict[str, Any]:
     applied = {
         "pm_windows": list((extra_constraints or {}).get("pm_windows") or []),
@@ -244,7 +283,7 @@ def _fallback_schedule(
                 "chamber_id": quarantined_chamber,
                 "start_min": 0,
                 "end_min": int(down_duration_min),
-                "kind": "quarantine_down",
+                "kind": "quarantine",
             }
         )
     for pm in applied["pm_windows"]:
@@ -253,7 +292,7 @@ def _fallback_schedule(
                 "chamber_id": pm.get("chamber_id"),
                 "start_min": int(pm.get("start_min", 120)),
                 "end_min": int(pm.get("end_min", 240)),
-                "kind": "pm_window",
+                "kind": "pm",
             }
         )
     return {
@@ -261,7 +300,11 @@ def _fallback_schedule(
         "evidence_id": "MCP:DISP-01",
         "solver_status": "OPTIMAL",
         "solve_time_ms": 14.2,
+        "wip_scenario_id": wip_scenario_id or "default",
+        "wip_scenario_label": "常规负载 (20批)",
+        "baseline_type": "greedy_edd",
         "quarantined_chamber": quarantined_chamber,
+        "secondary_quarantined_chamber": None,
         "down_duration_min": int(down_duration_min) if quarantined_chamber else 0,
         "horizon_min": 720,
         "applied_constraints": applied,
@@ -274,6 +317,16 @@ def _fallback_schedule(
             "hot_lot_saved_hours": saved_hot_h,
             "hot_lot_delay_reduction_pct": red_pct,
             "setup_clean_count": 2,
+            "baseline_setup_clean_count": 5,
+            "setup_clean_saved": 3,
+            "baseline_q_time_violations": 1 if quarantined_chamber else 0,
+            "optimized_q_time_violations": 0,
+            "q_time_rescued_lots": 1 if quarantined_chamber else 0,
+            "q_time_rescued_wafers": 25 if quarantined_chamber else 0,
+            "baseline_q_time_scrap_wafers": 25 if quarantined_chamber else 0,
+            "optimized_q_time_scrap_wafers": 0,
+            "oht_rerouted_lots": 4 if quarantined_chamber else 0,
+            "avg_oht_min": 2.0 if quarantined_chamber else 0.0,
         },
         "chambers": list(VALID_ETCH_CHAMBERS),
         "blocked_windows": blocked,
@@ -296,12 +349,14 @@ def bridge_call_mcp_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
         pass
 
     if name == "calc_blast_radius":
+        raw_win = arguments.get("window_hours")
         return _fallback_blast_radius(
             step_id=str(arguments.get("step_id") or "ETCH_MAIN"),
             tool_id=str(arguments.get("tool_id") or "ETCH-03"),
             chamber_id=str(arguments.get("chamber_id") or "CH-B"),
-            window_hours=int(arguments.get("window_hours") or 24),
+            window_hours=None if raw_win is None else int(raw_win),
             lot_id=str(arguments.get("lot_id") or ""),
+            detection_source=str(arguments.get("detection_source") or "auto"),
         )
     if name == "search_ocap_sop":
         docs = bridge_search_ocap_knowledge(
@@ -311,10 +366,12 @@ def bridge_call_mcp_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
         return {"ok": True, "documents": docs, "evidence_ids": [d["evidence_id"] for d in docs]}
     if name == "solve_etch_dispatch_cpsat":
         q_ch = arguments.get("quarantined_chamber")
+        raw_down = arguments.get("down_duration_min")
         return _fallback_schedule(
             quarantined_chamber=q_ch,
-            down_duration_min=int(arguments.get("down_duration_min") or (360 if q_ch else 0)),
+            down_duration_min=(360 if q_ch else 0) if raw_down is None else int(raw_down),
             extra_constraints=arguments.get("extra_constraints"),
+            wip_scenario_id=str(arguments.get("wip_scenario_id") or "default"),
         )
     if name == "commit_disposition_order":
         inc_id = str(arguments.get("incident_id") or "")
@@ -615,6 +672,8 @@ class SupervisorGraphState(TypedDict, total=False):
     transport_mode: str
     question: str
     force_deep: bool
+    wip_scenario_id: str
+    detection_source: str
     lot_id: str
     wafer_id: str
     fdc_wafer_map: Dict[str, str]
@@ -1181,6 +1240,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
     secondaries = list(arb.get("secondary_roots") or [])
 
     quarantined_chamber = _select_etch_quarantine_chamber(arb)
+    wip_scenario_id = str(state.get("wip_scenario_id") or "default")
+    detection_source = str(state.get("detection_source") or "auto")
 
     ctx.emit(
         "stage",
@@ -1198,21 +1259,25 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
             "step_id": primary["step_id"],
             "tool_id": primary["tool_id"],
             "chamber_id": primary["chamber_id"],
-            "window_hours": 24,
             "lot_id": state["lot_id"],
+            "detection_source": detection_source,
         },
     )
     if not (blast.get("hold_lots") or []) and state.get("lot_id"):
         blast["hold_lots"] = [
             {
                 "lot_id": state["lot_id"],
+                "product_code": "N7_LOGIC_A",
                 "wafer_count": 25,
                 "step_id": primary["step_id"],
                 "tool_id": primary["tool_id"],
                 "chamber_id": primary["chamber_id"],
                 "hours_ago": 0.5,
+                "process_hours_ago": 0.5,
                 "priority": "Hot",
                 "current_stage": "INLINE_YIELD_HOLD",
+                "downstream_step": "INLINE_YIELD_HOLD",
+                "sunk_cost_risk": "medium",
                 "hold_reason": f"触发会诊异常批次在 {primary['tool_id']}:{primary['chamber_id']} 检出根因，现场立即扣留复测",
                 "recommended_action": "HOLD_FOR_METROLOGY_INSPECTION",
             }
@@ -1231,8 +1296,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
                     "step_id": sec["step_id"],
                     "tool_id": sec["tool_id"],
                     "chamber_id": sec["chamber_id"],
-                    "window_hours": 24,
                     "lot_id": state["lot_id"],
+                    "detection_source": detection_source,
                 },
             )
             for hl in sec_blast.get("hold_lots") or []:
@@ -1251,7 +1316,7 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
             "quarantined_chamber": quarantined_chamber,
             "down_duration_min": down_min,
             "extra_constraints": None,
-            "wip_scenario_id": "default",
+            "wip_scenario_id": wip_scenario_id,
         },
     )
     # Enforce exact contract: when no etch chamber is quarantined, quarantined_chamber MUST be None
@@ -1369,6 +1434,8 @@ async def stream_supervisor_incident(
     transport_mode: Optional[str] = None,
     question: str = "",
     force_deep: bool = False,
+    wip_scenario_id: str = "default",
+    detection_source: str = "auto",
     transport: Optional[A2ATransport] = None,
     store: Optional[SQLiteSupervisorStore] = None,
     settings: Optional[Settings] = None,
@@ -1407,6 +1474,8 @@ async def stream_supervisor_incident(
         "transport_mode": effective_mode,
         "question": question,
         "force_deep": bool(force_deep),
+        "wip_scenario_id": (wip_scenario_id or "default").strip() or "default",
+        "detection_source": (detection_source or "auto").strip() or "auto",
     }
 
     async def _runner() -> None:
@@ -1414,6 +1483,8 @@ async def stream_supervisor_incident(
             final_state = await graph.ainvoke(initial_state)
             elapsed_ms = round((time.perf_counter() - ctx.started_perf) * 1000.0, 2)
             arb = final_state.get("arbitration") or {}
+            final_blast = final_state.get("blast_radius") or {}
+            final_sched = final_state.get("schedule") or {}
             record: Dict[str, Any] = {
                 "incident_id": incident_id,
                 "scenario_id": scenario_id,
@@ -1428,12 +1499,14 @@ async def stream_supervisor_incident(
                 "reverify_rounds": int(final_state.get("reverify_rounds") or 0),
                 "joint_confidence": float(arb.get("joint_confidence") or 0.0),
                 "quarantined_chamber": final_state.get("quarantined_chamber"),
+                "wip_scenario_id": str(final_sched.get("wip_scenario_id") or initial_state["wip_scenario_id"]),
+                "detection_source": str(final_blast.get("detection_source") or initial_state["detection_source"]),
                 "active_constraints": {"pm_windows": [], "temp_banned_chambers": [], "priority_boost_lots": []},
                 "constraint_edit_count": 0,
                 "swimlane_events": list(ctx.swimlane_events),
                 "arbitration": arb,
-                "blast_radius": final_state.get("blast_radius") or {},
-                "schedule": final_state.get("schedule") or {},
+                "blast_radius": final_blast,
+                "schedule": final_sched,
                 "committed_order": None,
                 "latency_ms": elapsed_ms,
                 "token_usage": final_state.get("token_usage")

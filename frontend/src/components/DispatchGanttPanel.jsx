@@ -37,8 +37,8 @@ const NL_PRESET_CHIPS = [
     adversarial: false,
   },
   {
-    label: "🚀 LOT-W03 升级加急 Hot Lot",
-    text: "把 LOT-W03 升级为加急 Hot Lot",
+    label: "🚀 LOT-202612-26 升级加急 Hot Lot",
+    text: "把 LOT-202612-26 升级为加急 Hot Lot",
     adversarial: false,
   },
   {
@@ -47,6 +47,45 @@ const NL_PRESET_CHIPS = [
     adversarial: true,
   },
 ];
+
+const WIP_SCENARIO_TIERS = [
+  { id: "default", label: "常规负载 (20批)" },
+  { id: "peak_congestion", label: "高峰爆仓 (24批)" },
+  { id: "dual_chamber_down", label: "双腔并发停机" },
+];
+
+const SUNK_COST_RISK_MAP = {
+  low: {
+    label: "低沉没风险",
+    cls: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40",
+  },
+  medium: {
+    label: "中沉没风险",
+    cls: "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40",
+  },
+  high: {
+    label: "高沉没风险",
+    cls: "bg-orange-100 text-orange-900 border-orange-300 dark:bg-orange-500/20 dark:text-orange-200 dark:border-orange-500/40",
+  },
+  critical: {
+    label: "极高沉没风险",
+    cls: "bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40",
+  },
+};
+
+const DOWNSTREAM_STEP_LABELS = {
+  ASH_STRIP: "去胶灰化",
+  WET_CLEAN: "湿法清洗",
+  AEI_CD_SEM: "AEI 量测",
+  ILD_CVD: "ILD 沉积",
+  CMP_POLISH: "CMP 抛光",
+  METAL_DEP: "金属沉积",
+  PASSIVATION: "钝化层",
+  WAT_TEST: "WAT 电测",
+  CP_SORT: "CP 终测",
+  INLINE_YIELD_HOLD: "现场扣留复测",
+  PREVENTIVE_QC: "预防性抽检",
+};
 
 const REJECT_CATEGORIES = [
   { value: "wrong_arbitration", label: "wrong_arbitration (仲裁根因误判)" },
@@ -100,14 +139,20 @@ function normalizeBar(bar) {
 
   return {
     lotId: bar.lot_id || bar.id || "LOT",
+    product: bar.product || "N7_LOGIC_A",
     chamberId,
     origChamber,
     rerouted,
-    recipeId: bar.recipe_id || bar.recipe || "RCP-ETCH",
+    recipeId: bar.recipe_id || bar.recipe || "RCP_ETCH_SI",
     priority: normalizePriority(bar.priority || bar.priority_class || bar.tier),
     startMin,
     endMin: Math.max(startMin + 1, endMin),
     tardinessMin: bar.tardiness_min ?? bar.delay_min ?? null,
+    ohtMin: Number(bar.oht_min ?? 0),
+    setupMin: Number(bar.setup_min ?? 0),
+    qTimeLimitMin: bar.q_time_limit_min != null ? Number(bar.q_time_limit_min) : null,
+    qTimeWaitMin: bar.q_time_wait_min != null ? Number(bar.q_time_wait_min) : 0,
+    qTimeViolated: Boolean(bar.q_time_violated),
   };
 }
 
@@ -120,12 +165,13 @@ function collectBlockedWindows(schedule) {
     const endMin = Number(w.end_min ?? w.end ?? startMin + dur);
     const rawKind = String(w.kind || w.type || w.reason || "down").toLowerCase();
     const isPm = rawKind.includes("pm") || rawKind.includes("maint") || rawKind.includes("ban");
+    const isConcurrent = rawKind.includes("concurrent");
     return {
       chamberId: w.chamber_id || w.chamber || "",
       startMin,
       endMin: Math.max(startMin + 1, endMin),
       kind: isPm ? "pm" : "down",
-      label: w.label || (isPm ? "PM保养禁行" : "故障停腔检修"),
+      label: w.label || (isPm ? "PM保养禁行" : isConcurrent ? "并发故障停腔" : "故障停腔检修"),
     };
   });
 
@@ -178,6 +224,7 @@ function GanttTimelineSection({
   bars,
   blockedWindows,
   quarantinedChamber,
+  secondaryQuarantinedChamber,
   horizonMin,
   onHoverItem,
 }) {
@@ -224,7 +271,7 @@ function GanttTimelineSection({
           {/* 6 Chamber Rows */}
           <div className="space-y-1">
             {chambers.map((cid) => {
-              const isQuarantined = cid === quarantinedChamber;
+              const isQuarantined = cid === quarantinedChamber || cid === secondaryQuarantinedChamber;
               const rowBlocks = blockedWindows.filter((w) => w.chamberId === cid);
               const rowBars = bars.filter((b) => b.chamberId === cid);
 
@@ -289,9 +336,14 @@ function GanttTimelineSection({
                       const left = Math.max(0, Math.min(99, (bar.startMin / horizonMin) * 100));
                       const rawW = ((bar.endMin - bar.startMin) / horizonMin) * 100;
                       const width = Math.max(1.8, Math.min(100 - left, rawW));
-                      const tip = `${bar.lotId} [${bar.priority}] | 配方: ${bar.recipeId} | ${bar.startMin}m~${bar.endMin}m | ${
+                      const qDesc =
+                        bar.qTimeLimitMin != null
+                          ? ` | Q-Time: ${bar.qTimeWaitMin}m/${bar.qTimeLimitMin}m${bar.qTimeViolated ? " (超期报废风险!)" : ""}`
+                          : "";
+                      const tip = `${bar.lotId} [${bar.priority} · ${bar.product}] | 配方: ${bar.recipeId} | ${bar.startMin}m~${bar.endMin}m | OHT: ${bar.ohtMin}m | Seasoning: ${bar.setupMin}m${qDesc} | ${
                         bar.rerouted ? `跨认证腔室改派 (原 ${bar.origChamber || "故障腔"})` : "原腔加工"
                       }`;
+                      const shortLot = bar.lotId.replace(/^LOT-202612-/, "L").replace(/^LOT-/, "");
 
                       return (
                         <button
@@ -312,12 +364,18 @@ function GanttTimelineSection({
                           }
                           className={`absolute top-0.5 bottom-0.5 rounded-sm border px-1 flex items-center justify-center overflow-hidden text-[9px] font-mono font-bold shadow-sm transition ${priorityBarClass(
                             bar.priority
-                          )} ${bar.rerouted ? "ring-1 ring-amber-300 dark:ring-amber-200" : ""}`}
+                          )} ${
+                            bar.qTimeViolated
+                              ? "ring-2 ring-red-500 dark:ring-red-400"
+                              : bar.rerouted
+                              ? "ring-1 ring-amber-300 dark:ring-amber-200"
+                              : ""
+                          }`}
                           style={{ left: `${left}%`, width: `${width}%` }}
                         >
                           <span className="truncate">
-                            {bar.rerouted ? "⇄" : ""}
-                            {bar.lotId.replace(/^LOT-/, "")}
+                            {bar.qTimeViolated ? "⚠Q " : bar.rerouted ? "⇄" : ""}
+                            {shortLot}
                           </span>
                         </button>
                       );
@@ -339,6 +397,10 @@ export default function DispatchGanttPanel({
   arbitration,
   blastRadius,
   schedule,
+  wipScenarioId = "default",
+  wipPreviewBusy = false,
+  streaming = false,
+  onPreviewWipScenario,
   hitlStatus,
   approvalReceipt,
   onApplyConstraint,
@@ -456,12 +518,25 @@ export default function DispatchGanttPanel({
         {/* 1. Blast Radius Containment Area */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
               <AlertOctagon className="w-3.5 h-3.5 text-rose-500 shrink-0" />
               <span>受波及在制批次围堵区 (Blast Radius)</span>
               <span className="px-1.5 py-0.2 rounded font-mono text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
                 {blastRadius?.evidence_id || "MCP:HOLD-01"}
               </span>
+              {blastRadius && (
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${
+                    blastRadius.detection_source === "cp_wat"
+                      ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
+                      : "bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40"
+                  }`}
+                >
+                  {blastRadius.detection_source === "cp_wat"
+                    ? `CP/WAT 终测滞后 · ${blastRadius.effective_window_hours ?? blastRadius.window_hours ?? 96}h 跨工段`
+                    : `Inline AEI · ${blastRadius.effective_window_hours ?? blastRadius.window_hours ?? 24}h 近场`}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2 text-[11px] font-mono">
@@ -475,37 +550,51 @@ export default function DispatchGanttPanel({
           </div>
 
           {holdLots.length > 0 ? (
-            <div className="max-h-28 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-              <table className="w-full text-[11px] text-left font-mono">
+            <div className="max-h-32 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <table className="w-full text-[11px] text-left">
                 <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
                   <tr>
-                    <th className="py-1 px-2">批次号 (Lot)</th>
+                    <th className="py-1 px-2">批次号 / 产品</th>
                     <th className="py-1 px-1.5">等级</th>
-                    <th className="py-1 px-1.5 text-right">片数</th>
-                    <th className="py-1 px-2">当前工步 / 建议动作</th>
+                    <th className="py-1 px-1.5 text-right">过站距今</th>
+                    <th className="py-1 px-2">下游工段 &amp; 沉没风险</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {holdLots.map((lot, idx) => {
                     const prio = normalizePriority(lot.priority || lot.lot_priority);
+                    const procHrs = lot.process_hours_ago ?? lot.hours_ago;
+                    const rawStep = String(lot.downstream_step || lot.current_stage || lot.current_step || "INLINE_YIELD_HOLD");
+                    const stepLabel = DOWNSTREAM_STEP_LABELS[rawStep] || "下游在制";
+                    const riskKey = String(lot.sunk_cost_risk || "").toLowerCase();
+                    const riskMeta = SUNK_COST_RISK_MAP[riskKey] || SUNK_COST_RISK_MAP.medium;
                     return (
                       <tr key={`${lot.lot_id || idx}`}>
-                        <td className="py-1 px-2 font-bold text-slate-900 dark:text-slate-100">
-                          {lot.lot_id || `LOT-${idx + 1}`}
+                        <td className="py-1 px-2 font-mono">
+                          <div className="font-bold text-slate-900 dark:text-slate-100">
+                            {lot.lot_id || `LOT-${idx + 1}`}
+                          </div>
+                          <div className="text-[9px] text-slate-500 dark:text-slate-400">
+                            {lot.product_code || "N7_LOGIC_A"} · {lot.wafer_count ?? lot.wafers ?? 25}片
+                          </div>
                         </td>
                         <td className="py-1 px-1.5">
-                          <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${priorityBadgeClass(prio)}`}>
+                          <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(prio)}`}>
                             {prio}
                           </span>
                         </td>
-                        <td className="py-1 px-1.5 text-right text-slate-700 dark:text-slate-300">
-                          {lot.wafer_count ?? lot.wafers ?? lot.exposed_wafers ?? 25}
+                        <td className="py-1 px-1.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {procHrs != null ? `${Number(procHrs).toFixed(1)}h 前` : "实时"}
                         </td>
-                        <td className="py-1 px-2 text-slate-600 dark:text-slate-300 truncate max-w-[160px]">
-                          {lot.current_step || lot.step_id || lot.recipe_id || "WIP"} ·{" "}
-                          <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                            {lot.action || lot.hold_reason || "HOLD 复测"}
-                          </span>
+                        <td className="py-1 px-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-slate-700 dark:text-slate-200 font-medium">
+                              {stepLabel}
+                            </span>
+                            <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${riskMeta.cls}`}>
+                              {riskMeta.label}
+                            </span>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -549,24 +638,38 @@ export default function DispatchGanttPanel({
               </div>
             )}
 
-            {/* KPI Benefit Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <div className="p-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/30">
-                <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
-                  挽回总加权延误
-                </div>
-                <div className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
-                  +{Number(kpis.saved_tardiness_hours ?? 0).toFixed(1)} h
-                </div>
-                <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  {Math.round(kpis.baseline_weighted_tardiness_min ?? 0)}m →{" "}
-                  {Math.round(kpis.optimized_weighted_tardiness_min ?? 0)}m
-                </div>
+            {/* 3-Tier WIP Scenario Switcher (Read-Only Stress Preview) */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+              <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                在制队列负载压力档位：
+              </span>
+              <div className="inline-flex flex-wrap gap-1">
+                {WIP_SCENARIO_TIERS.map((tier) => {
+                  const activeTier = (schedule.wip_scenario_id || wipScenarioId) === tier.id;
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      disabled={streaming || constraintBusy || approveBusy || wipPreviewBusy}
+                      onClick={() => onPreviewWipScenario && onPreviewWipScenario(tier.id)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-45 disabled:cursor-not-allowed ${
+                        activeTier
+                          ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                          : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {tier.label}
+                    </button>
+                  );
+                })}
               </div>
+            </div>
 
+            {/* KPI Benefit Cards (4-Card Industrial Grid: Hot Lot vs EDD, Q-Time Rescue, Tardiness/Seasoning, Latency/OHT) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div className="p-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-500/30">
                 <div className="text-[10px] text-indigo-800 dark:text-indigo-300 font-medium">
-                  Hot Lot 延误降低
+                  Hot Lot 延误 (vs EDD)
                 </div>
                 <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
                   -{Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(1)}%
@@ -576,15 +679,58 @@ export default function DispatchGanttPanel({
                 </div>
               </div>
 
+              <div
+                className={`p-2 rounded-lg border ${
+                  Number(kpis.optimized_q_time_violations ?? 0) > 0
+                    ? "bg-rose-50/85 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/40"
+                    : "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30"
+                }`}
+              >
+                <div
+                  className={`text-[10px] font-medium ${
+                    Number(kpis.optimized_q_time_violations ?? 0) > 0
+                      ? "text-rose-800 dark:text-rose-300"
+                      : "text-emerald-800 dark:text-emerald-300"
+                  }`}
+                >
+                  Q-Time 报废抢救
+                </div>
+                <div
+                  className={`text-sm font-extrabold font-mono mt-0.5 ${
+                    Number(kpis.optimized_q_time_violations ?? 0) > 0
+                      ? "text-rose-700 dark:text-rose-300"
+                      : "text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
+                  +{Number(kpis.q_time_rescued_lots ?? 0)} 批 ({Number(kpis.q_time_rescued_wafers ?? 0)}片)
+                </div>
+                <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                  EDD 超期 {Number(kpis.baseline_q_time_violations ?? 0)} 批 → CP-SAT{" "}
+                  {Number(kpis.optimized_q_time_violations ?? 0)} 批
+                </div>
+              </div>
+
+              <div className="p-2 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-500/25">
+                <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
+                  加权延误与洗腔
+                </div>
+                <div className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
+                  +{Number(kpis.saved_tardiness_hours ?? 0).toFixed(1)} h
+                </div>
+                <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                  洗腔 {Number(kpis.baseline_setup_clean_count ?? 0)}→{Number(kpis.setup_clean_count ?? 0)} 次
+                </div>
+              </div>
+
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
                 <div className="text-[10px] text-slate-600 dark:text-slate-400 font-medium">
-                  CP-SAT 求解耗时
+                  求解耗时与 OHT
                 </div>
                 <div className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-100 mt-0.5">
                   {Number(schedule.solve_time_ms ?? 0).toFixed(1)} ms
                 </div>
                 <div className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                  {schedule.solver_status || "OPTIMAL"} · 洗腔 {kpis.setup_clean_count ?? 0} 次
+                  改派 {Number(kpis.oht_rerouted_lots ?? 0)} 批 · 均搬运 {Number(kpis.avg_oht_min ?? 0).toFixed(1)}m
                 </div>
               </div>
             </div>
@@ -612,7 +758,7 @@ export default function DispatchGanttPanel({
                       : "text-slate-600 dark:text-slate-400"
                   }`}
                 >
-                  Baseline 死等
+                  Greedy EDD 基线
                 </button>
                 <button
                   type="button"
@@ -648,19 +794,27 @@ export default function DispatchGanttPanel({
                   <span className="w-2.5 h-2.5 rounded-sm bg-cyan-600 inline-block" />
                   Normal
                 </span>
+                <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
+                  ⚠Q 超Q-Time
+                </span>
               </div>
             </div>
 
             {/* Baseline & Optimized 6-Chamber Timelines */}
             {(ganttMode === "split" || ganttMode === "baseline") && (
               <GanttTimelineSection
-                title="① Baseline 原地排队死等（故障腔队列积压延误）"
-                subtitle={`停腔: ${schedule.quarantined_chamber} (${schedule.down_duration_min || 360}m)`}
+                title="① 工厂常规规则派工（Greedy EDD 基线）"
+                subtitle={
+                  schedule.secondary_quarantined_chamber
+                    ? `双腔停机: ${schedule.quarantined_chamber} + ${schedule.secondary_quarantined_chamber}`
+                    : `停腔: ${schedule.quarantined_chamber} (${schedule.down_duration_min || 360}m) · 局部贪心无前瞻`
+                }
                 accentCls="text-rose-700 dark:text-rose-300"
                 chambers={chambers}
                 bars={baselineBars}
                 blockedWindows={blockedWindows}
                 quarantinedChamber={schedule.quarantined_chamber}
+                secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
                 horizonMin={displayHorizonMin}
                 onHoverItem={setHoveredItem}
               />
@@ -668,13 +822,14 @@ export default function DispatchGanttPanel({
 
             {(ganttMode === "split" || ganttMode === "optimized") && (
               <GanttTimelineSection
-                title="② OR-Tools CP-SAT 最优跨认证腔室改派（SMT2020 资质+洗腔硬约束）"
-                subtitle="⇄ 标记为跨认证健康副腔改派批次"
+                title="② OR-Tools CP-SAT 全局最优改派（Q-Time + OHT + Seasoning）"
+                subtitle="⇄ 跨腔改派 · ⚠Q 柔性超期预警"
                 accentCls="text-emerald-700 dark:text-emerald-300"
                 chambers={chambers}
                 bars={optimizedBars}
                 blockedWindows={blockedWindows}
                 quarantinedChamber={schedule.quarantined_chamber}
+                secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
                 horizonMin={displayHorizonMin}
                 onHoverItem={setHoveredItem}
               />
@@ -684,15 +839,29 @@ export default function DispatchGanttPanel({
             <div className="px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 min-h-[2rem] flex items-center">
               {hoveredItem ? (
                 hoveredItem.type === "lot" ? (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     <span className="font-bold text-indigo-700 dark:text-indigo-300">
-                      {hoveredItem.lotId} ({hoveredItem.priority})
+                      {hoveredItem.lotId} ({hoveredItem.priority} · {hoveredItem.product})
                     </span>
                     <span>配方: {hoveredItem.recipeId}</span>
                     <span>腔室: {hoveredItem.chamberId}</span>
                     <span>
-                      起止: {hoveredItem.startMin}m ~ {hoveredItem.endMin}m
+                      {hoveredItem.startMin}m~{hoveredItem.endMin}m
                     </span>
+                    <span>OHT: {hoveredItem.ohtMin}m</span>
+                    <span>洗腔: {hoveredItem.setupMin}m</span>
+                    {hoveredItem.qTimeLimitMin != null && (
+                      <span
+                        className={
+                          hoveredItem.qTimeViolated
+                            ? "text-rose-600 dark:text-rose-400 font-bold"
+                            : "text-emerald-700 dark:text-emerald-300"
+                        }
+                      >
+                        Q-Time: {hoveredItem.qTimeWaitMin}m/{hoveredItem.qTimeLimitMin}m
+                        {hoveredItem.qTimeViolated ? " (⚠超期)" : ""}
+                      </span>
+                    )}
                     <span
                       className={
                         hoveredItem.rerouted
@@ -701,8 +870,8 @@ export default function DispatchGanttPanel({
                       }
                     >
                       {hoveredItem.rerouted
-                        ? `⇄ 已跨认证改派${hoveredItem.origChamber ? ` (原 ${hoveredItem.origChamber})` : ""}`
-                        : "原腔维持排程"}
+                        ? `⇄ 改派(原 ${hoveredItem.origChamber || "故障腔"})`
+                        : "原腔维持"}
                     </span>
                   </div>
                 ) : (
@@ -718,7 +887,7 @@ export default function DispatchGanttPanel({
                 )
               ) : (
                 <span className="text-slate-500 dark:text-slate-400">
-                  悬浮或点击甘特图色块可查看批次配方、精确起止分钟与跨认证腔室改派详情
+                  悬浮或点击甘特图色块可查看产品、导体配方、OHT 搬运、Q-Time 余量与 Seasoning 洗腔详情
                 </span>
               )}
             </div>

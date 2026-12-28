@@ -15,7 +15,8 @@ SUMMARY_PATH = ROOT / "logs" / "benchmark_summary.json"
 
 
 def _load_kb_records() -> list[dict[str, Any]]:
-    kb_path = ROOT / "data" / "ocap_and_arbitration_kb.jsonl"
+    canonical = ROOT / "config" / "ocap_and_arbitration_kb.jsonl"
+    kb_path = canonical if canonical.is_file() else (ROOT / "data" / "ocap_and_arbitration_kb.jsonl")
     items: list[dict[str, Any]] = []
     for line in kb_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()

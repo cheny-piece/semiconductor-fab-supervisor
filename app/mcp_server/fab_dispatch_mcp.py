@@ -43,17 +43,59 @@ def _normalize_tool_chamber(tool_id: str, chamber_id: str) -> tuple[str, str]:
     return t_norm, c_norm
 
 
+_NON_ETCH_CP_PREFIXES = ("CMP", "CVD", "LITHO", "SCAN", "CP", "WAT")
+
+
+def _resolve_detection_window(
+    step_id: str,
+    tool_id: str,
+    window_hours: int | None,
+    detection_source: str,
+) -> tuple[str, str, int]:
+    """Resolve dual-source detection mode (inline_aei 24h vs cp_wat 96h) and effective lookback hours."""
+    src_norm = (detection_source or "auto").strip().lower()
+    if src_norm not in {"auto", "inline_aei", "cp_wat"}:
+        src_norm = "auto"
+
+    if window_hours is not None:
+        eff_win = int(window_hours)
+        if src_norm == "auto":
+            src_norm = "cp_wat" if eff_win > 24 else "inline_aei"
+    else:
+        if src_norm == "inline_aei":
+            eff_win = 24
+        elif src_norm == "cp_wat":
+            eff_win = 96
+        else:
+            is_non_etch = step_id.startswith(_NON_ETCH_CP_PREFIXES) or tool_id.startswith(_NON_ETCH_CP_PREFIXES)
+            if is_non_etch:
+                src_norm = "cp_wat"
+                eff_win = 96
+            else:
+                src_norm = "inline_aei"
+                eff_win = 24
+
+    label = (
+        f"CP/WAT 终测滞后检出 ({eff_win}h)"
+        if src_norm == "cp_wat"
+        else f"Inline AEI 在线抽检 ({eff_win}h)"
+    )
+    return src_norm, label, eff_win
+
+
 def calc_blast_radius(
     step_id: str,
     tool_id: str,
     chamber_id: str,
-    window_hours: int = 24,
+    window_hours: int | None = None,
     lot_id: str = "",
+    detection_source: str = "auto",
 ) -> dict[str, Any]:
-    """Read-only MCP tool: retrieve lots/wafers processed on suspected (tool, chamber) within window."""
+    """Read-only MCP tool: retrieve lots/wafers processed on suspected (tool, chamber) within Inline (24h) or CP/WAT (96h) window."""
     t_norm, c_norm = _normalize_tool_chamber(tool_id, chamber_id)
     s_norm = (step_id or "").strip().upper()
-    win_h = float(window_hours)
+    eff_source, eff_label, eff_win_h = _resolve_detection_window(s_norm, t_norm, window_hours, detection_source)
+    win_h = float(eff_win_h)
 
     if not t_norm or not c_norm or win_h <= 0:
         return {
@@ -62,7 +104,10 @@ def calc_blast_radius(
             "step_id": s_norm,
             "tool_id": t_norm,
             "chamber_id": c_norm,
-            "window_hours": window_hours,
+            "window_hours": eff_win_h,
+            "effective_window_hours": eff_win_h,
+            "detection_source": eff_source,
+            "detection_label": eff_label,
             "affected_lot_count": 0,
             "affected_wafer_count": 0,
             "hold_lots": [],
@@ -77,23 +122,31 @@ def calc_blast_radius(
     seen_lots: set[str] = set()
 
     for row in history:
-        if row["tool_id"].upper() != t_norm or row["chamber_id"].upper() != c_norm:
+        if str(row.get("tool_id") or "").upper() != t_norm or str(row.get("chamber_id") or "").upper() != c_norm:
             continue
-        if float(row["hours_ago"]) > win_h:
+        proc_h = float(row.get("process_hours_ago", row.get("hours_ago", 0.0)))
+        if proc_h > win_h:
             continue
-        lid = row["lot_id"]
+        lid = str(row["lot_id"])
         seen_lots.add(lid.upper())
+        down_step = str(row.get("downstream_step") or "AEI_CD_SEM")
+        risk = str(row.get("sunk_cost_risk") or ("high" if proc_h > 24.0 else "low"))
+        prod = str(row.get("product_code") or "N7_LOGIC_A")
         hold_lots.append(
             {
                 "lot_id": lid,
+                "product_code": prod,
                 "wafer_count": int(row["wafer_count"]),
-                "step_id": s_norm or row["step_id"],
+                "step_id": s_norm or str(row.get("step_id") or ""),
                 "tool_id": t_norm,
                 "chamber_id": c_norm,
-                "hours_ago": float(row["hours_ago"]),
+                "hours_ago": proc_h,
+                "process_hours_ago": proc_h,
                 "priority": row.get("priority", "Normal"),
-                "current_stage": row.get("downstream_step", "POST_ETCH_INSP"),
-                "hold_reason": f"{t_norm}:{c_norm} 过去 {int(win_h)}h 异常波及窗内过站批次",
+                "current_stage": down_step,
+                "downstream_step": down_step,
+                "sunk_cost_risk": risk,
+                "hold_reason": f"{t_norm}:{c_norm} {eff_label} 异常波及窗内过站批次",
                 "recommended_action": "HOLD_FOR_METROLOGY_INSPECTION",
             }
         )
@@ -105,19 +158,23 @@ def calc_blast_radius(
             0,
             {
                 "lot_id": trigger_lot,
+                "product_code": hold_lots[0].get("product_code", "N7_LOGIC_A"),
                 "wafer_count": 25,
                 "step_id": s_norm or hold_lots[0]["step_id"],
                 "tool_id": t_norm,
                 "chamber_id": c_norm,
                 "hours_ago": 0.5,
+                "process_hours_ago": 0.5,
                 "priority": "Hot",
                 "current_stage": "INLINE_YIELD_HOLD",
+                "downstream_step": "INLINE_YIELD_HOLD",
+                "sunk_cost_risk": "medium" if eff_source == "inline_aei" else "high",
                 "hold_reason": f"触发异常会诊首发现场批次（{t_norm}:{c_norm}）",
                 "recommended_action": "HOLD_FOR_METROLOGY_INSPECTION",
             },
         )
 
-    hold_lots.sort(key=lambda item: item["hours_ago"])
+    hold_lots.sort(key=lambda item: item["process_hours_ago"])
     total_wafers = sum(int(item["wafer_count"]) for item in hold_lots)
 
     return {
@@ -126,7 +183,10 @@ def calc_blast_radius(
         "step_id": s_norm,
         "tool_id": t_norm,
         "chamber_id": c_norm,
-        "window_hours": window_hours,
+        "window_hours": eff_win_h,
+        "effective_window_hours": eff_win_h,
+        "detection_source": eff_source,
+        "detection_label": eff_label,
         "affected_lot_count": len(hold_lots),
         "affected_wafer_count": total_wafers,
         "hold_lots": hold_lots,
@@ -266,17 +326,27 @@ def commit_disposition_order(
 _MCP_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "calc_blast_radius",
-        "description": "检索指定异常机台腔室在过去时间窗内受污染波及的在制批次与晶圆片数，生成建议 Hold Lot 围堵清单（只读）。",
+        "description": "按双检出口径（Inline AEI 24h 近场 / CP-WAT 96h 跨工段滞后）检索异常机台腔室波及的在制批次、下游工段与沉没成本风险（只读）。",
         "read_only": True,
         "annotations": {"readOnlyHint": True, "destructiveHint": False},
         "inputSchema": {
             "type": "object",
             "properties": {
-                "step_id": {"type": "string", "description": "工艺步骤 ID，如 ETCH_MAIN"},
-                "tool_id": {"type": "string", "description": "设备 ID，如 ETCH-03"},
-                "chamber_id": {"type": "string", "description": "腔室 ID，如 CH-B"},
-                "window_hours": {"type": "integer", "default": 24, "description": "回溯时间窗（小时）"},
+                "step_id": {"type": "string", "description": "工艺步骤 ID，如 ETCH_MAIN / CMP_POLISH / CVD_OXIDE / LITHO_DUV"},
+                "tool_id": {"type": "string", "description": "设备 ID，如 ETCH-03 / CMP-01 / CVD-02 / SCAN-04"},
+                "chamber_id": {"type": "string", "description": "腔室/工作台 ID，如 CH-B / PLATEN-2 / STAGE-1"},
+                "window_hours": {
+                    "type": ["integer", "null"],
+                    "default": None,
+                    "description": "显式覆盖回溯时间窗（小时）；留空时按 detection_source 自动选 24h 或 96h",
+                },
                 "lot_id": {"type": "string", "default": "", "description": "触发会诊的当前批次 ID"},
+                "detection_source": {
+                    "type": "string",
+                    "enum": ["auto", "inline_aei", "cp_wat"],
+                    "default": "auto",
+                    "description": "异常检出源：inline_aei (24h) / cp_wat (96h) / auto",
+                },
             },
             "required": ["step_id", "tool_id", "chamber_id"],
         },
@@ -297,7 +367,7 @@ _MCP_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "solve_etch_dispatch_cpsat",
-        "description": "调用 Google OR-Tools CP-SAT 整数规划求解刻蚀 6 腔室集群动态重排甘特图与原地排队基线 KPI 对比（只读）。",
+        "description": "调用 Google OR-Tools CP-SAT 整数规划求解全导体刻蚀 6 腔室集群重排（含 Q-Time 限时排队、OHT 搬运、Seasoning 换线及 3 档负载）并与工厂规则派工 Greedy EDD 基线对比（只读）。",
         "read_only": True,
         "annotations": {"readOnlyHint": True, "destructiveHint": False},
         "inputSchema": {
@@ -312,7 +382,11 @@ _MCP_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": ["object", "null"],
                     "description": "结构化排产附加约束（pm_windows, temp_banned_chambers, priority_boost_lots）",
                 },
-                "wip_scenario_id": {"type": "string", "default": "default", "description": "WIP 队列场景 ID"},
+                "wip_scenario_id": {
+                    "type": "string",
+                    "default": "default",
+                    "description": "WIP 负载场景 ID：default (20批) / peak_congestion (24批) / dual_chamber_down (双腔并发停机)",
+                },
             },
             "required": [],
         },
@@ -396,13 +470,22 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
         raise MCPInvalidParamsError("Tool 'arguments' must be a JSON object.")
     args = arguments or {}
     if name == "calc_blast_radius":
-        win_h = _parse_strict_int(args.get("window_hours"), "window_hours", 24, min_value=0, max_value=720)
+        raw_win = args.get("window_hours")
+        win_h: int | None = (
+            None
+            if raw_win is None
+            else _parse_strict_int(raw_win, "window_hours", 24, min_value=0, max_value=720)
+        )
+        raw_src = args.get("detection_source")
+        if raw_src is not None and not isinstance(raw_src, str):
+            raise MCPInvalidParamsError("Parameter 'detection_source' must be a string.")
         return calc_blast_radius(
             step_id=str(args.get("step_id") or ""),
             tool_id=str(args.get("tool_id") or ""),
             chamber_id=str(args.get("chamber_id") or ""),
             window_hours=win_h,
             lot_id=str(args.get("lot_id") or ""),
+            detection_source=str(raw_src or "auto"),
         )
     if name == "search_ocap_sop":
         top_k = _parse_strict_int(args.get("top_k"), "top_k", 3, min_value=1, max_value=20)
@@ -567,8 +650,9 @@ def get_fastmcp_app() -> Any:
                     step_id: str,
                     tool_id: str,
                     chamber_id: str,
-                    window_hours: int = 24,
+                    window_hours: int | None = None,
                     lot_id: str = "",
+                    detection_source: str = "auto",
                 ) -> dict[str, Any]:
                     return calc_blast_radius(
                         step_id=step_id,
@@ -576,6 +660,7 @@ def get_fastmcp_app() -> Any:
                         chamber_id=chamber_id,
                         window_hours=window_hours,
                         lot_id=lot_id,
+                        detection_source=detection_source,
                     )
 
                 @instance.tool()

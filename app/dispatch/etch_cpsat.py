@@ -17,6 +17,7 @@ def _get_cp_model() -> Any:
 
     return cp_model
 
+
 CHAMBER_IDS: list[str] = [
     "ETCH-01:CH-A",
     "ETCH-01:CH-B",
@@ -28,13 +29,20 @@ CHAMBER_IDS: list[str] = [
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CLUSTER_CONFIG_PATH = _REPO_ROOT / "config" / "etch_cluster_smt2020.json"
-_WIP_SCENARIOS_PATH = _REPO_ROOT / "data" / "wip_queues" / "etch_wip_scenarios.json"
+_CANONICAL_WIP_PATH = _REPO_ROOT / "config" / "etch_wip_scenarios.json"
+_LEGACY_WIP_SCENARIOS_PATH = _REPO_ROOT / "data" / "wip_queues" / "etch_wip_scenarios.json"
+_WIP_SCENARIOS_PATH = _CANONICAL_WIP_PATH if _CANONICAL_WIP_PATH.is_file() else _LEGACY_WIP_SCENARIOS_PATH
 
 _CACHE_LOCK = threading.Lock()
 _CLUSTER_CACHE: dict[str, Any] | None = None
 _WIP_CACHE: dict[str, Any] | None = None
 
 _PRIORITY_ORDER = {"SuperHot": 0, "Hot": 1, "Normal": 2}
+_DEFAULT_OHT_CFG: dict[str, int] = {
+    "same_chamber": 0,
+    "same_tool_swap": 5,
+    "cross_tool_oht": 10,
+}
 
 
 def load_etch_cluster_config() -> dict[str, Any]:
@@ -52,9 +60,38 @@ def load_wip_data() -> dict[str, Any]:
     if _WIP_CACHE is None:
         with _CACHE_LOCK:
             if _WIP_CACHE is None:
-                with _WIP_SCENARIOS_PATH.open("r", encoding="utf-8") as fh:
+                target_path = (
+                    _CANONICAL_WIP_PATH
+                    if _CANONICAL_WIP_PATH.is_file()
+                    else _LEGACY_WIP_SCENARIOS_PATH
+                )
+                with target_path.open("r", encoding="utf-8") as fh:
                     _WIP_CACHE = json.load(fh)
     return _WIP_CACHE
+
+
+def list_wip_scenarios() -> list[dict[str, Any]]:
+    """Return metadata for available 3-tier WIP load scenarios without importing OR-Tools."""
+    data = load_wip_data()
+    scenarios = data.get("scenarios") or {}
+    out: list[dict[str, Any]] = []
+    for sid, meta in scenarios.items():
+        if not isinstance(meta, dict):
+            continue
+        lots = meta.get("lots") or []
+        q_count = sum(1 for item in lots if item.get("q_time_limit_min") is not None)
+        out.append(
+            {
+                "scenario_id": str(meta.get("scenario_id") or sid),
+                "label": str(meta.get("label") or sid),
+                "description": str(meta.get("description") or ""),
+                "lot_count": int(meta.get("lot_count") or len(lots)),
+                "q_time_lot_count": q_count,
+                "concurrent_down_candidates": list(meta.get("concurrent_down_candidates") or []),
+                "concurrent_down_duration_min": int(meta.get("concurrent_down_duration_min") or 0),
+            }
+        )
+    return out
 
 
 def load_wip_scenario(wip_scenario_id: str = "default") -> list[dict[str, Any]]:
@@ -79,6 +116,21 @@ def normalize_chamber_id(raw: str | None) -> str | None:
     return text if text in CHAMBER_IDS else None
 
 
+def _oht_transfer_min(
+    initial_chamber: str | None,
+    target_chamber: str,
+    oht_cfg: dict[str, int] | None = None,
+) -> int:
+    cfg = oht_cfg or _DEFAULT_OHT_CFG
+    if not initial_chamber or initial_chamber == target_chamber:
+        return int(cfg.get("same_chamber", 0))
+    init_tool = initial_chamber.split(":", 1)[0]
+    tgt_tool = target_chamber.split(":", 1)[0]
+    if init_tool == tgt_tool:
+        return int(cfg.get("same_tool_swap", 5))
+    return int(cfg.get("cross_tool_oht", 10))
+
+
 def _boost_priority(priority: str) -> str:
     if priority == "Normal":
         return "Hot"
@@ -93,6 +145,8 @@ def _build_blocked_windows(
     pm_windows: list[dict[str, Any]],
     temp_banned_chambers: list[str],
     horizon_min: int,
+    secondary_quarantined_chamber: str | None = None,
+    secondary_down_duration_min: int = 0,
 ) -> list[dict[str, Any]]:
     blocked: list[dict[str, Any]] = []
     if quarantined_chamber and quarantined_chamber in CHAMBER_IDS and down_duration_min > 0:
@@ -105,6 +159,24 @@ def _build_blocked_windows(
                 "duration_min": end_d,
                 "kind": "quarantine",
                 "label": f"故障停腔检修 ({end_d}m)",
+            }
+        )
+
+    if (
+        secondary_quarantined_chamber
+        and secondary_quarantined_chamber in CHAMBER_IDS
+        and secondary_quarantined_chamber != quarantined_chamber
+        and secondary_down_duration_min > 0
+    ):
+        end_d2 = min(max(1, int(secondary_down_duration_min)), horizon_min)
+        blocked.append(
+            {
+                "chamber_id": secondary_quarantined_chamber,
+                "start_min": 0,
+                "end_min": end_d2,
+                "duration_min": end_d2,
+                "kind": "concurrent_down",
+                "label": f"并发故障停腔 ({end_d2}m)",
             }
         )
 
@@ -154,97 +226,194 @@ def _has_intervening_maintenance(
     return False
 
 
-def _simulate_baseline(
+def _earliest_chamber_slot(
+    ch_ready_t: int,
+    prev_rcp: str | None,
+    rcp: str,
+    dur: int,
+    earliest_arrival: int,
+    ch_blocks: list[dict[str, Any]],
+    setup_matrix: dict[str, dict[str, int]],
+) -> tuple[int, int]:
+    """Return earliest (start_min, setup_min) on a chamber honoring setup clean and blocked windows."""
+    setup_req = 0 if prev_rcp is None else int(setup_matrix[prev_rcp][rcp])
+    cand_start = max(ch_ready_t + setup_req, earliest_arrival)
+    if prev_rcp is not None and _has_intervening_maintenance(ch_blocks, ch_ready_t, cand_start):
+        setup_req = 0
+        cand_start = max(ch_ready_t, earliest_arrival)
+
+    shifted = True
+    while shifted:
+        shifted = False
+        eff_s = cand_start - setup_req
+        eff_e = cand_start + dur
+        for blk in ch_blocks:
+            b_s, b_e = blk["start_min"], blk["end_min"]
+            if eff_s < b_e and eff_e > b_s:
+                cand_start = max(b_e, earliest_arrival)
+                setup_req = 0
+                shifted = True
+                break
+    return cand_start, setup_req
+
+
+def _next_unblocked_time(ready_t: int, ch_blocks: list[dict[str, Any]]) -> int:
+    t = ready_t
+    changed = True
+    while changed:
+        changed = False
+        for blk in ch_blocks:
+            if blk["start_min"] <= t < blk["end_min"]:
+                t = blk["end_min"]
+                changed = True
+                break
+    return t
+
+
+def _simulate_greedy_edd_baseline(
     lots: list[dict[str, Any]],
+    eligible_by_lot: list[list[str]],
     blocked_windows: list[dict[str, Any]],
     setup_matrix: dict[str, dict[str, int]],
     priority_weights: dict[str, int],
-) -> tuple[list[dict[str, Any]], int, int]:
-    """Simulate static baseline: lots stay on initial_chamber and wait out quarantine/PM/ban windows."""
+    oht_cfg: dict[str, int],
+) -> dict[str, Any]:
+    """Event-driven industrial Greedy EDD rule-based fab dispatcher (myopic, zero lookahead)."""
     blocks_by_ch: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
     for blk in blocked_windows:
         blocks_by_ch[blk["chamber_id"]].append(blk)
     for ch in CHAMBER_IDS:
         blocks_by_ch[ch].sort(key=lambda b: (b["start_min"], b["end_min"]))
 
-    lots_by_ch: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
-    for lot in lots:
-        init_ch = lot["initial_chamber"]
-        lots_by_ch[init_ch].append(lot)
+    ch_ready: dict[str, int] = {ch: 0 for ch in CHAMBER_IDS}
+    ch_last_rcp: dict[str, str | None] = {ch: None for ch in CHAMBER_IDS}
+    remaining = set(range(len(lots)))
 
     baseline_bars: list[dict[str, Any]] = []
     weighted_tardiness = 0
     hot_lot_delay = 0
+    setup_clean_count = 0
+    q_time_violations = 0
+    q_time_scrap_wafers = 0
 
-    for ch in CHAMBER_IDS:
-        ch_lots = sorted(
-            lots_by_ch[ch],
-            key=lambda item: (_PRIORITY_ORDER.get(item["priority"], 2), item["due_min"], item["release_min"]),
+    while remaining:
+        ch_avail = {ch: _next_unblocked_time(ch_ready[ch], blocks_by_ch[ch]) for ch in CHAMBER_IDS}
+
+        # Determine earliest decision epoch across remaining lots & their eligible chambers
+        t_now = 10**9
+        for idx in remaining:
+            rel = int(lots[idx].get("release_min", 0))
+            eligs = eligible_by_lot[idx] or [lots[idx]["initial_chamber"]]
+            min_ch_t = min(ch_avail[ch] for ch in eligs)
+            epoch = max(rel, min_ch_t)
+            if epoch < t_now:
+                t_now = epoch
+
+        # Collect all currently released lots that have a free qualified chamber at t_now (or minimum epoch)
+        ready_candidates: list[int] = []
+        for idx in remaining:
+            rel = int(lots[idx].get("release_min", 0))
+            eligs = eligible_by_lot[idx] or [lots[idx]["initial_chamber"]]
+            if rel <= t_now and any(ch_avail[ch] <= t_now for ch in eligs):
+                ready_candidates.append(idx)
+        if not ready_candidates:
+            ready_candidates = list(remaining)
+
+        # Pure factory Priority + Earliest Due Date (EDD) selection among currently available lots
+        chosen_idx = min(
+            ready_candidates,
+            key=lambda i: (
+                _PRIORITY_ORDER.get(lots[i]["priority"], 2),
+                int(lots[i]["due_min"]),
+                int(lots[i].get("release_min", 0)),
+                lots[i]["lot_id"],
+            ),
         )
-        ch_blocks = blocks_by_ch[ch]
-        cursor = 0
-        prev_recipe: str | None = None
-        after_maint = False
+        lot = lots[chosen_idx]
+        rcp = lot["recipe_id"]
+        dur = int(lot["duration_min"])
+        rel = int(lot.get("release_min", 0))
+        due = int(lot["due_min"])
+        init_ch = lot["initial_chamber"]
+        eligs = eligible_by_lot[chosen_idx] or [init_ch]
 
-        for lot in ch_lots:
-            dur = int(lot["duration_min"])
-            rel = int(lot.get("release_min", 0))
-            rcp = lot["recipe_id"]
-            setup_req = 0 if (prev_recipe is None or after_maint) else int(setup_matrix[prev_recipe][rcp])
-            cand_setup_start = max(cursor, rel - setup_req if rel > setup_req else 0)
-            cand_start = max(cursor + setup_req, rel)
-
-            # Push past any overlapping blocked windows on this chamber
-            shifted = True
-            while shifted:
-                shifted = False
-                eff_interval_start = cand_start - setup_req
-                eff_interval_end = cand_start + dur
-                for blk in ch_blocks:
-                    b_s, b_e = blk["start_min"], blk["end_min"]
-                    if eff_interval_start < b_e and eff_interval_end > b_s:
-                        cand_start = max(b_e, rel)
-                        setup_req = 0  # Freshly cleaned/serviced after quarantine/PM window
-                        cand_setup_start = cand_start
-                        shifted = True
-                        break
-
-            cand_setup_start = cand_start - setup_req
-            end_min = cand_start + dur
-            due_min = int(lot["due_min"])
-            tard = max(0, end_min - due_min)
-            prio = lot["priority"]
-            is_hot = prio in {"SuperHot", "Hot"}
-            weighted_tardiness += int(priority_weights.get(prio, 1)) * tard
-            if is_hot:
-                hot_lot_delay += tard
-
-            baseline_bars.append(
-                {
-                    "lot_id": lot["lot_id"],
-                    "recipe_id": rcp,
-                    "priority": prio,
-                    "is_hot": is_hot,
-                    "chamber_id": ch,
-                    "initial_chamber": ch,
-                    "rerouted": False,
-                    "setup_min": setup_req,
-                    "setup_start_min": cand_setup_start,
-                    "start_min": cand_start,
-                    "end_min": end_min,
-                    "duration_min": dur,
-                    "due_min": due_min,
-                    "tardiness_min": tard,
-                    "is_late": tard > 0,
-                    "wafer_count": int(lot.get("wafer_count", 25)),
-                }
+        # Dispatch onto qualified chamber yielding earliest completion (tie-break by lower OHT / home chamber)
+        best_tuple: tuple[int, int, int, str, int, int] | None = None
+        for ch in eligs:
+            oht_m = _oht_transfer_min(init_ch, ch, oht_cfg)
+            c_s, st_req = _earliest_chamber_slot(
+                ch_ready_t=ch_ready[ch],
+                prev_rcp=ch_last_rcp[ch],
+                rcp=rcp,
+                dur=dur,
+                earliest_arrival=rel + oht_m,
+                ch_blocks=blocks_by_ch[ch],
+                setup_matrix=setup_matrix,
             )
-            cursor = end_min
-            prev_recipe = rcp
-            after_maint = False
+            c_e = c_s + dur
+            cand_key = (c_e, oht_m, 0 if ch == init_ch else 1, ch, c_s, st_req)
+            if best_tuple is None or cand_key[:4] < best_tuple[:4]:
+                best_tuple = cand_key
+
+        assert best_tuple is not None
+        end_min, oht_m, _, chosen_ch, start_min, setup_req = best_tuple
+        if setup_req > 0:
+            setup_clean_count += 1
+
+        tard = max(0, end_min - due)
+        prio = lot["priority"]
+        is_hot = prio in {"SuperHot", "Hot"}
+        wafer_count = int(lot.get("wafer_count", 25))
+        weighted_tardiness += int(priority_weights.get(prio, 1)) * tard
+        if is_hot:
+            hot_lot_delay += tard
+
+        raw_qlim = lot.get("q_time_limit_min")
+        q_limit = int(raw_qlim) if raw_qlim is not None else None
+        q_wait = max(0, start_min - rel)
+        q_violated = bool(q_limit is not None and q_wait > q_limit)
+        if q_violated:
+            q_time_violations += 1
+            q_time_scrap_wafers += wafer_count
+
+        baseline_bars.append(
+            {
+                "lot_id": lot["lot_id"],
+                "product": str(lot.get("product") or "N7_LOGIC_A"),
+                "recipe_id": rcp,
+                "priority": prio,
+                "is_hot": is_hot,
+                "chamber_id": chosen_ch,
+                "initial_chamber": init_ch,
+                "rerouted": chosen_ch != init_ch,
+                "oht_min": oht_m,
+                "setup_min": setup_req,
+                "setup_start_min": start_min - setup_req,
+                "start_min": start_min,
+                "end_min": end_min,
+                "duration_min": dur,
+                "due_min": due,
+                "tardiness_min": tard,
+                "is_late": tard > 0,
+                "q_time_limit_min": q_limit,
+                "q_time_wait_min": q_wait,
+                "q_time_violated": q_violated,
+                "wafer_count": wafer_count,
+            }
+        )
+        ch_ready[chosen_ch] = end_min
+        ch_last_rcp[chosen_ch] = rcp
+        remaining.remove(chosen_idx)
 
     baseline_bars.sort(key=lambda b: (b["chamber_id"], b["start_min"], b["lot_id"]))
-    return baseline_bars, weighted_tardiness, hot_lot_delay
+    return {
+        "bars": baseline_bars,
+        "weighted_tardiness": weighted_tardiness,
+        "hot_lot_delay": hot_lot_delay,
+        "setup_clean_count": setup_clean_count,
+        "q_time_violations": q_time_violations,
+        "q_time_scrap_wafers": q_time_scrap_wafers,
+    }
 
 
 def _diagnose_infeasibility(
@@ -254,7 +423,6 @@ def _diagnose_infeasibility(
     blocked_windows: list[dict[str, Any]],
     horizon_min: int,
 ) -> str:
-    # 1. Check zero eligible qualified chambers due to temp bans
     for lot in lots:
         rcp = lot["recipe_id"]
         qual_chs = [ch for ch in CHAMBER_IDS if qual_matrix.get(rcp, {}).get(ch, False)]
@@ -265,7 +433,6 @@ def _diagnose_infeasibility(
                 f"均已被列入临时禁派名单，受工艺资质硬矩阵限制无可用认证腔室。"
             )
 
-    # 2. Check recipe-level available capacity vs workload within horizon_min
     avail_by_ch: dict[str, int] = {}
     for ch in CHAMBER_IDS:
         if ch in banned_set:
@@ -314,13 +481,15 @@ def solve_etch_schedule(
     extra_constraints: dict[str, Any] | None = None,
     wip_scenario_id: str = "default",
 ) -> dict[str, Any]:
-    """Solve 6-chamber Etch dispatch with OR-Tools CP-SAT against static in-place queue baseline."""
+    """Solve 6-chamber LAM 9600 conductor Etch dispatch with OR-Tools CP-SAT vs industrial Greedy EDD baseline."""
     cluster_cfg = load_etch_cluster_config()
     horizon_min = int(cluster_cfg.get("horizon_min", 720))
     qual_matrix: dict[str, dict[str, bool]] = cluster_cfg["qualification_matrix"]
     setup_matrix: dict[str, dict[str, int]] = cluster_cfg["setup_matrix_min"]
     priority_weights: dict[str, int] = cluster_cfg["priority_weights"]
     reroute_penalty_scaled = int(cluster_cfg.get("reroute_penalty_scaled", 15))
+    setup_clean_penalty_scaled = int(cluster_cfg.get("setup_clean_penalty_scaled", 30))
+    oht_cfg: dict[str, int] = dict(cluster_cfg.get("oht_transfer_min") or _DEFAULT_OHT_CFG)
 
     norm_quarantined = normalize_chamber_id(quarantined_chamber)
     constraints_in = extra_constraints if isinstance(extra_constraints, dict) else {}
@@ -366,28 +535,27 @@ def solve_etch_schedule(
         "priority_boost_lots": priority_boost_lots,
     }
 
-    lots = load_wip_scenario(wip_scenario_id)
+    wip_data = load_wip_data()
+    scenarios = wip_data.get("scenarios", {})
+    resolved_wip_id = wip_scenario_id if wip_scenario_id in scenarios else "default"
+    scenario_meta = scenarios[resolved_wip_id]
+    wip_scenario_label = str(scenario_meta.get("label") or resolved_wip_id)
+
+    # Resolve secondary concurrent down chamber for dual_chamber_down stress tier
+    secondary_quarantined: str | None = None
+    concurrent_down_dur = int(scenario_meta.get("concurrent_down_duration_min") or 0)
+    if norm_quarantined and concurrent_down_dur > 0:
+        for cand_raw in scenario_meta.get("concurrent_down_candidates") or []:
+            cand = normalize_chamber_id(str(cand_raw))
+            if cand and cand != norm_quarantined and cand not in banned_set:
+                secondary_quarantined = cand
+                break
+
+    lots = copy.deepcopy(scenario_meta["lots"])
     for lot in lots:
         if lot["lot_id"].upper() in boost_set:
             lot["priority"] = _boost_priority(lot["priority"])
 
-    # Baseline uses quarantine + PM windows (lots wait on their initial_chamber until unblocked)
-    baseline_blocks = _build_blocked_windows(
-        quarantined_chamber=norm_quarantined,
-        down_duration_min=eff_down_min,
-        pm_windows=pm_windows,
-        temp_banned_chambers=temp_banned_chambers,
-        horizon_min=horizon_min,
-    )
-    baseline_bars, base_weighted_tard, base_hot_delay = _simulate_baseline(
-        lots=lots,
-        blocked_windows=baseline_blocks,
-        setup_matrix=setup_matrix,
-        priority_weights=priority_weights,
-    )
-
-    # Quick pre-check: if any lot has zero eligible chambers, immediately return INFEASIBLE
-    t_cpsat = time.perf_counter()
     eligible_by_lot: list[list[str]] = []
     for lot in lots:
         rcp = lot["recipe_id"]
@@ -398,28 +566,66 @@ def solve_etch_schedule(
         ]
         eligible_by_lot.append(elig)
 
+    baseline_blocks = _build_blocked_windows(
+        quarantined_chamber=norm_quarantined,
+        down_duration_min=eff_down_min,
+        pm_windows=pm_windows,
+        temp_banned_chambers=temp_banned_chambers,
+        horizon_min=horizon_min,
+        secondary_quarantined_chamber=secondary_quarantined,
+        secondary_down_duration_min=concurrent_down_dur,
+    )
+    baseline_res = _simulate_greedy_edd_baseline(
+        lots=lots,
+        eligible_by_lot=eligible_by_lot,
+        blocked_windows=baseline_blocks,
+        setup_matrix=setup_matrix,
+        priority_weights=priority_weights,
+        oht_cfg=oht_cfg,
+    )
+    baseline_bars = baseline_res["bars"]
+    base_weighted_tard = baseline_res["weighted_tardiness"]
+    base_hot_delay = baseline_res["hot_lot_delay"]
+    base_setup_cleans = baseline_res["setup_clean_count"]
+    base_q_viols = baseline_res["q_time_violations"]
+    base_q_scrap = baseline_res["q_time_scrap_wafers"]
+
+    # Quick pre-check: if any lot has zero eligible chambers, immediately return INFEASIBLE
+    t_cpsat = time.perf_counter()
     if any(len(elig) == 0 for elig in eligible_by_lot):
         elapsed_ms = round((time.perf_counter() - t_cpsat) * 1000.0, 2)
         reason = _diagnose_infeasibility(lots, qual_matrix, banned_set, baseline_blocks, horizon_min)
         return _build_infeasible_response(
             solve_time_ms=elapsed_ms,
             quarantined_chamber=norm_quarantined,
+            secondary_quarantined_chamber=secondary_quarantined,
             down_duration_min=eff_down_min,
             horizon_min=horizon_min,
+            wip_scenario_id=resolved_wip_id,
+            wip_scenario_label=wip_scenario_label,
             applied_constraints=applied_constraints,
             blocked_windows=baseline_blocks,
             baseline_bars=baseline_bars,
             base_weighted_tard=base_weighted_tard,
             base_hot_delay=base_hot_delay,
+            base_setup_cleans=base_setup_cleans,
+            base_q_viols=base_q_viols,
+            base_q_scrap=base_q_scrap,
             conflict_reason=reason,
         )
 
     # ---------------- Build OR-Tools CP-SAT Model ----------------
     cp_model = _get_cp_model()
-    # Compute exact lossless time-tick GCD (e.g. 5 min when all inputs are multiples of 5; 1 min otherwise)
-    gcd_candidates: list[int] = [horizon_min, eff_down_min]
+    gcd_candidates: list[int] = [horizon_min, eff_down_min, concurrent_down_dur]
+    for v in oht_cfg.values():
+        if int(v) > 0:
+            gcd_candidates.append(int(v))
     for lot in lots:
-        gcd_candidates.extend([int(lot["duration_min"]), int(lot.get("release_min", 0)), int(lot["due_min"])])
+        gcd_candidates.extend(
+            [int(lot["duration_min"]), int(lot.get("release_min", 0)), int(lot["due_min"])]
+        )
+        if lot.get("q_time_limit_min") is not None:
+            gcd_candidates.append(int(lot["q_time_limit_min"]))
     for blk in baseline_blocks:
         gcd_candidates.extend([int(blk["start_min"]), int(blk["end_min"]), int(blk["duration_min"])])
     for r_row in setup_matrix.values():
@@ -433,11 +639,10 @@ def solve_etch_schedule(
     model = cp_model.CpModel()
     num_lots = len(lots)
 
-    x_vars: dict[tuple[int, str], cp_model.IntVar] = {}
+    x_vars: dict[tuple[int, str], Any] = {}
     x_not_vars: dict[tuple[int, str], Any] = {}
-    chamber_intervals: dict[str, list[cp_model.IntervalVar]] = {ch: [] for ch in CHAMBER_IDS}
+    chamber_intervals: dict[str, list[Any]] = {ch: [] for ch in CHAMBER_IDS}
 
-    # Fixed blocked intervals (quarantine & PM windows) on non-banned chambers
     for b_idx, blk in enumerate(baseline_blocks):
         ch = blk["chamber_id"]
         if ch in banned_set:
@@ -448,37 +653,49 @@ def solve_etch_schedule(
             fixed_iv = model.NewFixedSizeIntervalVar(b_start, b_dur, f"blk_{b_idx}_{ch}")
             chamber_intervals[ch].append(fixed_iv)
 
-    start_vars: list[cp_model.IntVar] = []
-    tard_vars: list[cp_model.IntVar] = []
+    start_vars: list[Any] = []
+    tard_vars: list[Any] = []
+    q_viol_vars: dict[int, Any] = {}
+    q_exc_vars: dict[int, Any] = {}
+    q_deadline_ticks: dict[int, int] = {}
     dur_ticks_list: list[int] = []
     due_ticks_list: list[int] = []
     obj_terms: list[Any] = []
+    ch_rcp_assigns: dict[tuple[str, str], list[Any]] = {}
 
     for j, lot in enumerate(lots):
         dur = int(lot["duration_min"])
         rel = int(lot.get("release_min", 0))
         due = int(lot["due_min"])
+        rcp = lot["recipe_id"]
         prio = lot["priority"]
         w_prio = int(priority_weights.get(prio, 1))
         elig_chs = eligible_by_lot[j]
+        min_oht = min(_oht_transfer_min(lot["initial_chamber"], ch, oht_cfg) for ch in elig_chs)
 
-        if rel + dur > horizon_min:
+        if rel + min_oht + dur > horizon_min:
             elapsed_ms = round((time.perf_counter() - t_cpsat) * 1000.0, 2)
             return _build_infeasible_response(
                 solve_time_ms=elapsed_ms,
                 quarantined_chamber=norm_quarantined,
+                secondary_quarantined_chamber=secondary_quarantined,
                 down_duration_min=eff_down_min,
                 horizon_min=horizon_min,
+                wip_scenario_id=resolved_wip_id,
+                wip_scenario_label=wip_scenario_label,
                 applied_constraints=applied_constraints,
                 blocked_windows=baseline_blocks,
                 baseline_bars=baseline_bars,
                 base_weighted_tard=base_weighted_tard,
                 base_hot_delay=base_hot_delay,
-                conflict_reason=f"批次 {lot['lot_id']} 释放时间加加工时长超出 {horizon_min}m 视野。",
+                base_setup_cleans=base_setup_cleans,
+                base_q_viols=base_q_viols,
+                base_q_scrap=base_q_scrap,
+                conflict_reason=f"批次 {lot['lot_id']} 释放与 OHT 搬运叠加加工时长超出 {horizon_min}m 视野。",
             )
 
         d_t = dur // tick
-        r_t = rel // tick
+        r_t = (rel + min_oht) // tick
         due_t = due // tick
         dur_ticks_list.append(d_t)
         due_ticks_list.append(due_t)
@@ -486,7 +703,7 @@ def solve_etch_schedule(
         s_j = model.NewIntVar(r_t, h_ticks - d_t, f"start_{j}")
         start_vars.append(s_j)
 
-        assign_bools: list[cp_model.IntVar] = []
+        assign_bools: list[Any] = []
         for ch in elig_chs:
             x_jm = model.NewBoolVar(f"x_{j}_{ch}")
             iv_jm = model.NewOptionalFixedSizeIntervalVar(s_j, d_t, x_jm, f"iv_{j}_{ch}")
@@ -494,25 +711,58 @@ def solve_etch_schedule(
             x_not_vars[(j, ch)] = x_jm.Not()
             chamber_intervals[ch].append(iv_jm)
             assign_bools.append(x_jm)
+            ch_rcp_assigns.setdefault((ch, rcp), []).append(x_jm)
+
+            oht_m = _oht_transfer_min(lot["initial_chamber"], ch, oht_cfg)
+            arr_t = (rel + oht_m) // tick
+            if arr_t > r_t:
+                model.Add(s_j >= arr_t).OnlyEnforceIf(x_jm)
 
             if ch != lot["initial_chamber"]:
                 obj_terms.append(reroute_penalty_scaled * x_jm)
 
-        # Unique assignment (unqualified & banned chambers implicitly x_{j,m} = 0)
         model.AddExactlyOne(assign_bools)
 
         tard_j = model.NewIntVar(0, h_ticks, f"tard_{j}")
         model.Add(tard_j >= (s_j + d_t) - due_t)
         tard_vars.append(tard_j)
-        obj_terms.append((w_prio * 100 * tick) * tard_j)
+        obj_terms.append((w_prio * 25 * tick) * tard_j)
 
-    # Disjunctive NoOverlap on every chamber (lots + quarantine + PM windows)
+        # Big-M-free soft-penalty Q-Time constraint: strong scrap penalty prevents unnecessary Q-Time breaches
+        # while allowing graceful priority-preserving degradation under dual_chamber_down
+        raw_qlim = lot.get("q_time_limit_min")
+        if raw_qlim is not None:
+            q_lim = int(raw_qlim)
+            q_dl_t = (rel + q_lim) // tick
+            q_deadline_ticks[j] = q_dl_t
+            qv = model.NewBoolVar(f"qviol_{j}")
+            qe = model.NewIntVar(0, h_ticks, f"qexc_{j}")
+            model.Add(s_j <= q_dl_t).OnlyEnforceIf(qv.Not())
+            model.Add(s_j >= q_dl_t + 1).OnlyEnforceIf(qv)
+            model.Add(qe == 0).OnlyEnforceIf(qv.Not())
+            model.Add(qe >= s_j - q_dl_t)
+            q_viol_vars[j] = qv
+            q_exc_vars[j] = qe
+            obj_terms.append((25_000 * w_prio) * qv)
+            obj_terms.append((125 * w_prio * tick) * qe)
+
+    # Compact linear per-chamber recipe-diversity indicators (at most 18 booleans) to reward same-chemistry batching
+    use_rcp_vars: dict[tuple[str, str], Any] = {}
+    if setup_clean_penalty_scaled > 0:
+        for (ch, rcp), x_list in ch_rcp_assigns.items():
+            u_var = model.NewBoolVar(f"use_{ch}_{rcp}")
+            for x_jm in x_list:
+                model.AddImplication(x_jm, u_var)
+            use_rcp_vars[(ch, rcp)] = u_var
+            obj_terms.append(setup_clean_penalty_scaled * u_var)
+
+    # Disjunctive NoOverlap on every chamber (lots + quarantine + concurrent_down + PM windows)
     for ch in CHAMBER_IDS:
         if len(chamber_intervals[ch]) > 1:
             model.AddNoOverlap(chamber_intervals[ch])
 
-    # Compact sequence-dependent recipe setup clean constraints via shared co-assignment literal
-    pair_aux_vars: list[tuple[int, int, cp_model.IntVar, cp_model.IntVar]] = []
+    # Sequence-dependent Seasoning / chemistry setup feasibility constraints
+    pair_aux_vars: list[tuple[int, int, Any, Any]] = []
     for i in range(num_lots):
         rcp_i = lots[i]["recipe_id"]
         set_i = set(eligible_by_lot[i])
@@ -539,20 +789,27 @@ def solve_etch_schedule(
             model.Add(start_vars[j] + d_j + setup_ji <= start_vars[i]).OnlyEnforceIf([same_ij, ord_not])
             pair_aux_vars.append((i, j, same_ij, ord_ij))
 
-    # Fast greedy warm-start hint covering 100% of decision variables
-    ch_ready: dict[str, int] = {ch: 0 for ch in CHAMBER_IDS}
-    ch_last_rcp: dict[str, str | None] = {ch: None for ch in CHAMBER_IDS}
-    blocks_by_ch_hint: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
-    for blk in baseline_blocks:
-        blocks_by_ch_hint[blk["chamber_id"]].append(blk)
-    for ch in CHAMBER_IDS:
-        blocks_by_ch_hint[ch].sort(key=lambda b: b["start_min"])
-
+    # High-quality priority-first + Q-Time-aware + recipe-affinity warm-start hint (with lookahead)
     hint_ch_of: dict[int, str] = {}
     hint_s_of: dict[int, int] = {}
+
+    ch_ready_h: dict[str, int] = {ch: 0 for ch in CHAMBER_IDS}
+    ch_last_h: dict[str, str | None] = {ch: None for ch in CHAMBER_IDS}
+    blocks_by_ch_h: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
+    for blk in baseline_blocks:
+        blocks_by_ch_h[blk["chamber_id"]].append(blk)
+    for ch in CHAMBER_IDS:
+        blocks_by_ch_h[ch].sort(key=lambda b: b["start_min"])
+
     hint_order = sorted(
         range(num_lots),
-        key=lambda idx: (_PRIORITY_ORDER.get(lots[idx]["priority"], 2), int(lots[idx]["due_min"]), idx),
+        key=lambda idx: (
+            _PRIORITY_ORDER.get(lots[idx]["priority"], 2),
+            0 if lots[idx].get("q_time_limit_min") is not None else 1,
+            int(lots[idx]["due_min"]),
+            int(lots[idx].get("release_min", 0)),
+            idx,
+        ),
     )
     for j in hint_order:
         lot = lots[j]
@@ -565,38 +822,68 @@ def solve_etch_schedule(
         best_cost = 10**12
         best_s = rel
         for ch in eligible_by_lot[j]:
-            prev_r = ch_last_rcp[ch]
-            st_req = 0 if prev_r is None else int(setup_matrix[prev_r][rcp])
-            c_s = max(ch_ready[ch] + st_req, rel)
-            shifted = True
-            while shifted:
-                shifted = False
-                for blk in blocks_by_ch_hint[ch]:
-                    if (c_s - st_req) < blk["end_min"] and (c_s + dur) > blk["start_min"]:
-                        c_s = max(blk["end_min"], rel)
-                        st_req = 0
-                        shifted = True
-                        break
+            oht_m = _oht_transfer_min(lot["initial_chamber"], ch, oht_cfg)
+            c_s, st_req = _earliest_chamber_slot(
+                ch_ready_t=ch_ready_h[ch],
+                prev_rcp=ch_last_h[ch],
+                rcp=rcp,
+                dur=dur,
+                earliest_arrival=rel + oht_m,
+                ch_blocks=blocks_by_ch_h[ch],
+                setup_matrix=setup_matrix,
+            )
             c_e = c_s + dur
             if c_e > horizon_min:
                 continue
-            cost = (w_p * 100) * max(0, c_e - due) + (0 if ch == lot["initial_chamber"] else reroute_penalty_scaled) + c_e
+            q_pen = 0
+            if j in q_deadline_ticks:
+                exc_t = max(0, (c_s // tick) - q_deadline_ticks[j])
+                if exc_t > 0:
+                    q_pen = (25_000 * w_p) + (125 * w_p * tick * exc_t)
+            setup_pen = setup_clean_penalty_scaled if st_req > 0 else 0
+            cost = (
+                q_pen
+                + (w_p * 25) * max(0, c_e - due)
+                + setup_pen
+                + (0 if ch == lot["initial_chamber"] else reroute_penalty_scaled)
+                + c_e
+            )
             if cost < best_cost:
                 best_cost = cost
                 best_ch = ch
                 best_s = c_s
         if best_s + dur <= horizon_min:
-            s_tick = best_s // tick
             hint_ch_of[j] = best_ch
-            hint_s_of[j] = s_tick
+            hint_s_of[j] = best_s // tick
+            ch_ready_h[best_ch] = best_s + dur
+            ch_last_h[best_ch] = rcp
+
+    # Fallback to Greedy EDD hint only if priority-first failed to pack all lots within horizon
+    if len(hint_ch_of) < num_lots:
+        lot_id_to_idx = {lot["lot_id"]: idx for idx, lot in enumerate(lots)}
+        if all(
+            bar["end_min"] <= horizon_min and bar["chamber_id"] in eligible_by_lot[lot_id_to_idx[bar["lot_id"]]]
+            for bar in baseline_bars
+        ):
+            hint_ch_of = {lot_id_to_idx[b["lot_id"]]: b["chamber_id"] for b in baseline_bars}
+            hint_s_of = {lot_id_to_idx[b["lot_id"]]: b["start_min"] // tick for b in baseline_bars}
+
+    if len(hint_ch_of) == num_lots:
+        used_ch_rcp: set[tuple[str, str]] = set()
+        for j in range(num_lots):
+            s_tick = hint_s_of[j]
+            chosen_ch = hint_ch_of[j]
+            used_ch_rcp.add((chosen_ch, lots[j]["recipe_id"]))
             model.AddHint(start_vars[j], s_tick)
             model.AddHint(tard_vars[j], max(0, (s_tick + dur_ticks_list[j]) - due_ticks_list[j]))
             for ch in eligible_by_lot[j]:
-                model.AddHint(x_vars[(j, ch)], 1 if ch == best_ch else 0)
-            ch_ready[best_ch] = best_s + dur
-            ch_last_rcp[best_ch] = rcp
-
-    if len(hint_ch_of) == num_lots:
+                model.AddHint(x_vars[(j, ch)], 1 if ch == chosen_ch else 0)
+            if j in q_viol_vars:
+                exc_t = max(0, s_tick - q_deadline_ticks[j])
+                model.AddHint(q_exc_vars[j], exc_t)
+                model.AddHint(q_viol_vars[j], 1 if exc_t > 0 else 0)
+        for key, u_var in use_rcp_vars.items():
+            model.AddHint(u_var, 1 if key in used_ch_rcp else 0)
         for i, j, same_ij, ord_ij in pair_aux_vars:
             is_same = 1 if hint_ch_of[i] == hint_ch_of[j] else 0
             is_ord = 1 if (is_same and hint_s_of[i] <= hint_s_of[j]) else 0
@@ -607,7 +894,10 @@ def solve_etch_schedule(
 
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 2
-    solver.parameters.max_time_in_seconds = 1.5
+    solver.parameters.random_seed = 20261228
+    solver.parameters.max_time_in_seconds = 0.085
+    solver.parameters.relative_gap_limit = 0.03
+    solver.parameters.absolute_gap_limit = 600
     solver.parameters.cp_model_probing_level = 0
     solver.parameters.linearization_level = 0
 
@@ -619,19 +909,25 @@ def solve_etch_schedule(
         return _build_infeasible_response(
             solve_time_ms=solve_time_ms,
             quarantined_chamber=norm_quarantined,
+            secondary_quarantined_chamber=secondary_quarantined,
             down_duration_min=eff_down_min,
             horizon_min=horizon_min,
+            wip_scenario_id=resolved_wip_id,
+            wip_scenario_label=wip_scenario_label,
             applied_constraints=applied_constraints,
             blocked_windows=baseline_blocks,
             baseline_bars=baseline_bars,
             base_weighted_tard=base_weighted_tard,
             base_hot_delay=base_hot_delay,
+            base_setup_cleans=base_setup_cleans,
+            base_q_viols=base_q_viols,
+            base_q_scrap=base_q_scrap,
             conflict_reason=reason,
         )
 
     solver_status = "OPTIMAL" if status_code == cp_model.OPTIMAL else "FEASIBLE"
 
-    # Extract per-chamber schedules and compute exact setup clean intervals
+    # Extract per-chamber schedules with OHT-preserving left-shift compaction
     assigned_by_ch: dict[str, list[tuple[int, int, int]]] = {ch: [] for ch in CHAMBER_IDS}
     for j, lot in enumerate(lots):
         chosen_ch = eligible_by_lot[j][0]
@@ -651,9 +947,10 @@ def solve_etch_schedule(
     opt_weighted_tard = 0
     opt_hot_delay = 0
     setup_clean_count = 0
+    opt_q_viols = 0
+    opt_q_scrap = 0
 
     for ch in CHAMBER_IDS:
-        # Sort assigned lots on this chamber by solver start time (tie-break by priority & due_min)
         seq = sorted(
             assigned_by_ch[ch],
             key=lambda tup: (
@@ -674,48 +971,49 @@ def solve_etch_schedule(
             due = int(lot["due_min"])
             prio = lot["priority"]
             is_hot = prio in {"SuperHot", "Hot"}
+            init_ch = lot["initial_chamber"]
+            oht_m = _oht_transfer_min(init_ch, ch, oht_cfg)
+            earliest_arr = rel + oht_m
 
-            # Left-shift compaction preserving exact CP-SAT chamber assignment & lot ordering
-            setup_req = 0 if (idx_in_ch == 0 or prev_rcp is None) else int(setup_matrix[prev_rcp][rcp])
-            cand_start = max(cursor + setup_req, rel)
-            if idx_in_ch > 0 and _has_intervening_maintenance(ch_blocks, cursor, cand_start):
-                setup_req = 0
-                cand_start = max(cursor, rel)
-
-            shifted = True
-            while shifted:
-                shifted = False
-                eff_s = cand_start - setup_req
-                eff_e = cand_start + dur
-                for blk in ch_blocks:
-                    if eff_s < blk["end_min"] and eff_e > blk["start_min"]:
-                        cand_start = max(blk["end_min"], rel)
-                        setup_req = 0
-                        shifted = True
-                        break
-
-            s_val = cand_start
+            s_val, setup_min = _earliest_chamber_slot(
+                ch_ready_t=cursor,
+                prev_rcp=None if idx_in_ch == 0 else prev_rcp,
+                rcp=rcp,
+                dur=dur,
+                earliest_arrival=earliest_arr,
+                ch_blocks=ch_blocks,
+                setup_matrix=setup_matrix,
+            )
             e_val = s_val + dur
-            setup_min = setup_req
 
             if setup_min > 0:
                 setup_clean_count += 1
 
             tard = max(0, e_val - due)
+            wafer_count = int(lot.get("wafer_count", 25))
             opt_weighted_tard += int(priority_weights.get(prio, 1)) * tard
             if is_hot:
                 opt_hot_delay += tard
 
-            init_ch = lot["initial_chamber"]
+            raw_qlim = lot.get("q_time_limit_min")
+            q_limit = int(raw_qlim) if raw_qlim is not None else None
+            q_wait = max(0, s_val - rel)
+            q_violated = bool(q_limit is not None and q_wait > q_limit)
+            if q_violated:
+                opt_q_viols += 1
+                opt_q_scrap += wafer_count
+
             optimized_bars.append(
                 {
                     "lot_id": lot["lot_id"],
+                    "product": str(lot.get("product") or "N7_LOGIC_A"),
                     "recipe_id": rcp,
                     "priority": prio,
                     "is_hot": is_hot,
                     "chamber_id": ch,
                     "initial_chamber": init_ch,
                     "rerouted": ch != init_ch,
+                    "oht_min": oht_m,
                     "setup_min": setup_min,
                     "setup_start_min": s_val - setup_min,
                     "start_min": s_val,
@@ -724,7 +1022,10 @@ def solve_etch_schedule(
                     "due_min": due,
                     "tardiness_min": tard,
                     "is_late": tard > 0,
-                    "wafer_count": int(lot.get("wafer_count", 25)),
+                    "q_time_limit_min": q_limit,
+                    "q_time_wait_min": q_wait,
+                    "q_time_violated": q_violated,
+                    "wafer_count": wafer_count,
                 }
             )
             prev_rcp = rcp
@@ -739,12 +1040,22 @@ def solve_etch_schedule(
     else:
         hot_reduction_pct = 0.0
 
+    oht_rerouted_lots = sum(1 for b in optimized_bars if b["rerouted"])
+    avg_oht_min = round(
+        sum(int(b["oht_min"]) for b in optimized_bars) / max(1, len(optimized_bars)),
+        2,
+    )
+
     return {
         "ok": True,
         "evidence_id": "MCP:DISP-01",
         "solver_status": solver_status,
         "solve_time_ms": solve_time_ms,
+        "wip_scenario_id": resolved_wip_id,
+        "wip_scenario_label": wip_scenario_label,
+        "baseline_type": "greedy_edd",
         "quarantined_chamber": norm_quarantined,
+        "secondary_quarantined_chamber": secondary_quarantined,
         "down_duration_min": eff_down_min,
         "horizon_min": horizon_min,
         "applied_constraints": applied_constraints,
@@ -757,6 +1068,16 @@ def solve_etch_schedule(
             "hot_lot_saved_hours": hot_saved_hours,
             "hot_lot_delay_reduction_pct": hot_reduction_pct,
             "setup_clean_count": setup_clean_count,
+            "baseline_setup_clean_count": base_setup_cleans,
+            "setup_clean_saved": base_setup_cleans - setup_clean_count,
+            "baseline_q_time_violations": base_q_viols,
+            "optimized_q_time_violations": opt_q_viols,
+            "q_time_rescued_lots": max(0, base_q_viols - opt_q_viols),
+            "q_time_rescued_wafers": max(0, base_q_scrap - opt_q_scrap),
+            "baseline_q_time_scrap_wafers": base_q_scrap,
+            "optimized_q_time_scrap_wafers": opt_q_scrap,
+            "oht_rerouted_lots": oht_rerouted_lots,
+            "avg_oht_min": avg_oht_min,
         },
         "chambers": list(CHAMBER_IDS),
         "blocked_windows": baseline_blocks,
@@ -769,13 +1090,19 @@ def solve_etch_schedule(
 def _build_infeasible_response(
     solve_time_ms: float,
     quarantined_chamber: str | None,
+    secondary_quarantined_chamber: str | None,
     down_duration_min: int,
     horizon_min: int,
+    wip_scenario_id: str,
+    wip_scenario_label: str,
     applied_constraints: dict[str, Any],
     blocked_windows: list[dict[str, Any]],
     baseline_bars: list[dict[str, Any]],
     base_weighted_tard: int,
     base_hot_delay: int,
+    base_setup_cleans: int,
+    base_q_viols: int,
+    base_q_scrap: int,
     conflict_reason: str,
 ) -> dict[str, Any]:
     return {
@@ -783,7 +1110,11 @@ def _build_infeasible_response(
         "evidence_id": "MCP:DISP-01",
         "solver_status": "INFEASIBLE",
         "solve_time_ms": solve_time_ms,
+        "wip_scenario_id": wip_scenario_id,
+        "wip_scenario_label": wip_scenario_label,
+        "baseline_type": "greedy_edd",
         "quarantined_chamber": quarantined_chamber,
+        "secondary_quarantined_chamber": secondary_quarantined_chamber,
         "down_duration_min": down_duration_min,
         "horizon_min": horizon_min,
         "applied_constraints": applied_constraints,
@@ -796,6 +1127,16 @@ def _build_infeasible_response(
             "hot_lot_saved_hours": 0.0,
             "hot_lot_delay_reduction_pct": 0.0,
             "setup_clean_count": 0,
+            "baseline_setup_clean_count": base_setup_cleans,
+            "setup_clean_saved": 0,
+            "baseline_q_time_violations": base_q_viols,
+            "optimized_q_time_violations": base_q_viols,
+            "q_time_rescued_lots": 0,
+            "q_time_rescued_wafers": 0,
+            "baseline_q_time_scrap_wafers": base_q_scrap,
+            "optimized_q_time_scrap_wafers": base_q_scrap,
+            "oht_rerouted_lots": 0,
+            "avg_oht_min": 0.0,
         },
         "chambers": list(CHAMBER_IDS),
         "blocked_windows": blocked_windows,
