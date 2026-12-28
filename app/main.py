@@ -388,9 +388,11 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
             },
         )
 
-    is_sim_scenario = str(body.scenario_id or "").strip().upper().startswith("SIM-")
+    raw_scenario_id = str(body.scenario_id or "").strip()
+    is_sim_scenario = raw_scenario_id.upper().startswith("SIM-")
+    normalized_scenario_id = raw_scenario_id.upper() if is_sim_scenario else raw_scenario_id
     if is_sim_scenario:
-        sim_rec = store.get_sim_scenario(body.scenario_id.strip().upper())
+        sim_rec = store.get_sim_scenario(normalized_scenario_id)
         if sim_rec is None:
             raise HTTPException(
                 status_code=404,
@@ -399,6 +401,7 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
                     "reason": f"Simulation scenario '{body.scenario_id}' does not exist or was cleared.",
                 },
             )
+        normalized_scenario_id = str(sim_rec.get("sim_id") or normalized_scenario_id).strip().upper()
         effective_mode_override = "live" if body.custom_fixtures is None else body.transport_mode
         transport = resolve_transport(
             transport_mode=effective_mode_override,
@@ -411,7 +414,7 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
             custom_fixtures=body.custom_fixtures,
             settings=cfg,
         )
-        if transport.mode == "snapshot" and transport.get_scenario(body.scenario_id) is None:
+        if transport.mode == "snapshot" and transport.get_scenario(normalized_scenario_id) is None:
             raise HTTPException(
                 status_code=404,
                 detail={
@@ -422,7 +425,7 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
 
     async def _sse_generator() -> AsyncIterator[str]:
         async for ev in stream_supervisor_incident(
-            scenario_id=body.scenario_id,
+            scenario_id=normalized_scenario_id,
             transport_mode=transport.mode,
             question=safety["sanitized"],
             force_deep=body.force_deep,
@@ -564,6 +567,16 @@ async def update_incident_nl_constraints(
                 "code": "incident_already_finalized",
                 "hitl_status": rec.get("hitl_status"),
                 "reason": "该工单已完成签批或驳回，禁止继续修改排产约束。",
+            },
+        )
+
+    if rec.get("status") in {"escalated_human_council", "fast_pass_normal"}:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "constraint_edit_not_allowed",
+                "status": rec.get("status"),
+                "reason": "弃权升级人工会诊或 0-Token 正常快路径工单不存在待签批自动停腔排程提案，禁止追改排产约束。",
             },
         )
 

@@ -249,9 +249,16 @@ export default function App() {
   const historyFilterStateRef = useRef({ filter: "all", query: "" });
   const simGradeAbortRef = useRef(null);
   const simGradeSeqRef = useRef(0);
+  const wipPreviewAbortRef = useRef(null);
+  const actionSeqRef = useRef(0);
+  const activeIncidentIdRef = useRef(null);
   const timerRef = useRef(null);
   const transportModeRef = useRef(transportMode);
   const autoHydratedRef = useRef(false);
+
+  useEffect(() => {
+    activeIncidentIdRef.current = incidentId;
+  }, [incidentId]);
 
   useEffect(() => {
     transportModeRef.current = transportMode;
@@ -381,12 +388,14 @@ export default function App() {
   const refreshScenariosCatalog = useCallback(async () => {
     try {
       const r = await fetch(apiUrl("/api/supervisor/scenarios"));
-      if (!r.ok) return;
+      if (!r.ok) return null;
       const data = await r.json();
       const list = Array.isArray(data?.scenarios) ? data.scenarios : [];
       setScenarios(list);
+      return list;
     } catch {
       // ignore transient refresh failure
+      return null;
     }
   }, []);
 
@@ -597,11 +606,24 @@ export default function App() {
   useEffect(() => {
     return () => {
       stopElapsedTimer();
+      actionSeqRef.current += 1;
       if (streamAbortRef.current) streamAbortRef.current.abort();
       if (historyAbortRef.current) historyAbortRef.current.abort();
       if (historyListAbortRef.current) historyListAbortRef.current.abort();
       if (simGradeAbortRef.current) simGradeAbortRef.current.abort();
+      if (wipPreviewAbortRef.current) wipPreviewAbortRef.current.abort();
     };
+  }, []);
+
+  const invalidateInFlightActions = useCallback(() => {
+    actionSeqRef.current += 1;
+    if (wipPreviewAbortRef.current) {
+      wipPreviewAbortRef.current.abort();
+      wipPreviewAbortRef.current = null;
+    }
+    setWipPreviewBusy(false);
+    setConstraintBusy(false);
+    setApproveBusy(false);
   }, []);
 
   const resetWorkbenchForNewRun = () => {
@@ -723,6 +745,7 @@ export default function App() {
       historyAbortRef.current = null;
     }
     historyLoadSeqRef.current += 1;
+    invalidateInFlightActions();
 
     if (streamAbortRef.current) streamAbortRef.current.abort();
     const controller = new AbortController();
@@ -876,6 +899,7 @@ export default function App() {
     const controller = new AbortController();
     historyAbortRef.current = controller;
     const seq = ++historyLoadSeqRef.current;
+    invalidateInFlightActions();
 
     setActiveTab("workbench");
     if (!preserveFeedback) {
@@ -926,7 +950,9 @@ export default function App() {
   };
 
   const handleApplyConstraint = async (instructionText) => {
-    if (!incidentId || constraintBusy) return;
+    const targetIncId = incidentId;
+    if (!targetIncId || constraintBusy) return;
+    const reqSeq = ++actionSeqRef.current;
     setConstraintBusy(true);
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
@@ -934,7 +960,7 @@ export default function App() {
 
     try {
       const resp = await fetch(
-        apiUrl(`/api/supervisor/incidents/${encodeURIComponent(incidentId)}/constraints`),
+        apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}/constraints`),
         {
           method: "POST",
           headers: {
@@ -950,6 +976,7 @@ export default function App() {
       );
 
       const body = await resp.json().catch(() => ({}));
+      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
 
       if (resp.status === 422) {
         const detail =
@@ -1003,6 +1030,7 @@ export default function App() {
       );
       fetchTelemetryAndLists();
     } catch (err) {
+      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
       setConstraintViolation({
         status: 500,
         code: "network_error",
@@ -1010,14 +1038,24 @@ export default function App() {
         reason: String(err.message || err),
       });
     } finally {
-      setConstraintBusy(false);
+      if (actionSeqRef.current === reqSeq) {
+        setConstraintBusy(false);
+      }
     }
   };
 
   const handlePreviewWipScenario = async (targetTier) => {
+    const targetIncId = incidentId;
     if (!targetTier || streaming || constraintBusy || approveBusy || wipPreviewBusy) return;
     setWipScenarioId(targetTier);
     if (!schedule?.quarantined_chamber) return;
+    if (wipPreviewAbortRef.current) {
+      wipPreviewAbortRef.current.abort();
+      wipPreviewAbortRef.current = null;
+    }
+    const ctrl = new AbortController();
+    wipPreviewAbortRef.current = ctrl;
+    const reqSeq = ++actionSeqRef.current;
     setWipPreviewBusy(true);
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
@@ -1032,8 +1070,10 @@ export default function App() {
           extra_constraints: schedule.applied_constraints || null,
           wip_scenario_id: targetTier,
         }),
+        signal: ctrl.signal,
       });
       const body = await resp.json().catch(() => ({}));
+      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
       if (resp.ok && body.schedule) {
         setSchedule(body.schedule);
         setConstraintSuccessMsg(
@@ -1048,6 +1088,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (err?.name === "AbortError" || actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
       setConstraintViolation({
         status: 500,
         code: "network_error",
@@ -1055,18 +1096,25 @@ export default function App() {
         reason: String(err.message || err),
       });
     } finally {
-      setWipPreviewBusy(false);
+      if (wipPreviewAbortRef.current === ctrl) {
+        wipPreviewAbortRef.current = null;
+      }
+      if (actionSeqRef.current === reqSeq) {
+        setWipPreviewBusy(false);
+      }
     }
   };
 
   const handleApproveDecision = async ({ decision, reviewer_note, reject_category }) => {
-    if (!incidentId || approveBusy) return;
+    const targetIncId = incidentId;
+    if (!targetIncId || approveBusy) return;
+    const reqSeq = ++actionSeqRef.current;
     setApproveBusy(true);
     setApproveError("");
 
     try {
       const resp = await fetch(
-        apiUrl(`/api/supervisor/incidents/${encodeURIComponent(incidentId)}/approve`),
+        apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}/approve`),
         {
           method: "POST",
           headers: {
@@ -1083,6 +1131,7 @@ export default function App() {
       );
 
       const body = await resp.json().catch(() => ({}));
+      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
       if (!resp.ok) {
         if (resp.status === 409) {
           setApproveError("乐观锁版本不匹配 (409)，正在重新同步工单最新版本...");
@@ -1111,9 +1160,12 @@ export default function App() {
       }));
       fetchTelemetryAndLists();
     } catch (err) {
+      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
       setApproveError(String(err.message || err));
     } finally {
-      setApproveBusy(false);
+      if (actionSeqRef.current === reqSeq) {
+        setApproveBusy(false);
+      }
     }
   };
 
@@ -1571,7 +1623,8 @@ export default function App() {
               refreshScenariosCatalog();
               if (res?.sim_id) setSelectedScenarioId(res.sim_id);
             }}
-            onResetDone={() => {
+            onResetDone={async () => {
+              invalidateInFlightActions();
               if (simGradeAbortRef.current) {
                 simGradeAbortRef.current.abort();
                 simGradeAbortRef.current = null;
@@ -1580,7 +1633,29 @@ export default function App() {
               setSimGrade(null);
               setSimGradeError("");
               setSimGradeLoading(false);
-              refreshScenariosCatalog();
+
+              const viewingDeletedSim =
+                String(activeIncidentScenarioId || "").toUpperCase().startsWith("SIM-") &&
+                hitlStatus !== "approved" &&
+                hitlStatus !== "rejected";
+              if (viewingDeletedSim) {
+                resetWorkbenchForNewRun();
+                setStageMessage("");
+                setWorkbenchStage("welcome");
+                syncIncidentIdInUrl("");
+              }
+
+              const freshList = await refreshScenariosCatalog();
+              if (String(selectedScenarioId || "").toUpperCase().startsWith("SIM-") && Array.isArray(freshList) && freshList.length > 0) {
+                const fallback =
+                  freshList.find((s) => !s.is_simulated && s.featured && s.category?.startsWith("conflict_")) ||
+                  freshList.find((s) => !s.is_simulated && s.featured) ||
+                  freshList.find((s) => !s.is_simulated) ||
+                  freshList[0];
+                if (fallback?.scenario_id) {
+                  setSelectedScenarioId(fallback.scenario_id);
+                }
+              }
               fetchTelemetryAndLists(transportModeRef.current, false);
             }}
             onLaunchLiveConsultation={(sid) => {

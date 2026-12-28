@@ -480,7 +480,11 @@ async def inject_coupled_sim_scenario(
         }
         exp_cycle = ("l29", "l31", "l33")
         for idx, (ch_key, subsys, a_val, z_min, z_max) in enumerate(fdc_targets):
-            fdc_wid = f"sim_{slug}_{'conf' if subsys == 'normal' else 'root'}{idx if idx else ''}"
+            if eff_blind:
+                # Neutral blind-box wafer identifier (never reveals confounder/normal vs root fault before grading)
+                fdc_wid = f"sim_{slug}_w{idx + 1}"
+            else:
+                fdc_wid = f"sim_{slug}_{'conf' if subsys == 'normal' else 'root'}{idx if idx else ''}"
             fdc_payload: Dict[str, Any] = {
                 "wafer_id": fdc_wid,
                 "experiment": exp_cycle[(eff_seed + idx) % len(exp_cycle)],

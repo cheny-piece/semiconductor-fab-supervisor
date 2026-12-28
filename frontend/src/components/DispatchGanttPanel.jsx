@@ -611,7 +611,11 @@ export default function DispatchGanttPanel({
   const downHours = Math.max(1, Math.round(Number(schedule?.down_duration_min || 360) / 60));
 
   const isFinalized = hitlStatus === "approved" || hitlStatus === "rejected";
-  const canInteractHitl = Boolean(incidentId) && arbStatus !== "fast_pass_normal" && !isFinalized;
+  const isEscalated = arbStatus === "escalated_human_council";
+  const isFastPass = arbStatus === "fast_pass_normal";
+  const canApproveAndEditSchedule = Boolean(incidentId) && arbStatus === "resolved" && !isFinalized;
+  const canRejectForFlywheel = Boolean(incidentId) && !isFastPass && !isFinalized;
+  const canInteractHitl = canApproveAndEditSchedule;
 
   const handleChipClick = (chipText) => {
     setNlInput(chipText);
@@ -621,7 +625,7 @@ export default function DispatchGanttPanel({
   const handleSubmitConstraint = (e) => {
     e.preventDefault();
     const trimmed = nlInput.trim();
-    if (!trimmed || !incidentId || constraintBusy) return;
+    if (!trimmed || !incidentId || !canApproveAndEditSchedule || constraintBusy) return;
     onApplyConstraint(trimmed);
   };
 
@@ -662,9 +666,24 @@ export default function DispatchGanttPanel({
               待人工签批
             </span>
           )}
+          {isEscalated && !isFinalized && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40">
+              已弃权·人工会诊
+            </span>
+          )}
+          {isFastPass && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+              0-Token 已放行
+            </span>
+          )}
           {hitlStatus === "approved" && (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
               已签发 v{version}
+            </span>
+          )}
+          {hitlStatus === "rejected" && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+              已驳回归档
             </span>
           )}
         </div>
@@ -935,6 +954,10 @@ export default function DispatchGanttPanel({
                   placeholder={
                     canInteractHitl
                       ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
+                      : isEscalated
+                      ? "已诚实弃权升级人工会诊，无需排程改派..."
+                      : isFastPass
+                      ? "0-Token 正常批次无需排程改派..."
                       : "请先运行需排产签批的异常会诊工单..."
                   }
                   className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
@@ -1061,14 +1084,29 @@ export default function DispatchGanttPanel({
                     </div>
                   </div>
                 </div>
+              ) : isFastPass ? (
+                <div className="p-2.5 rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-950/35 text-emerald-900 dark:text-emerald-100 text-[11px] flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>0-Token 快路径已确认良率与物理通道正常，无需停腔改派或人工签批。</span>
+                </div>
               ) : (
                 <div className="space-y-2 pt-0.5">
+                  {isEscalated && (
+                    <div className="p-2 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 text-[11px] leading-relaxed">
+                      <strong>诚实弃权保护已生效：</strong>
+                      当前工单已升级人工专家委员会，严禁自动签发停腔或排程改派；若人工复核认为系统漏判，可点击下方「驳回并登记避坑案例」回写飞轮库。
+                    </div>
+                  )}
                   <input
                     type="text"
                     value={reviewerNote}
                     onChange={(e) => setReviewerNote(e.target.value)}
-                    disabled={!canInteractHitl || approveBusy}
-                    placeholder="签批备注（可选，如：首件 Qual Wafer 复测合格后恢复）"
+                    disabled={!canRejectForFlywheel || approveBusy}
+                    placeholder={
+                      isEscalated
+                        ? "驳回/避坑备注（可选，说明人工专家复核发现的真实根因）"
+                        : "签批备注（可选，如：首件 Qual Wafer 复测合格后恢复）"
+                    }
                     className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200 disabled:opacity-50"
                   />
 
@@ -1088,7 +1126,7 @@ export default function DispatchGanttPanel({
                       </select>
                       <button
                         type="button"
-                        disabled={!canInteractHitl || approveBusy}
+                        disabled={!canRejectForFlywheel || approveBusy}
                         onClick={() =>
                           onApproveDecision({
                             decision: "rejected",
@@ -1106,7 +1144,12 @@ export default function DispatchGanttPanel({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={!canInteractHitl || approveBusy}
+                      disabled={!canApproveAndEditSchedule || approveBusy}
+                      title={
+                        isEscalated
+                          ? "弃权升级人工专家会诊工单禁止自动签发停腔/改派"
+                          : undefined
+                      }
                       onClick={() =>
                         onApproveDecision({
                           decision: "approved",
@@ -1117,12 +1160,14 @@ export default function DispatchGanttPanel({
                       className="py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 transition"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">批准签发围堵与改派单</span>
+                      <span className="truncate">
+                        {isEscalated ? "弃权工单禁止自动签发" : "批准签发围堵与改派单"}
+                      </span>
                     </button>
 
                     <button
                       type="button"
-                      disabled={!canInteractHitl || approveBusy}
+                      disabled={!canRejectForFlywheel || approveBusy}
                       onClick={() => setShowRejectPanel((v) => !v)}
                       className="py-2 px-2.5 rounded-lg border border-rose-300 dark:border-rose-500/50 bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition"
                     >
