@@ -10,7 +10,7 @@
 flowchart TB
   UI["React + Vite + Tailwind 五域统一 SPA (/fab/)<br/>总控仲裁 · YMS 良率台 · FDC 波形台 · 三合一知识与案例中心 · 协议与评测看板"]
   BFF["轻量白名单 BFF 反向代理 (/api/yms/* & /api/fdc/*)<br/>RBAC 写门禁 · 4MB 载荷上限 · 连接池复用 · SSE 透传与波形清洗"]
-  SUP["Fab Supervisor 总控状态机 (LangGraph + SQLite WAL)<br/>确定性冲突检测 · 有界1轮反查 · 物理证据加权裁决 · 乐观锁 Interrupt/Resume"]
+  SUP["Fab Supervisor 总控状态机 (LangGraph + SQLite WAL)<br/>确定性冲突检测 · 有界1轮反查 · 物理证据加权裁决 · 事务终态守卫与存储治理"]
 
   subgraph A2A_Layer["轻量 A2A 智能体委托层 (LiveHTTP + SnapshotReplay 双传输)"]
     YMS["YMS 良率归因 Agent (:8002/a2a)<br/>[只读诊断] ONNX+VLM · Fisher/BH-FDR<br/>二轮排除混杂机台 + DuckDB WAT/PM 下钻"]
@@ -47,15 +47,16 @@ flowchart TB
    - 确定性工具层暴露标准 MCP JSON-RPC 2.0（`POST /api/mcp/rpc`，兼容 Python 3.9/3.11），读写物理隔离；写工具 `commit_disposition_order` 强制校验服务端单次 `approval_token` 与乐观锁 `expected_version`。
 3. **确定性跨 Agent 冲突检测 + 有界 1 轮反查 + 物理证伪防误停**：
    - 规则引擎前置识别三类真实工业冲突：`CONFLICT_A_CONFOUNDER`（路由混杂假阳性）、`CONFLICT_B_SUBTHRESHOLD`（默认 5.5σ 漏检亚阈值早期漂移）、`CONFLICT_C_COMPOSITE`（`Edge-Ring + Scratch` 复合双源叠加）。
-   - 物理加权打分 $C_{\text{joint}}$ 对 FDC 二轮仍确认平稳正常的腔室施加 $P_{\text{contradict}} = 0.35$ 证伪惩罚；非刻蚀根因绝不误停刻蚀腔室；置信度 `< 0.65` 或 FDC 断连时诚实弃权升级人工专家会诊。
+   - 物理加权打分 $C_{\text{joint}}$ 对 FDC 二轮仍确认平稳正常的腔室施加 $P_{\text{contradict}} = 0.35$ 证伪惩罚；非刻蚀根因绝不误停刻蚀腔室；置信度 `< 0.65` 或 FDC 断连时诚实弃权升级人工专家会诊；后端 `verifier.py` 源头清洗全部用户可见摘要中的内部枚举码，杜绝英文枚举泄露。
 4. **`OR-Tools` CP-SAT 全导体刻蚀 6 腔室重排（vs Greedy EDD）+ 自然语言约束硬拦截**：
    - 基于确定性工业账本生成器（`scripts/generate_fab_ledger.py`, `seed=20261228`）对齐 YMS 全产线 18 腔室与产品命名，完整建模 LAM 9600 全导体配方资质矩阵（`RCP_ETCH_GATE/METAL/SI/BARC`）、故障/并发双停腔窗、PM 定检窗、Seasoning 换线清腔耗时（`0~25m`）、OHT 跨机搬运（`0/5/10m`）与柔性惩罚 Q-Time 窗口；与事件驱动 **Greedy EDD** 工厂规则基线对比并支持 `常规 20 批 / 高峰爆仓 24 批 / 双腔并发停机` 三档只读压测预览，100% 硬拦截强派未认证腔室、绕过 HITL 或全厂停机指令。
-5. **全链路防幻觉校验、RBAC 与 HITL 飞轮**：
+5. **全链路防幻觉校验、2GB 长时稳态防线与 HITL 飞轮**：
    - 跨 Agent 命名空间 `cited_evidence_ids`（`YMS:*` / `FDC:*` / `MCP:*` / `OCAP:*`）与实体落地性双重强校验，失败最多 `<= 1` 次有界 Reflection 并可确定性降级。
-   - 服务端三级 RBAC（`viewer` / `approver` / `admin`）、`DEMO_PROTECT_DELETE=1` 演示保护、不可变 `audit_events` 审计表与原子每日配额熔断；人工驳回工单自动生成 `PITFALL-*` 警示并导出 `/api/evals/bad-cases.jsonl` 回流后续会诊。
-6. **五域统一单页应用 + 轻量化双传输部署（零重型深度学习运行时驻留）**：
-   - 将 **总控仲裁 / YMS 良率台 / FDC 波形台 / 三合一知识与案例中心 / 协议与评测看板** 收编至 `/fab/` 单一 SPA（`React.lazy` 按需分包 + Keep-Alive 状态保活 + 全局上下文条联动），通过严格白名单轻量 BFF（RBAC 写门禁 + 4MB 载荷上限 + Keep-Alive 连接池 + 波形数据清洗）安全反代 `:8002` 与 `:8001`。
-   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态内存 **`31.00 MB`**，ECS 线上五域遍历后 systemd `cgroup MemoryCurrent` 约 `66 MB`（进程映射 `VmRSS` 约 `92 MB`，`/health` 与 `/api/observability` 双口径透明上报，均远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）。
+   - 服务端三级 RBAC（`viewer` / `approver` / `admin`）、主服务与 BFF 统一 `4 MiB` 流式 JSON 载荷防 OOM 上限（`HTTP 413`）、SQLite `BEGIN IMMEDIATE` 事务内终态双校验（`HTTP 409` 防 TOCTOU）、`DEMO_PROTECT_DELETE=1` 演示保护、不可变 `audit_events` 审计表与原子每日配额熔断；`/api/observability` 透出 SQLite 存储水位并提供 `POST /api/admin/storage/prune` 受控历史裁剪（永久保护已签批与避坑案例）；人工驳回工单自动生成 `PITFALL-*` 警示并支持隔离沙箱自检（`POST /api/evals/flywheel-verify`）与 `/api/evals/bad-cases.jsonl` 导出。
+6. **五域统一单页应用、耦合数字孪生盲测实验台与轻量化部署**：
+   - 将 **总控仲裁 / YMS 良率台 / FDC 波形台 / 三合一知识与案例中心 / 协议与评测看板** 收编至 `/fab/` 单一 SPA（`React.lazy` 按需分包 + Keep-Alive 状态保活 + 全局上下文条原位回溯 + `?incident_id=` URL 深链同步与一键复制分享 + `/api/supervisor/incidents` 服务端多维筛选），通过严格白名单轻量 BFF（RBAC 写门禁 + `4 MiB` 载荷上限 + Keep-Alive 连接池 + 波形数据清洗）安全反代 `:8002` 与 `:8001`。
+   - 内置 **三服务耦合数字孪生故障注入与盲测实验台**（`/api/sim/*`，详见 [`docs/data_provenance.md`](docs/data_provenance.md)）：基于 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范正向生成跨库盲测工单（支持随机盲盒封口、事件循环级 Keep-Alive 连接池、部分失败自动补偿清理及沙箱作用域隔离重置 `DELETE /api/sim/reset`），强制走 `Live` 联调盲破案后再开封真值自动化对账。
+   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态内存 **`31.00 MB`**，ECS 线上五域遍历后 systemd `cgroup MemoryCurrent` 约 `66~70 MB`（进程映射 `VmRSS` 约 `92~94 MB`，`/health` 与 `/api/observability` 双口径透明上报，均远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）。
 
 ---
 
@@ -99,7 +100,7 @@ python -m venv .venv
 cd frontend; npm install; npm run build; cd ..
 .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8003
 ```
-访问 **`http://127.0.0.1:8003`** 即可使用五域统一 SPA（方案 A 顶部 5 步活体因果主轴 + 宽屏聚焦舞台、YMS/FDC 专家台、知识与案例中心及协议与评测看板）。
+访问 **`http://127.0.0.1:8003`** 即可使用五域统一 SPA（方案 A 顶部 **3 步 1:1 活体因果主轴** `① 异常触发 → ② 破案锁定 → ③ 止损方案与签批` + 零点击首屏预加载 + 宽屏聚焦舞台、耦合数字孪生盲测注入器、YMS/FDC 专家台、知识与案例中心及协议与评测看板）。
 
 ### 2. 三服务全链路 `live` 实时联调模式（`:8001 + :8002 + :8003`）
 1. 启动 `semiconductor-fdc-agent`（端口 `8001`，已挂载 `app/a2a_router.py`）；
@@ -111,7 +112,7 @@ cd frontend; npm install; npm run build; cd ..
 docker compose up -d --build
 ```
 
-### 4. 运行全部回归测试（160 项）、四维评测与飞轮回放
+### 4. 运行全部回归测试（189 项）、四维评测与飞轮回放
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m scripts.run_all_evals --sync-config

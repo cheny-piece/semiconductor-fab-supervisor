@@ -33,6 +33,7 @@ from app.config import (
 from app.db.sqlite_store import (
     IncidentAlreadyFinalizedError,
     OptimisticLockError,
+    VALID_INCIDENT_STATUS_FILTERS,
     get_sqlite_store,
 )
 from app.security import (
@@ -450,11 +451,61 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
 async def list_incidents(
     limit: int = Query(default=50, ge=1, le=200),
     summary: bool = Query(default=False),
+    status: Optional[str] = Query(default=None, max_length=40),
+    scenario_id: Optional[str] = Query(default=None, max_length=64),
+    is_simulated: Optional[bool] = Query(default=None),
+    q: Optional[str] = Query(default=None, max_length=64),
 ) -> Dict[str, Any]:
+    norm_status: Optional[str] = None
+    raw_status = (status or "").strip().lower()
+    if raw_status and raw_status != "all":
+        if raw_status not in VALID_INCIDENT_STATUS_FILTERS:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "invalid_status_filter",
+                    "allowed": sorted(VALID_INCIDENT_STATUS_FILTERS),
+                    "reason": f"不支持的工单状态过滤值 '{status}'，允许值：{', '.join(sorted(VALID_INCIDENT_STATUS_FILTERS))}",
+                },
+            )
+        norm_status = raw_status
+
+    norm_scenario = (scenario_id or "").strip().upper() or None
+    norm_q = (q or "").strip() or None
+
     store = get_sqlite_store()
+    total_matched = store.count_incidents(
+        status=norm_status,
+        scenario_id=norm_scenario,
+        is_simulated=is_simulated,
+        q=norm_q,
+    )
     if summary:
-        return {"incidents": store.list_incidents_summary(limit=limit)}
-    return {"incidents": store.list_incidents(limit=limit)}
+        items = store.list_incidents_summary(
+            limit=limit,
+            status=norm_status,
+            scenario_id=norm_scenario,
+            is_simulated=is_simulated,
+            q=norm_q,
+        )
+    else:
+        items = store.list_incidents(
+            limit=limit,
+            status=norm_status,
+            scenario_id=norm_scenario,
+            is_simulated=is_simulated,
+            q=norm_q,
+        )
+    return {
+        "incidents": items,
+        "total_matched": total_matched,
+        "filters": {
+            "status": norm_status,
+            "scenario_id": norm_scenario,
+            "is_simulated": is_simulated,
+            "q": norm_q,
+        },
+    }
 
 
 @app.get("/api/supervisor/incidents/{incident_id}")

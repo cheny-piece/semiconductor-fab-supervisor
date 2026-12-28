@@ -14,6 +14,22 @@ from app.config import get_settings
 
 
 FINALIZED_HITL_STATUSES = frozenset({"approved", "rejected"})
+VALID_INCIDENT_STATUS_FILTERS = frozenset(
+    {
+        "awaiting_hitl",
+        "pending",
+        "approved",
+        "rejected",
+        "fast_pass_normal",
+        "escalated_human_council",
+        "running",
+    }
+)
+
+
+def _escape_sql_like(raw: str) -> str:
+    """Escape SQL LIKE wildcard characters so user input is treated literally."""
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class OptimisticLockError(Exception):
@@ -403,35 +419,139 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
-    def list_incidents(self, limit: int = 50) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _build_incident_filter_clause(
+        *,
+        status: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        is_simulated: Optional[bool] = None,
+        q: Optional[str] = None,
+    ) -> tuple[str, List[Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+
+        norm_status = str(status or "").strip().lower()
+        if norm_status and norm_status != "all":
+            if norm_status in {"awaiting_hitl", "pending"}:
+                clauses.append("hitl_status NOT IN ('approved', 'rejected') AND status IN ('awaiting_hitl', 'resolved')")
+            elif norm_status == "approved":
+                clauses.append("hitl_status = 'approved'")
+            elif norm_status == "rejected":
+                clauses.append("hitl_status = 'rejected'")
+            elif norm_status in {"fast_pass_normal", "escalated_human_council", "running"}:
+                clauses.append("status = ?")
+                params.append(norm_status)
+            else:
+                raise ValueError(f"Unsupported incident status filter: {norm_status}")
+
+        norm_scen = str(scenario_id or "").strip().upper()
+        if norm_scen:
+            clauses.append("UPPER(COALESCE(scenario_id, '')) = ?")
+            params.append(norm_scen)
+
+        if is_simulated is True:
+            clauses.append("(COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')")
+        elif is_simulated is False:
+            clauses.append("(COALESCE(is_simulated, 0) = 0 AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%')")
+
+        norm_q = str(q or "").strip()
+        if norm_q:
+            like_pat = f"%{_escape_sql_like(norm_q.upper())}%"
+            clauses.append(
+                "(UPPER(COALESCE(incident_id, '')) LIKE ? ESCAPE '\\' "
+                "OR UPPER(COALESCE(scenario_id, '')) LIKE ? ESCAPE '\\' "
+                "OR UPPER(COALESCE(lot_id, '')) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([like_pat, like_pat, like_pat])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
+    def count_incidents(
+        self,
+        *,
+        status: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        is_simulated: Optional[bool] = None,
+        q: Optional[str] = None,
+    ) -> int:
+        where_sql, params = self._build_incident_filter_clause(
+            status=status,
+            scenario_id=scenario_id,
+            is_simulated=is_simulated,
+            q=q,
+        )
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM incidents {where_sql};",
+                    tuple(params),
+                ).fetchone()
+                return int(row["cnt"] or 0) if row else 0
+            finally:
+                conn.close()
+
+    def list_incidents(
+        self,
+        limit: int = 50,
+        *,
+        status: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        is_simulated: Optional[bool] = None,
+        q: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        where_sql, params = self._build_incident_filter_clause(
+            status=status,
+            scenario_id=scenario_id,
+            is_simulated=is_simulated,
+            q=q,
+        )
+        safe_limit = max(1, min(int(limit), 200))
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT * FROM incidents ORDER BY created_at DESC, rowid DESC LIMIT ?;",
-                    (max(1, min(int(limit), 200)),),
+                    f"SELECT * FROM incidents {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT ?;",
+                    (*params, safe_limit),
                 ).fetchall()
                 return [self._row_to_incident(r) for r in rows]
             finally:
                 conn.close()
 
-    def list_incidents_summary(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_incidents_summary(
+        self,
+        limit: int = 50,
+        *,
+        status: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        is_simulated: Optional[bool] = None,
+        q: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """Lightweight sidebar listing avoiding heavy JSON blob deserialization (swimlane/schedule/arbitration)."""
+        where_sql, params = self._build_incident_filter_clause(
+            status=status,
+            scenario_id=scenario_id,
+            is_simulated=is_simulated,
+            q=q,
+        )
+        safe_limit = max(1, min(int(limit), 200))
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
                            transport_mode, version, status, hitl_status, conflict_type,
                            reverify_rounds, joint_confidence, quarantined_chamber,
-                           wip_scenario_id, detection_source, constraint_edit_count,
-                           latency_ms, trace_id, created_at, updated_at
+                           wip_scenario_id, detection_source, is_simulated,
+                           constraint_edit_count, latency_ms, trace_id, created_at, updated_at
                     FROM incidents
+                    {where_sql}
                     ORDER BY created_at DESC, rowid DESC
                     LIMIT ?;
                     """,
-                    (max(1, min(int(limit), 200)),),
+                    (*params, safe_limit),
                 ).fetchall()
                 return [
                     {
@@ -450,6 +570,11 @@ class SQLiteSupervisorStore:
                         "quarantined_chamber": r["quarantined_chamber"],
                         "wip_scenario_id": str(r["wip_scenario_id"] or "default"),
                         "detection_source": str(r["detection_source"] or "auto"),
+                        "is_simulated": (
+                            bool(int(r["is_simulated"]))
+                            if r["is_simulated"] is not None
+                            else str(r["scenario_id"] or "").upper().startswith("SIM-")
+                        ),
                         "constraint_edit_count": int(r["constraint_edit_count"]),
                         "latency_ms": float(r["latency_ms"]),
                         "trace_id": r["trace_id"],

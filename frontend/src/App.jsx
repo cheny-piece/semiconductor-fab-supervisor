@@ -192,6 +192,12 @@ export default function App() {
   const [selectedScenarioId, setSelectedScenarioId] = useState("");
   const [forceDeep, setForceDeep] = useState(false);
   const [incidents, setIncidents] = useState([]);
+  const [historyFilter, setHistoryFilter] = useState("all");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [filteredIncidents, setFilteredIncidents] = useState(null);
+  const [filteredIncidentsTotal, setFilteredIncidentsTotal] = useState(null);
+  const [historyFilterLoading, setHistoryFilterLoading] = useState(false);
+  const [historyFilterError, setHistoryFilterError] = useState("");
   const [refreshingTelemetry, setRefreshingTelemetry] = useState(false);
 
   // Active Consultation State
@@ -235,6 +241,9 @@ export default function App() {
   const streamAbortRef = useRef(null);
   const historyAbortRef = useRef(null);
   const historyLoadSeqRef = useRef(0);
+  const historyListAbortRef = useRef(null);
+  const historyListSeqRef = useRef(0);
+  const historyFilterStateRef = useRef({ filter: "all", query: "" });
   const simGradeAbortRef = useRef(null);
   const simGradeSeqRef = useRef(0);
   const timerRef = useRef(null);
@@ -251,6 +260,86 @@ export default function App() {
     else root.classList.remove("dark");
     writeSharedTheme(theme);
   }, [theme, isDark]);
+
+  const fetchFilteredHistoryIncidents = useCallback(async (nextFilter, nextQuery) => {
+    const f = String(nextFilter || "all").trim().toLowerCase() || "all";
+    const q = String(nextQuery || "").trim();
+    historyFilterStateRef.current = { filter: f, query: q };
+
+    if (historyListAbortRef.current) {
+      historyListAbortRef.current.abort();
+      historyListAbortRef.current = null;
+    }
+    const seq = ++historyListSeqRef.current;
+
+    if (f === "all" && !q) {
+      setFilteredIncidents(null);
+      setFilteredIncidentsTotal(null);
+      setHistoryFilterError("");
+      setHistoryFilterLoading(false);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    historyListAbortRef.current = ctrl;
+    setHistoryFilterLoading(true);
+    setHistoryFilterError("");
+    try {
+      const qs = new URLSearchParams({ summary: "true", limit: "30" });
+      if (f === "sim") {
+        qs.set("is_simulated", "true");
+      } else if (f !== "all") {
+        qs.set("status", f);
+      }
+      if (q) {
+        qs.set("q", q);
+      }
+      const resp = await fetch(apiUrl(`/api/supervisor/incidents?${qs.toString()}`), {
+        signal: ctrl.signal,
+      });
+      if (historyListSeqRef.current !== seq) return;
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => "");
+        if (historyListSeqRef.current !== seq) return;
+        setHistoryFilterError(`历史工单筛选失败（${extractReadableError(raw, resp.status)}）`);
+        return;
+      }
+      const data = await resp.json();
+      if (historyListSeqRef.current !== seq) return;
+      const list = Array.isArray(data?.incidents) ? data.incidents : [];
+      setFilteredIncidents(list);
+      setFilteredIncidentsTotal(typeof data?.total_matched === "number" ? data.total_matched : list.length);
+      setHistoryFilterError("");
+    } catch (err) {
+      if (err?.name === "AbortError" || historyListSeqRef.current !== seq) return;
+      setHistoryFilterError(`历史工单筛选请求中断：${err?.message || "网络异常"}`);
+    } finally {
+      if (historyListAbortRef.current === ctrl) {
+        historyListAbortRef.current = null;
+      }
+      if (historyListSeqRef.current === seq) {
+        setHistoryFilterLoading(false);
+      }
+    }
+  }, []);
+
+  const handleHistoryFilterChange = useCallback(
+    (nextFilter) => {
+      const f = String(nextFilter || "all");
+      setHistoryFilter(f);
+      fetchFilteredHistoryIncidents(f, historyFilterStateRef.current.query);
+    },
+    [fetchFilteredHistoryIncidents]
+  );
+
+  const handleHistoryQueryChange = useCallback(
+    (nextQuery) => {
+      const q = String(nextQuery ?? "");
+      setHistoryQuery(q);
+      fetchFilteredHistoryIncidents(historyFilterStateRef.current.filter, q);
+    },
+    [fetchFilteredHistoryIncidents]
+  );
 
   const fetchTelemetryAndLists = useCallback(async (modeOverride, forceProbe = false) => {
     const effectiveMode =
@@ -276,11 +365,15 @@ export default function App() {
       const incList = incRes && Array.isArray(incRes.incidents) ? incRes.incidents : [];
       if (incRes && Array.isArray(incRes.incidents)) setIncidents(incList);
       if (obsRes) setObservability(obsRes);
+      const { filter: activeFilter, query: activeQuery } = historyFilterStateRef.current;
+      if (activeFilter !== "all" || activeQuery) {
+        fetchFilteredHistoryIncidents(activeFilter, activeQuery);
+      }
       return incList;
     } finally {
       setRefreshingTelemetry(false);
     }
-  }, []);
+  }, [fetchFilteredHistoryIncidents]);
 
   const refreshScenariosCatalog = useCallback(async () => {
     try {
@@ -503,6 +596,7 @@ export default function App() {
       stopElapsedTimer();
       if (streamAbortRef.current) streamAbortRef.current.abort();
       if (historyAbortRef.current) historyAbortRef.current.abort();
+      if (historyListAbortRef.current) historyListAbortRef.current.abort();
       if (simGradeAbortRef.current) simGradeAbortRef.current.abort();
     };
   }, []);
@@ -1302,6 +1396,20 @@ export default function App() {
               mesh={mesh}
               health={health}
               incidents={incidents}
+              filteredIncidents={filteredIncidents}
+              filteredIncidentsTotal={filteredIncidentsTotal}
+              historyFilter={historyFilter}
+              historyQuery={historyQuery}
+              historyFilterLoading={historyFilterLoading}
+              historyFilterError={historyFilterError}
+              onHistoryFilterChange={handleHistoryFilterChange}
+              onHistoryQueryChange={handleHistoryQueryChange}
+              onRetryHistoryFilter={() =>
+                fetchFilteredHistoryIncidents(
+                  historyFilterStateRef.current.filter,
+                  historyFilterStateRef.current.query
+                )
+              }
               activeIncidentId={incidentId}
               onSelectIncident={handleSelectHistoricalIncident}
               onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}

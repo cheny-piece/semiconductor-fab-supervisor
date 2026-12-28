@@ -2,7 +2,7 @@
 
 > **评测日期**：2026-12-28（Profile：`single_thread_cpsat_five_domain_bff_v2`）  
 > **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11 与 2GB 阿里云 ECS Linux systemd cgroup v2）  
-> **回归测试基线**：`pytest -q` 全量 **`160 passed`（`0 warnings`）**，覆盖多 Agent 仲裁、单线程 CP-SAT、五域 BFF 安全/连接池、M2 坏案例回放飞轮与双口径内存遥测。  
+> **回归测试基线**：`pytest -q` 全量 **`189 passed`（`0 warnings`）**，覆盖多 Agent 仲裁、单线程 CP-SAT、五域 BFF 安全/连接池、M2 坏案例回放飞轮、双口径内存遥测、`4 MiB` JSON 载荷防 OOM、SQLite 终态事务守卫与存储治理、源头枚举脱敏与 `?incident_id=` 深链、耦合数字孪生盲测沙箱及历史工单服务端多维筛选。  
 > **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json) 并同步至受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取 `config/benchmark_summary.json`）。  
 > **模式与账本说明**：本次基准采用由确定性种子生成器 [`scripts/generate_fab_ledger.py`](../scripts/generate_fab_ledger.py)（`seed=20261228`）构建的 **LAM 9600 全导体刻蚀统一账本**（`RCP_ETCH_GATE/METAL/SI/BARC` + Seasoning + OHT 搬运 + 柔性 Q-Time + 三档 20/24 批负载 + 18 腔室双检出口径 MES 履历），在 **单线程 BLAS/CP-SAT（`num_search_workers=1`）+ `asyncio.to_thread` 非阻塞卸载 + 五域 Keep-Alive BFF 代理** 架构下重跑并与工厂规则派工 **Greedy EDD** 基线展开诚实对比，**零虚报 LLM 在线得分**。
 
@@ -100,4 +100,19 @@
   - **连接池与内存稳定性**：事件循环级 Keep-Alive 连接池复用于全部 24 次上游代理请求（`bff_pool_clients_count = 1`，零连接泄漏），压测后工作集回收 `rss_delta_mb = -17.23 MB`
 - **Linux `VmRSS` 与 systemd cgroup `MemoryCurrent` 双口径对齐**：
   - `app/config.py::get_memory_telemetry()` 同时读取 Linux `/proc/self/status`（`VmRSS` / `RssAnon` / `RssFile` / `VmSwap` / `VmHWM`）与 cgroup v2 `memory.current`（回落 v1 `memory.usage_in_bytes`），通过 `/health` 与 `/api/observability` 的 `memory` 字段透明透出双口径及差值 `delta_vs_cgroup_mb`，并以 `effective_mb`（Linux 取 `cgroup_current_mb`、Windows 取 `WorkingSetSize`）对齐 2GB ECS 真实内存预算。
-  - **离线压测稳态内存**：**`31.00 MB`**（安全水位预算 `<= 128.0 MB`，占 `docker-compose.yml` `mem_limit: 256m` 的 `12.1%`）；**2GB ECS 线上五域遍历稳态**：systemd `cgroup MemoryCurrent ≈ 66.2 MB`（进程映射 `VmRSS ≈ 91.6 MB`，含共享 `.so` 映射页），双口径均远低于 `128 MB` 安全红线。
+  - **离线压测稳态内存**：**`31.00 MB`**（安全水位预算 `<= 128.0 MB`，占 `docker-compose.yml` `mem_limit: 256m` 的 `12.1%`）；**2GB ECS 线上五域遍历稳态**：systemd `cgroup MemoryCurrent ≈ 66.2~69.1 MB`（进程映射 `VmRSS ≈ 91.6~94.0 MB`，含共享 `.so` 映射页），双口径均远低于 `128 MB` 安全红线。
+
+---
+
+## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–22 增量基线）
+
+- **入口载荷与 SQLite 事务防线**：
+  - `POST /api/mcp/rpc` 与 `POST /api/supervisor/incidents/stream`（含 `custom_fixtures`）统一受 `MAX_JSON_BODY_BYTES`（默认 **`4 MiB`**）流式上限保护，超限直返 `HTTP 413 payload_too_large`；
+  - `update_incident_constraints_atomic` / `finalize_approval_atomic` / `finalize_rejection_atomic` 在 `BEGIN IMMEDIATE` 事务与 `UPDATE ... WHERE` 中双重守卫 `hitl_status NOT IN ('approved', 'rejected')`，杜绝 TOCTOU 覆写（`HTTP 409 incident_already_finalized`）。
+- **7×24 SQLite 存储水位遥测与历史留存治理**：
+  - `GET /api/observability` 透出 `storage`（`db + wal + shm` 实际体积、7 张核心表行数与 `64 MB` 水位预算）；`POST /api/admin/storage/prune`（`admin` RBAC + `DEMO_PROTECT_DELETE` 保护，支持 `dry_run=true` 只读预览）在永久保留已签批与避坑案例前提下安全裁剪过期记录并执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
+- **三服务耦合数字孪生盲测沙箱（`/api/sim/*`，详见 [`docs/data_provenance.md`](data_provenance.md)）**：
+  - 依托 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范生成 6 类跨库盲测工单（支持随机盲盒封口 `random_blind` 与独立三端沙箱隔离）；
+  - `app/sim/coupled_injector.py` 复用事件循环级 Keep-Alive 连接池并在下游失败时自动执行补偿清理，`DELETE /api/sim/reset` 严格限定沙箱作用域，在 `DEMO_PROTECT_DELETE=1` 下 100% 保护正式工单与已验/避坑案例库。
+- **排障可回溯与源头脱敏**：
+  - `app/arbitration/verifier.py` 与 `conflict_detector.py` 源头清洗用户可见摘要中的内部枚举码；总控台支持 `?incident_id=` URL 深链同步与一键复制分享，并通过 `GET /api/supervisor/incidents`（支持 `status` / `scenario_id` / `is_simulated` / `q` 服务端过滤）驱动左侧历史回看抽屉快速定位工单。
