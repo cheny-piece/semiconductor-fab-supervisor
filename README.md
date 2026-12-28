@@ -8,7 +8,8 @@
 
 ```mermaid
 flowchart TB
-  UI["React + Vite + Tailwind 三栏工业总控台 (:8003)<br/>顶部流转状态条 · 左:事件与心跳灯 · 中:冲突仲裁泳道 · 右:6腔室对比甘特图与HITL签批"]
+  UI["React + Vite + Tailwind 五域统一 SPA (/fab/)<br/>总控仲裁 · YMS 良率台 · FDC 波形台 · 三合一知识与案例中心 · 协议与评测看板"]
+  BFF["轻量白名单 BFF 反向代理 (/api/yms/* & /api/fdc/*)<br/>RBAC 写门禁 · 4MB 载荷上限 · 连接池复用 · SSE 透传与波形清洗"]
   SUP["Fab Supervisor 总控状态机 (LangGraph + SQLite WAL)<br/>确定性冲突检测 · 有界1轮反查 · 物理证据加权裁决 · 乐观锁 Interrupt/Resume"]
 
   subgraph A2A_Layer["轻量 A2A 智能体委托层 (LiveHTTP + SnapshotReplay 双传输)"]
@@ -18,11 +19,14 @@ flowchart TB
 
   subgraph Dispatch_Layer["围堵风控与运筹重排子智能体 (标准 FastMCP / JSON-RPC 2.0)"]
     MCP["fab_dispatch_mcp 工具服务<br/>calc_blast_radius · search_ocap_sop<br/>solve_etch_dispatch_cpsat · commit_disposition_order (审批门禁)"]
-    SOLVER["Google OR-Tools CP-SAT<br/>6腔室资质矩阵 · 停腔/PM窗 · 洗腔Setup · Hot Lot加权延误"]
+    SOLVER["Google OR-Tools CP-SAT (单线程事件循环非阻塞)<br/>6腔室资质矩阵 · 停腔/PM窗 · 洗腔Setup · Q-Time/OHT · Hot Lot加权延误"]
     RAG["极低内存 OCAP 混合检索<br/>BM25 + 112维 SVD-LSA + RRF 门控"]
   end
 
   UI <-->|"SSE 流式事件 / HITL 审批"| SUP
+  UI <-->|"五域秒切 Keep-Alive / 上下文联动"| BFF
+  BFF <-->|"受控白名单转发"| YMS
+  BFF <-->|"受控白名单转发"| FDC
   SUP <-->|"A2A Task (session_id 多轮)"| YMS
   SUP <-->|"A2A Task (session_id 多轮)"| FDC
   SUP <-->|"MCP tools/call"| MCP
@@ -49,8 +53,9 @@ flowchart TB
 5. **全链路防幻觉校验、RBAC 与 HITL 飞轮**：
    - 跨 Agent 命名空间 `cited_evidence_ids`（`YMS:*` / `FDC:*` / `MCP:*` / `OCAP:*`）与实体落地性双重强校验，失败最多 `<= 1` 次有界 Reflection 并可确定性降级。
    - 服务端三级 RBAC（`viewer` / `approver` / `admin`）、`DEMO_PROTECT_DELETE=1` 演示保护、不可变 `audit_events` 审计表与原子每日配额熔断；人工驳回工单自动生成 `PITFALL-*` 警示并导出 `/api/evals/bad-cases.jsonl` 回流后续会诊。
-6. **轻量化双传输部署（零重型深度学习运行时驻留）**：
-   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态 RSS **`47.80 MB`**（安全水位 `<= 128 MB`，容器硬限 `256 MB`）。
+6. **五域统一单页应用 + 轻量化双传输部署（零重型深度学习运行时驻留）**：
+   - 将 **总控仲裁 / YMS 良率台 / FDC 波形台 / 三合一知识与案例中心 / 协议与评测看板** 收编至 `/fab/` 单一 SPA（`React.lazy` 按需分包 + Keep-Alive 状态保活 + 全局上下文条联动），通过严格白名单轻量 BFF（RBAC 写门禁 + 4MB 载荷上限 + Keep-Alive 连接池 + 波形数据清洗）安全反代 `:8002` 与 `:8001`。
+   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态 RSS **`47.80 MB`**，ECS 线上五域遍历后常驻约 `80 MB`（安全水位 `<= 128 MB`，容器硬限 `256 MB`）。
 
 ---
 

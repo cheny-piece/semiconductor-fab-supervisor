@@ -39,6 +39,20 @@ const OCAP_ACTION_ZH = {
   fault_remediation: "故障排障处置",
 };
 
+const REJECT_CATEGORY_ZH = {
+  wrong_arbitration: "仲裁归因偏差",
+  missed_secondary_root: "漏判复合次根因",
+  unrealistic_schedule: "排程方案不切实际",
+  hallucinated_citation: "证据引用失真",
+};
+
+const YMS_STATUS_ZH = {
+  pending_review: "待人工复核",
+  confirmed: "已确认并沉淀",
+  rejected: "已驳回标注",
+  fast_pass: "0-Token 已放行",
+};
+
 const SUBSYSTEM_ZH = {
   vacuum_pressure: "真空压力子系统",
   bottom_rf: "底部射频子系统",
@@ -73,6 +87,7 @@ export default function UnifiedKnowledgeCenter({
   const [ocapTotal, setOcapTotal] = useState(0);
   const [ocapLoading, setOcapLoading] = useState(false);
   const [supCases, setSupCases] = useState({ verified_cases: [], pitfall_cases: [], verified_count: 0, pitfall_count: 0 });
+  const [supErr, setSupErr] = useState("");
   const [supLoaded, setSupLoaded] = useState(false);
 
   // --- YMS KB & Case Governance ---
@@ -106,21 +121,28 @@ export default function UnifiedKnowledgeCenter({
   // Loaders
   const loadSupervisorData = async (q = ocapQuery) => {
     setOcapLoading(true);
+    setSupErr("");
     try {
       const [r1, r2] = await Promise.all([
         fetch(apiUrl(`/api/supervisor/knowledge/ocap?q=${encodeURIComponent(q)}&top_k=12`)),
         fetch(apiUrl("/api/supervisor/knowledge/cases")),
       ]);
+      const errs = [];
       if (r1.ok) {
         const d1 = await r1.json();
         setOcapDocs(d1.results || []);
         setOcapTotal(d1.total_docs || (d1.results || []).length);
+      } else {
+        errs.push(`OCAP 检索失败（${await readHttpError(r1)}）`);
       }
       if (r2.ok) {
         setSupCases(await r2.json());
+      } else {
+        errs.push(`案例飞轮加载失败（${await readHttpError(r2)}）`);
       }
-    } catch {
-      // ignore
+      if (errs.length > 0) setSupErr(errs.join("；"));
+    } catch (e) {
+      setSupErr(`总控知识库加载失败：${e?.message || "网络异常"}`);
     } finally {
       setOcapLoading(false);
       setSupLoaded(true);
@@ -394,6 +416,19 @@ export default function UnifiedKnowledgeCenter({
               )}
             </div>
 
+            {supErr && (
+              <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+                <span>{supErr}</span>
+                <button
+                  type="button"
+                  onClick={() => loadSupervisorData(ocapQuery)}
+                  className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold shrink-0"
+                >
+                  重试
+                </button>
+              </div>
+            )}
+
             {ocapDocs.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg">
                 未命中相关 OCAP 规程（域外查询或注入词已被双门控自动拒检）。
@@ -463,7 +498,9 @@ export default function UnifiedKnowledgeCenter({
                   {supCases.pitfall_cases.slice(0, 10).map((p) => (
                     <div key={p.pitfall_id} className="p-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 text-xs space-y-1">
                       <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="font-bold text-amber-800 dark:text-amber-300">{p.scenario_id} · {p.reject_category}</span>
+                        <span className="font-bold text-amber-800 dark:text-amber-300">
+                          {p.scenario_id} · {REJECT_CATEGORY_ZH[p.reject_category] || p.reject_category}
+                        </span>
                         <span className="text-slate-500">{p.pitfall_id}</span>
                       </div>
                       <p className="text-slate-700 dark:text-slate-300">{p.reviewer_note || "工程师标注驳回"}</p>
@@ -520,15 +557,21 @@ export default function UnifiedKnowledgeCenter({
                 </button>
               </div>
               <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
-                {ymsHits.map((h, i) => (
-                  <div key={i} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
-                    <div className="flex items-center justify-between font-semibold text-indigo-700 dark:text-indigo-300">
-                      <span>{h.title || h.defect_type}</span>
-                      <span className="font-mono text-[10px]">{h.evidence_id}</span>
+                {ymsHits.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                    暂无匹配的 YMS 工艺机理条目，可尝试点击上方快捷标签检索。
+                  </p>
+                ) : (
+                  ymsHits.map((h, i) => (
+                    <div key={i} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                      <div className="flex items-center justify-between font-semibold text-indigo-700 dark:text-indigo-300">
+                        <span>{h.title || h.defect_type}</span>
+                        <span className="font-mono text-[10px]">{h.evidence_id}</span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300">{h.mechanism || h.summary}</p>
                     </div>
-                    <p className="text-slate-600 dark:text-slate-300">{h.mechanism || h.summary}</p>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
@@ -561,37 +604,43 @@ export default function UnifiedKnowledgeCenter({
                 </div>
               )}
               <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
-                {(ymsCaseTab === "active" ? ymsActiveList : ymsRevokedList).map((c) => (
-                  <div key={c.case_id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        {c.defect_pattern} · {c.root_tool || "未知机台"} <span className="font-mono text-[10px] text-indigo-600">{c.case_id}</span>
+                {(ymsCaseTab === "active" ? ymsActiveList : ymsRevokedList).length === 0 ? (
+                  <p className="text-xs text-slate-500 py-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                    {ymsCaseTab === "active" ? "当前暂无生效中的 YMS 沉淀案例。" : "暂无已作废的 YMS 案例记录。"}
+                  </p>
+                ) : (
+                  (ymsCaseTab === "active" ? ymsActiveList : ymsRevokedList).map((c) => (
+                    <div key={c.case_id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          {c.defect_pattern} · {c.root_tool || "未知机台"} <span className="font-mono text-[10px] text-indigo-600">{c.case_id}</span>
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-400 line-clamp-2 mt-0.5">{c.summary}</p>
                       </div>
-                      <p className="text-slate-600 dark:text-slate-400 line-clamp-2 mt-0.5">{c.summary}</p>
+                      {ymsCaseTab === "active" ? (
+                        <button
+                          type="button"
+                          disabled={ymsBusy}
+                          onClick={() => handleYmsCaseAction(c.case_id, "revoke")}
+                          className="px-2 py-1 rounded border border-red-300 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
+                        >
+                          <Ban className="w-3 h-3" />
+                          作废
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={ymsBusy}
+                          onClick={() => handleYmsCaseAction(c.case_id, "restore")}
+                          className="px-2 py-1 rounded border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
+                        >
+                          <ArchiveRestore className="w-3 h-3" />
+                          恢复
+                        </button>
+                      )}
                     </div>
-                    {ymsCaseTab === "active" ? (
-                      <button
-                        type="button"
-                        disabled={ymsBusy}
-                        onClick={() => handleYmsCaseAction(c.case_id, "revoke")}
-                        className="px-2 py-1 rounded border border-red-300 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
-                      >
-                        <Ban className="w-3 h-3" />
-                        作废
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={ymsBusy}
-                        onClick={() => handleYmsCaseAction(c.case_id, "restore")}
-                        className="px-2 py-1 rounded border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
-                      >
-                        <ArchiveRestore className="w-3 h-3" />
-                        恢复
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </section>
@@ -617,7 +666,7 @@ export default function UnifiedKnowledgeCenter({
                       {a.wafer_id} · {a.final_pattern}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {a.lot_id} · 良率 {a.yield_pct}% · {a.status}
+                      {a.lot_id} · 良率 {a.yield_pct}% · {YMS_STATUS_ZH[a.status] || a.status}
                     </div>
                   </div>
                   <button
@@ -679,17 +728,23 @@ export default function UnifiedKnowledgeCenter({
                 </button>
               </div>
               <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
-                {fdcHits.map((h, i) => (
-                  <div key={i} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-                    <div className="flex justify-between font-mono text-[11px] text-indigo-600 dark:text-indigo-300">
-                      <span>{h.title || h.chunk_id || `DOC-${i + 1}`}</span>
-                      <span>{h.chunk_id || ""}</span>
+                {fdcHits.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                    暂无匹配的 FDC 维修手册片段，请尝试切换关键词重新检索。
+                  </p>
+                ) : (
+                  fdcHits.map((h, i) => (
+                    <div key={i} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                      <div className="flex justify-between font-mono text-[11px] text-indigo-600 dark:text-indigo-300">
+                        <span>{h.title || h.chunk_id || `DOC-${i + 1}`}</span>
+                        <span>{h.chunk_id || ""}</span>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300 mt-1 line-clamp-3 whitespace-pre-wrap">
+                        {cleanMdText(h.content || h.text || h.snippet || "")}
+                      </p>
                     </div>
-                    <p className="text-slate-700 dark:text-slate-300 mt-1 line-clamp-3 whitespace-pre-wrap">
-                      {cleanMdText(h.content || h.text || h.snippet || "")}
-                    </p>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
@@ -722,45 +777,51 @@ export default function UnifiedKnowledgeCenter({
                 </div>
               )}
               <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
-                {(fdcCaseTab === "active" ? fdcActiveCases : fdcRevokedCases).map((c) => (
-                  <div key={c.chunk_id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        {c.title || c.chunk_id}{" "}
-                        <span className="font-mono text-[10px] text-indigo-600">{c.chunk_id}</span>
-                        {c.subsystem && (
-                          <span className="ml-1.5 text-[10px] text-slate-500">
-                            {SUBSYSTEM_ZH[c.subsystem] || c.subsystem}
-                          </span>
-                        )}
+                {(fdcCaseTab === "active" ? fdcActiveCases : fdcRevokedCases).length === 0 ? (
+                  <p className="text-xs text-slate-500 py-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                    {fdcCaseTab === "active" ? "当前暂无生效中的 FDC 案例记忆。" : "暂无已作废的 FDC 案例记录。"}
+                  </p>
+                ) : (
+                  (fdcCaseTab === "active" ? fdcActiveCases : fdcRevokedCases).map((c) => (
+                    <div key={c.chunk_id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          {c.title || c.chunk_id}{" "}
+                          <span className="font-mono text-[10px] text-indigo-600">{c.chunk_id}</span>
+                          {c.subsystem && (
+                            <span className="ml-1.5 text-[10px] text-slate-500">
+                              {SUBSYSTEM_ZH[c.subsystem] || c.subsystem}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-400 line-clamp-2 mt-0.5">
+                          {cleanMdText(c.text || c.body || "")}
+                        </p>
                       </div>
-                      <p className="text-slate-600 dark:text-slate-400 line-clamp-2 mt-0.5">
-                        {cleanMdText(c.text || c.body || "")}
-                      </p>
+                      {fdcCaseTab === "active" ? (
+                        <button
+                          type="button"
+                          disabled={fdcBusy}
+                          onClick={() => handleFdcCaseAction(c.chunk_id, "revoke")}
+                          className="px-2 py-1 rounded border border-red-300 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
+                        >
+                          <Ban className="w-3 h-3" />
+                          作废
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={fdcBusy}
+                          onClick={() => handleFdcCaseAction(c.chunk_id, "restore")}
+                          className="px-2 py-1 rounded border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
+                        >
+                          <ArchiveRestore className="w-3 h-3" />
+                          恢复
+                        </button>
+                      )}
                     </div>
-                    {fdcCaseTab === "active" ? (
-                      <button
-                        type="button"
-                        disabled={fdcBusy}
-                        onClick={() => handleFdcCaseAction(c.chunk_id, "revoke")}
-                        className="px-2 py-1 rounded border border-red-300 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
-                      >
-                        <Ban className="w-3 h-3" />
-                        作废
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={fdcBusy}
-                        onClick={() => handleFdcCaseAction(c.chunk_id, "restore")}
-                        className="px-2 py-1 rounded border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
-                      >
-                        <ArchiveRestore className="w-3 h-3" />
-                        恢复
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </section>

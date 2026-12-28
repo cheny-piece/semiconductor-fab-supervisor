@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.a2a.client import close_shared_http_clients
 from app.a2a.protocol import build_supervisor_agent_card, format_sse_data
-from app.bff_proxy import router as bff_proxy_router
+from app.bff_proxy import close_bff_http_clients, router as bff_proxy_router
 from app.config import BASE_DIR, get_process_rss_mb, get_settings, reclaim_cold_working_set
 from app.db.sqlite_store import OptimisticLockError, get_sqlite_store
 from app.security import (
@@ -80,6 +80,7 @@ async def _lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
     get_sqlite_store(cfg.supervisor_db_path)
     reclaim_cold_working_set(60.0)
     yield
+    await close_bff_http_clients()
     await close_shared_http_clients()
 
 
