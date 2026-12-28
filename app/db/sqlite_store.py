@@ -109,6 +109,9 @@ class SQLiteSupervisorStore:
                         quarantined_chamber TEXT,
                         wip_scenario_id TEXT NOT NULL DEFAULT 'default',
                         detection_source TEXT NOT NULL DEFAULT 'auto',
+                        is_simulated INTEGER NOT NULL DEFAULT 0,
+                        has_pitfall_warnings INTEGER NOT NULL DEFAULT 0,
+                        pitfall_warning_ids_json TEXT NOT NULL DEFAULT '[]',
                         active_constraints_json TEXT NOT NULL DEFAULT '{}',
                         constraint_edit_count INTEGER NOT NULL DEFAULT 0,
                         swimlane_events_json TEXT NOT NULL DEFAULT '[]',
@@ -226,14 +229,72 @@ class SQLiteSupervisorStore:
                     conn.execute(
                         "ALTER TABLE incidents ADD COLUMN is_simulated INTEGER NOT NULL DEFAULT 0;"
                     )
+                need_pitfall_backfill = False
+                if "has_pitfall_warnings" not in existing_cols:
+                    conn.execute(
+                        "ALTER TABLE incidents ADD COLUMN has_pitfall_warnings INTEGER NOT NULL DEFAULT 0;"
+                    )
+                    need_pitfall_backfill = True
+                if "pitfall_warning_ids_json" not in existing_cols:
+                    conn.execute(
+                        "ALTER TABLE incidents ADD COLUMN pitfall_warning_ids_json TEXT NOT NULL DEFAULT '[]';"
+                    )
+                    need_pitfall_backfill = True
+
+                # Idempotent backfill for legacy simulated incidents so indexed is_simulated filter is exact
+                conn.execute(
+                    """
+                    UPDATE incidents
+                    SET is_simulated = 1
+                    WHERE COALESCE(is_simulated, 0) = 0
+                      AND UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
+                    """
+                )
+                if need_pitfall_backfill:
+                    legacy_rows = conn.execute(
+                        """
+                        SELECT incident_id, arbitration_json
+                        FROM incidents
+                        WHERE arbitration_json LIKE '%pitfall_warnings%';
+                        """
+                    ).fetchall()
+                    updates = []
+                    for r in legacy_rows:
+                        pids = self._extract_pitfall_warning_ids(r["arbitration_json"])
+                        if pids:
+                            updates.append((1, json.dumps(pids, ensure_ascii=False), r["incident_id"]))
+                    if updates:
+                        conn.executemany(
+                            """
+                            UPDATE incidents
+                            SET has_pitfall_warnings = ?,
+                                pitfall_warning_ids_json = ?
+                            WHERE incident_id = ?;
+                            """,
+                            updates,
+                        )
+
                 conn.executescript(
                     """
                     CREATE INDEX IF NOT EXISTS idx_incidents_created_at
                         ON incidents (created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_incidents_scenario_created
+                        ON incidents (scenario_id COLLATE NOCASE, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_incidents_hitl_status_created
+                        ON incidents (hitl_status, status, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_incidents_status_hitl_created
+                        ON incidents (status, hitl_status, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_incidents_sim_created
+                        ON incidents (is_simulated, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_incidents_pitfall_hits
+                        ON incidents (created_at DESC)
+                        WHERE has_pitfall_warnings = 1;
                     CREATE INDEX IF NOT EXISTS idx_audit_events_incident
                         ON audit_events (incident_id, audit_id);
                     CREATE INDEX IF NOT EXISTS idx_approval_tokens_expires
                         ON approval_tokens (expires_at);
+                    CREATE INDEX IF NOT EXISTS idx_approval_tokens_incident
+                        ON approval_tokens (incident_id);
                     """
                 )
             finally:
@@ -252,6 +313,29 @@ class SQLiteSupervisorStore:
 
     # ---------------- Incident Lifecycle & Event Buffer ----------------
 
+    @staticmethod
+    def _extract_pitfall_warning_ids(arbitration: Any) -> List[str]:
+        """Extract non-empty PITFALL-* warning IDs from an arbitration dict or serialized JSON blob."""
+        arb_obj = arbitration
+        if isinstance(arb_obj, str):
+            try:
+                arb_obj = json.loads(arb_obj or "{}")
+            except Exception:
+                return []
+        if not isinstance(arb_obj, dict):
+            return []
+        warnings_list = arb_obj.get("pitfall_warnings")
+        if not isinstance(warnings_list, list) or not warnings_list:
+            return []
+        pids: List[str] = []
+        for w in warnings_list:
+            if not isinstance(w, dict):
+                continue
+            pid = str(w.get("pitfall_id") or "").strip()
+            if pid:
+                pids.append(pid)
+        return pids
+
     def create_or_replace_incident(
         self,
         record: Dict[str, Any],
@@ -260,6 +344,8 @@ class SQLiteSupervisorStore:
         now = _utc_now_iso()
         created_at = str(record.get("created_at") or now)
         updated_at = str(record.get("updated_at") or now)
+        arb_obj = record.get("arbitration") or {}
+        pitfall_ids = self._extract_pitfall_warning_ids(arb_obj)
         with self._lock:
             conn = self._connect()
             try:
@@ -271,11 +357,12 @@ class SQLiteSupervisorStore:
                         transport_mode, version, status, hitl_status, conflict_type,
                         reverify_rounds, joint_confidence, quarantined_chamber,
                         wip_scenario_id, detection_source, is_simulated,
+                        has_pitfall_warnings, pitfall_warning_ids_json,
                         active_constraints_json, constraint_edit_count,
                         swimlane_events_json, arbitration_json, blast_radius_json,
                         schedule_json, committed_order_json, latency_ms,
                         token_usage_json, trace_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         record["incident_id"],
@@ -294,10 +381,12 @@ class SQLiteSupervisorStore:
                         str(record.get("wip_scenario_id") or "default"),
                         str(record.get("detection_source") or "auto"),
                         1 if (record.get("is_simulated") or str(record.get("scenario_id") or "").upper().startswith("SIM-")) else 0,
+                        1 if pitfall_ids else 0,
+                        json.dumps(pitfall_ids, ensure_ascii=False),
                         json.dumps(record.get("active_constraints") or {}, ensure_ascii=False),
                         int(record.get("constraint_edit_count", 0)),
                         json.dumps(record.get("swimlane_events") or [], ensure_ascii=False),
-                        json.dumps(record.get("arbitration") or {}, ensure_ascii=False),
+                        json.dumps(arb_obj, ensure_ascii=False),
                         json.dumps(record.get("blast_radius") or {}, ensure_ascii=False),
                         json.dumps(record.get("schedule") or {}, ensure_ascii=False),
                         json.dumps(record["committed_order"], ensure_ascii=False)
@@ -433,7 +522,7 @@ class SQLiteSupervisorStore:
         norm_status = str(status or "").strip().lower()
         if norm_status and norm_status != "all":
             if norm_status in {"awaiting_hitl", "pending"}:
-                clauses.append("hitl_status NOT IN ('approved', 'rejected') AND status IN ('awaiting_hitl', 'resolved')")
+                clauses.append("status IN ('awaiting_hitl', 'resolved') AND hitl_status NOT IN ('approved', 'rejected')")
             elif norm_status == "approved":
                 clauses.append("hitl_status = 'approved'")
             elif norm_status == "rejected":
@@ -446,13 +535,13 @@ class SQLiteSupervisorStore:
 
         norm_scen = str(scenario_id or "").strip().upper()
         if norm_scen:
-            clauses.append("UPPER(COALESCE(scenario_id, '')) = ?")
+            clauses.append("scenario_id = ? COLLATE NOCASE")
             params.append(norm_scen)
 
         if is_simulated is True:
-            clauses.append("(COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')")
+            clauses.append("is_simulated = 1")
         elif is_simulated is False:
-            clauses.append("(COALESCE(is_simulated, 0) = 0 AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%')")
+            clauses.append("is_simulated = 0")
 
         norm_q = str(q or "").strip()
         if norm_q:
@@ -593,6 +682,9 @@ class SQLiteSupervisorStore:
             try:
                 conn.execute("BEGIN IMMEDIATE;")
                 conn.execute("DELETE FROM incident_events WHERE incident_id = ?;", (incident_id,))
+                deleted_tokens = int(
+                    conn.execute("DELETE FROM approval_tokens WHERE incident_id = ?;", (incident_id,)).rowcount or 0
+                )
                 cur = conn.execute("DELETE FROM incidents WHERE incident_id = ?;", (incident_id,))
                 deleted = cur.rowcount > 0
                 conn.execute(
@@ -600,7 +692,13 @@ class SQLiteSupervisorStore:
                     INSERT INTO audit_events (incident_id, actor_role, action, expected_version, new_version, detail_json, trace_id, created_at)
                     VALUES (?, ?, 'delete_incident', NULL, NULL, ?, ?, ?);
                     """,
-                    (incident_id, actor_role, json.dumps({"deleted": deleted}, ensure_ascii=False), trace_id, now),
+                    (
+                        incident_id,
+                        actor_role,
+                        json.dumps({"deleted": deleted, "deleted_approval_tokens": deleted_tokens}, ensure_ascii=False),
+                        trace_id,
+                        now,
+                    ),
                 )
                 conn.execute("COMMIT;")
                 return deleted
@@ -1395,9 +1493,9 @@ class SQLiteSupervisorStore:
 
                 hit_rows = conn.execute(
                     """
-                    SELECT incident_id, arbitration_json, created_at
+                    SELECT incident_id, pitfall_warning_ids_json, created_at
                     FROM incidents
-                    WHERE arbitration_json LIKE '%pitfall_warnings%';
+                    WHERE has_pitfall_warnings = 1;
                     """
                 ).fetchall()
                 pitfall_injected_incidents_count = 0
@@ -1405,20 +1503,17 @@ class SQLiteSupervisorStore:
                 per_pitfall_hits: Dict[str, Dict[str, Any]] = {}
                 for r in hit_rows:
                     try:
-                        arb = json.loads(r["arbitration_json"] or "{}")
+                        raw_pids = json.loads(r["pitfall_warning_ids_json"] or "[]")
                     except Exception:
                         continue
-                    warnings_list = arb.get("pitfall_warnings")
-                    if not isinstance(warnings_list, list) or not warnings_list:
+                    if not isinstance(raw_pids, list) or not raw_pids:
+                        continue
+                    valid_pids = [str(p or "").strip() for p in raw_pids if str(p or "").strip()]
+                    if not valid_pids:
                         continue
                     pitfall_injected_incidents_count += 1
                     ts = str(r["created_at"] or "")
-                    for w in warnings_list:
-                        if not isinstance(w, dict):
-                            continue
-                        pid = str(w.get("pitfall_id") or "").strip()
-                        if not pid:
-                            continue
+                    for pid in valid_pids:
                         total_pitfall_hits += 1
                         entry = per_pitfall_hits.get(pid)
                         if entry is None:
@@ -1694,15 +1789,20 @@ class SQLiteSupervisorStore:
                             tuple(prune_inc_ids),
                         ).fetchone()["c"]
                     )
+                    prune_tokens_cnt = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ? OR incident_id IN ({ph});",
+                            (now_ts, *prune_inc_ids),
+                        ).fetchone()["c"]
+                    )
                 else:
                     prune_events_cnt = 0
-
-                prune_tokens_cnt = int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
-                        (now_ts,),
-                    ).fetchone()["c"]
-                )
+                    prune_tokens_cnt = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
+                            (now_ts,),
+                        ).fetchone()["c"]
+                    )
 
                 audit_total = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
                 prune_audit_cnt = max(0, audit_total - keep_audit)
@@ -1741,14 +1841,21 @@ class SQLiteSupervisorStore:
                         ).rowcount
                         or 0
                     )
-
-                deleted_tokens = int(
-                    conn.execute(
-                        "DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
-                        (now_ts,),
-                    ).rowcount
-                    or 0
-                )
+                    deleted_tokens = int(
+                        conn.execute(
+                            f"DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ? OR incident_id IN ({ph});",
+                            (now_ts, *prune_inc_ids),
+                        ).rowcount
+                        or 0
+                    )
+                else:
+                    deleted_tokens = int(
+                        conn.execute(
+                            "DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
+                            (now_ts,),
+                        ).rowcount
+                        or 0
+                    )
 
                 deleted_audits = 0
                 if prune_audit_cnt > 0:
@@ -1822,18 +1929,18 @@ class SQLiteSupervisorStore:
             conn = self._connect()
             try:
                 status_rows = conn.execute(
-                    "SELECT status, COUNT(*) AS cnt FROM incidents WHERE COALESCE(is_simulated, 0) = 0 GROUP BY status;"
+                    "SELECT status, COUNT(*) AS cnt FROM incidents WHERE is_simulated = 0 GROUP BY status;"
                 ).fetchall()
                 routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
 
                 conflict_rows = conn.execute(
-                    "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents WHERE COALESCE(is_simulated, 0) = 0 GROUP BY ctype;"
+                    "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents WHERE is_simulated = 0 GROUP BY ctype;"
                 ).fetchall()
                 conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
 
                 sim_inc_cnt = int(
                     conn.execute(
-                        "SELECT COUNT(*) AS c FROM incidents WHERE COALESCE(is_simulated, 0) = 1;"
+                        "SELECT COUNT(*) AS c FROM incidents WHERE is_simulated = 1;"
                     ).fetchone()["c"]
                 )
                 sim_scen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])

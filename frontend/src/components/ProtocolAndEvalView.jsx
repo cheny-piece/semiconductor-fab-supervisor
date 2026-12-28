@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 import {
@@ -512,37 +512,138 @@ export default function ProtocolAndEvalView({
   const [rpcMeta, setRpcMeta] = useState(null);
   const [rpcBusy, setRpcBusy] = useState(false);
 
+  // Lifecycle, AbortController & sequence guards (FAB-29)
+  const mountedRef = useRef(true);
+  const flywheelAbortRef = useRef(null);
+  const flywheelSeqRef = useRef(0);
+  const rpcAbortRef = useRef(null);
+  const rpcSeqRef = useRef(0);
+  const copyTimerRef = useRef(null);
+
+  const [copyErrorKey, setCopyErrorKey] = useState("");
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (flywheelAbortRef.current) {
+        flywheelAbortRef.current.abort();
+        flywheelAbortRef.current = null;
+      }
+      if (rpcAbortRef.current) {
+        rpcAbortRef.current.abort();
+        rpcAbortRef.current = null;
+      }
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showProtocolDebugger && rpcAbortRef.current) {
+      rpcAbortRef.current.abort();
+      rpcAbortRef.current = null;
+      rpcSeqRef.current += 1;
+      setRpcBusy(false);
+    }
+  }, [showProtocolDebugger]);
+
   const currentCardEntry =
     agentCards.find((c) => c.key === selectedCardKey) || agentCards[0];
 
   const handleRunFlywheelVerify = async () => {
+    if (flywheelAbortRef.current) {
+      flywheelAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    flywheelAbortRef.current = controller;
+    const seq = ++flywheelSeqRef.current;
+
     setFlywheelVerifyBusy(true);
     setFlywheelVerifyErr("");
     try {
       const resp = await fetch(apiUrl("/api/evals/flywheel-verify"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || !mountedRef.current || seq !== flywheelSeqRef.current) return;
       if (!resp.ok) throw new Error(await readHttpError(resp));
       const data = await resp.json();
+      if (controller.signal.aborted || !mountedRef.current || seq !== flywheelSeqRef.current) return;
       setLocalReplayCheck(data);
     } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted || !mountedRef.current || seq !== flywheelSeqRef.current) {
+        return;
+      }
       setFlywheelVerifyErr(`飞轮自检失败：${err?.message || "网络异常"}`);
     } finally {
-      setFlywheelVerifyBusy(false);
+      if (mountedRef.current && seq === flywheelSeqRef.current) {
+        if (flywheelAbortRef.current === controller) {
+          flywheelAbortRef.current = null;
+        }
+        setFlywheelVerifyBusy(false);
+      }
     }
   };
 
-  const handleCopyJson = (text, key) => {
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(() => {
-        setCopiedKey(key);
-        setTimeout(() => setCopiedKey(""), 1600);
-      });
+  const handleCopyJson = async (text, key) => {
+    let copied = false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (!mountedRef.current) return;
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (copied) {
+      setCopyErrorKey("");
+      setCopiedKey(key);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopiedKey("");
+        copyTimerRef.current = null;
+      }, 1600);
+    } else {
+      setCopiedKey("");
+      setCopyErrorKey(key);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopyErrorKey("");
+        copyTimerRef.current = null;
+      }, 2200);
     }
   };
 
   const executeRpcPayload = async (rawJsonText) => {
+    if (rpcAbortRef.current) {
+      rpcAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    rpcAbortRef.current = controller;
+    const seq = ++rpcSeqRef.current;
+
     setRpcBusy(true);
     const t0 = performance.now();
     try {
@@ -551,14 +652,20 @@ export default function ProtocolAndEvalView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || !mountedRef.current || seq !== rpcSeqRef.current) return;
       const elapsed = Math.round(performance.now() - t0);
       const body = await resp.json().catch(async () => ({
         raw_text: await resp.text().catch(() => ""),
       }));
+      if (controller.signal.aborted || !mountedRef.current || seq !== rpcSeqRef.current) return;
       setRpcMeta({ status: resp.status, ok: resp.ok, latencyMs: elapsed });
       setRpcResponse(body);
     } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted || !mountedRef.current || seq !== rpcSeqRef.current) {
+        return;
+      }
       const elapsed = Math.round(performance.now() - t0);
       setRpcMeta({ status: 400, ok: false, latencyMs: elapsed });
       setRpcResponse({
@@ -566,7 +673,12 @@ export default function ProtocolAndEvalView({
         detail: String(err.message || err),
       });
     } finally {
-      setRpcBusy(false);
+      if (mountedRef.current && seq === rpcSeqRef.current) {
+        if (rpcAbortRef.current === controller) {
+          rpcAbortRef.current = null;
+        }
+        setRpcBusy(false);
+      }
     }
   };
 
@@ -1188,6 +1300,11 @@ export default function ProtocolAndEvalView({
                         <>
                           <Check className="w-3 h-3 text-emerald-400" />
                           已复制
+                        </>
+                      ) : copyErrorKey === currentCardEntry.key ? (
+                        <>
+                          <Copy className="w-3 h-3 text-amber-400" />
+                          请手动复制
                         </>
                       ) : (
                         <>
