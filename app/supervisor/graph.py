@@ -12,20 +12,6 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, TypedDict
 import uuid
 import warnings
 
-try:
-    importlib.import_module("langchain_core")
-except ImportError:
-    pass
-
-with warnings.catch_warnings():
-    warnings.filterwarnings(
-        "ignore",
-        message=r"The default value of `allowed_objects` will change in a future version\.",
-        category=PendingDeprecationWarning,
-        module=r"langgraph\.(cache\.base|checkpoint\.serde\.jsonplus)",
-    )
-    from langgraph.graph import END, START, StateGraph
-
 from app.a2a.client import A2ATransport, LiveHttpTransport, SnapshotReplayTransport
 from app.a2a.protocol import A2ATaskRequest
 from app.arbitration.conflict_detector import (
@@ -1237,6 +1223,19 @@ def get_compiled_supervisor_graph() -> Any:
     global _COMPILED_GRAPH
     with _GRAPH_LOCK:
         if _COMPILED_GRAPH is None:
+            try:
+                importlib.import_module("langchain_core")
+            except ImportError:
+                pass
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r"The default value of `allowed_objects` will change in a future version\.",
+                    category=PendingDeprecationWarning,
+                    module=r"langgraph\.(cache\.base|checkpoint\.serde\.jsonplus)",
+                )
+                from langgraph.graph import END, START, StateGraph
+
             builder = StateGraph(SupervisorGraphState)
             builder.add_node("ingest", _node_ingest)
             builder.add_node("fast_pass", _node_fast_pass)

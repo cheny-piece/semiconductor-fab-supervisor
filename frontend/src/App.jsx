@@ -612,6 +612,7 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         pipelineState={pipelineState}
         rssMb={currentRssMb}
+        rssBudgetMb={observability?.rss_budget_mb ?? 128}
         latencyMs={latencyMs}
         tokenUsage={tokenUsage}
         version={version}

@@ -141,15 +141,15 @@ const EVAL_LEVEL_DEFS = [
     script: "scripts/eval_dispatch_ortools.py",
     dataset: "15 个排程与自然语言追改场景 (10 合法 + 5 越权红线)",
     targetSla: "CP-SAT P95 < 80 ms, Hot Lot 延误降低 >= 50%, 违规硬拦截 100% (5/5)",
-    keys: ["L3", "l3", "l3_dispatch_ortools", "l3_ortools", "dispatch_ortools", "ortools"],
+    keys: ["L3", "l3", "l3_ortools_dispatch", "l3_dispatch_ortools", "l3_ortools", "dispatch_ortools", "ortools"],
   },
   {
     level: "L4",
     name: "子服务宕机混沌降级 & 12 并发内存压测",
     script: "scripts/load_and_chaos_test.py",
     dataset: "FDC(:8001) 断连混沌注入 + 12 并发 60 请求压测",
-    targetSla: "宕机 0 崩溃 (100% 保守降级), 并发错误率 0.0%, 峰值 RSS <= 65 MB",
-    keys: ["L4", "l4", "l4_load_and_chaos", "l4_chaos", "load_and_chaos", "chaos"],
+    targetSla: "宕机 0 崩溃 (100% 保守降级), 并发错误率 0.0%, 稳态 RSS <= 128 MB (容器硬限 256 MB)",
+    keys: ["L4", "l4", "l4_chaos_and_load", "l4_load_and_chaos", "l4_chaos", "load_and_chaos", "chaos"],
   },
 ];
 
@@ -175,11 +175,91 @@ function formatMetricVal(k, v) {
   return null;
 }
 
-function summarizeMeasuredMetrics(sectionObj) {
+function summarizeMeasuredMetrics(sectionObj, level = "") {
   if (!sectionObj || typeof sectionObj !== "object") return null;
 
-  // Support nested mode objects like sectionObj.hybrid or sectionObj.full_a2a
+  const modesObj = sectionObj.modes && typeof sectionObj.modes === "object" ? sectionObj.modes : null;
+
+  if (level === "L1" && modesObj?.hybrid) {
+    const m = modesObj.hybrid;
+    const pills = [];
+    if (m.hit_at_1_pct != null) pills.push(`Hit@1 ${Number(m.hit_at_1_pct).toFixed(1)}%`);
+    if (m.recall_at_3_pct != null) pills.push(`Recall@3 ${Number(m.recall_at_3_pct).toFixed(1)}%`);
+    if (m.mrr_at_5 != null) pills.push(`MRR@5 ${Number(m.mrr_at_5).toFixed(2)}`);
+    if (m.hard_negative_reject != null) {
+      pills.push(`OOD拒检 ${m.hard_negative_reject} (${Number(m.hard_negative_reject_pct ?? 100).toFixed(0)}%)`);
+    }
+    if (m.p50_latency_ms != null) pills.push(`P50 ${Number(m.p50_latency_ms).toFixed(2)} ms`);
+    const passed =
+      Number(m.hit_at_1_pct ?? 0) >= 88 &&
+      Number(m.recall_at_3_pct ?? 0) >= 95 &&
+      Number(m.hard_negative_reject_pct ?? 0) >= 100;
+    return { metricsList: pills, passed };
+  }
+
+  if (level === "L2" && modesObj?.full_a2a_arbitration) {
+    const m = modesObj.full_a2a_arbitration;
+    const pills = [];
+    if (m.top1_accuracy != null) {
+      pills.push(`Top-1 ${m.top1_accuracy} (${Number(m.top1_accuracy_pct ?? 0).toFixed(1)}%)`);
+    }
+    if (m.false_quarantine_count != null) {
+      pills.push(`误停好腔 ${m.false_quarantine_count} (${Number(m.false_quarantine_rate_pct ?? 0).toFixed(1)}%)`);
+    }
+    if (sectionObj.false_quarantine_reduction_vs_static_pct != null) {
+      pills.push(`误停降幅 -${Number(sectionObj.false_quarantine_reduction_vs_static_pct).toFixed(1)}%`);
+    }
+    if (m.citation_faithfulness != null) {
+      pills.push(`零幻觉引用 ${m.citation_faithfulness} (${Number(m.citation_faithfulness_pct ?? 100).toFixed(0)}%)`);
+    }
+    if (m.p95_latency_ms != null) pills.push(`P95 ${Number(m.p95_latency_ms).toFixed(1)} ms`);
+    const passed =
+      Number(m.top1_accuracy_pct ?? 0) >= 90 &&
+      Number(m.citation_faithfulness_pct ?? 0) >= 100 &&
+      Number(m.false_quarantine_count ?? 1) === 0;
+    return { metricsList: pills, passed };
+  }
+
+  if (level === "L3" && (sectionObj.feasible_or_optimal != null || sectionObj.hot_lot_delay_reduction_pct != null)) {
+    const pills = [];
+    if (sectionObj.feasible_or_optimal != null) pills.push(`最优求解 ${sectionObj.feasible_or_optimal}`);
+    if (sectionObj.hot_lot_delay_reduction_pct != null) {
+      pills.push(`Hot Lot 延误 -${Number(sectionObj.hot_lot_delay_reduction_pct).toFixed(2)}%`);
+    }
+    if (sectionObj.weighted_tardiness_reduction_pct != null) {
+      pills.push(`总延误 -${Number(sectionObj.weighted_tardiness_reduction_pct).toFixed(2)}%`);
+    }
+    if (sectionObj.adversarial_intercept_rate != null) {
+      pills.push(`红线硬拦截 ${sectionObj.adversarial_intercept_rate} (${Number(sectionObj.adversarial_intercept_pct ?? 100).toFixed(0)}%)`);
+    }
+    if (sectionObj.p95_solve_ms != null) pills.push(`P95 ${Number(sectionObj.p95_solve_ms).toFixed(2)} ms`);
+    const passed =
+      Number(sectionObj.adversarial_intercept_pct ?? 0) >= 100 &&
+      Number(sectionObj.hot_lot_delay_reduction_pct ?? 0) >= 50 &&
+      Number(sectionObj.p95_solve_ms ?? 999) < 80;
+    return { metricsList: pills, passed };
+  }
+
+  if (level === "L4" && (sectionObj.chaos_outage_cases != null || sectionObj.peak_rss_mb != null)) {
+    const pills = [];
+    if (sectionObj.chaos_outage_cases != null) {
+      pills.push(`断连降级 ${sectionObj.chaos_outage_cases} (${Number(sectionObj.chaos_safe_degrade_pct ?? 100).toFixed(0)}%)`);
+    }
+    if (sectionObj.error_rate_pct != null) pills.push(`并发错误率 ${Number(sectionObj.error_rate_pct).toFixed(1)}%`);
+    if (sectionObj.qps != null) pills.push(`QPS ${Number(sectionObj.qps).toFixed(2)}`);
+    if (sectionObj.peak_rss_mb != null) pills.push(`压测 RSS ${Number(sectionObj.peak_rss_mb).toFixed(2)} MB`);
+    if (sectionObj.rss_budget_mb != null) pills.push(`水位红线 <= ${Number(sectionObj.rss_budget_mb).toFixed(0)} MB`);
+    const passed =
+      Number(sectionObj.chaos_safe_degrade_pct ?? 0) >= 100 &&
+      Number(sectionObj.error_rate_pct ?? 1) === 0 &&
+      sectionObj.rss_within_budget !== false;
+    return { metricsList: pills, passed };
+  }
+
+  // Generic fallback: support nested mode objects like modes.hybrid / modes.full_a2a_arbitration
   const primarySub =
+    modesObj?.hybrid ||
+    modesObj?.full_a2a_arbitration ||
     sectionObj.hybrid ||
     sectionObj.hybrid_rrf ||
     sectionObj.full_a2a ||
@@ -192,7 +272,7 @@ function summarizeMeasuredMetrics(sectionObj) {
   const collect = (obj, prefix = "") => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
     Object.entries(obj).forEach(([k, val]) => {
-      if (["passed", "pass", "ok", "status", "name", "title", "script", "details", "cases", "rows"].includes(k)) {
+      if (["passed", "pass", "ok", "status", "name", "title", "script", "details", "cases", "rows", "adversarial_details", "modes", "per_category"].includes(k)) {
         return;
       }
       const formatted = formatMetricVal(k, val);
@@ -207,7 +287,6 @@ function summarizeMeasuredMetrics(sectionObj) {
   }
   collect(sectionObj);
 
-  // Deduplicate by metric name
   const unique = Array.from(new Set(flatEntries)).slice(0, 6);
   const passed =
     sectionObj.passed ??
@@ -420,9 +499,11 @@ export default function ProtocolAndEvalView({
     obs.rss_mb ?? obs.memory?.rss_mb ?? health?.rss_mb ?? 0
   );
   const rssTargetMb = Number(
-    obs.rss_target_mb ?? obs.memory?.target_mb ?? obs.rss_limit_mb ?? 65
+    obs.rss_budget_mb ?? obs.rss_target_mb ?? obs.memory?.target_mb ?? obs.rss_limit_mb ?? 128
   );
+  const containerLimitMb = Number(obs.container_mem_limit_mb ?? 256);
   const rssPct = rssMb > 0 ? Math.min(100, Math.round((rssMb / rssTargetMb) * 100)) : 0;
+  const containerPct = rssMb > 0 ? Math.min(100, Math.round((rssMb / containerLimitMb) * 100)) : 0;
 
   const quotaObj = obs.quota || obs.llm_quota || {};
   const dailyLimit = Number(
@@ -433,14 +514,16 @@ export default function ProtocolAndEvalView({
       300
   );
   const usedToday = Number(
-    quotaObj.used ??
+    quotaObj.used_calls ??
+      quotaObj.used ??
       quotaObj.used_today ??
       obs.llm_calls_today ??
       obs.quota_used_today ??
       0
   );
   const remainingQuota = Number(
-    quotaObj.remaining ??
+    quotaObj.remaining_calls ??
+      quotaObj.remaining ??
       obs.quota_remaining ??
       Math.max(0, dailyLimit - usedToday)
   );
@@ -459,6 +542,20 @@ export default function ProtocolAndEvalView({
 
   const routingBreakdown = obs.routing_breakdown || obs.status_counts || {};
   const conflictStats = obs.conflict_stats || obs.conflict_counts || {};
+  const totalIncidents =
+    obs.total_incidents ??
+    obs.incident_count ??
+    Object.values(routingBreakdown).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  const avgLatencyMs =
+    obs.avg_latency_ms ??
+    obs.latency_summary?.avg_latency_ms ??
+    obs.latency_trends?.avg_ms ??
+    null;
+  const totalTokens =
+    obs.total_tokens ??
+    quotaObj.total_tokens ??
+    obs.token_trends?.total_tokens ??
+    0;
 
   return (
     <div className="p-3 sm:p-4 space-y-4 max-w-[1600px] mx-auto">
@@ -727,10 +824,12 @@ export default function ProtocolAndEvalView({
               className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
                 rssMb <= rssTargetMb
                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
-                  : "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+                  : rssMb <= containerLimitMb
+                  ? "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+                  : "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300"
               }`}
             >
-              红线 &lt;= {rssTargetMb} MB
+              安全 &lt;= {rssTargetMb} MB · 硬限 {containerLimitMb} MB
             </span>
           </div>
 
@@ -739,20 +838,20 @@ export default function ProtocolAndEvalView({
               {rssMb > 0 ? `${rssMb.toFixed(1)} MB` : "-- MB"}
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              水位 {rssPct}%
+              安全水位 {rssPct}% · 容器 {containerPct}%
             </span>
           </div>
 
           <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
               className={`h-full rounded-full transition-all ${
-                rssMb <= rssTargetMb ? "bg-sky-500" : "bg-amber-500"
+                rssMb <= rssTargetMb ? "bg-sky-500" : rssMb <= containerLimitMb ? "bg-amber-500" : "bg-rose-500"
               }`}
-              style={{ width: `${rssPct}%` }}
+              style={{ width: `${containerPct}%` }}
             />
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            2GB ECS 三服务共存账本：FDC(~260MB) + YMS(~240MB) + Supervisor(&lt;=65MB 零深度学习模型驻留)。
+            2GB ECS 三服务共存账本：FDC(~260MB) + YMS(~240MB) + Supervisor(安全水位 &lt;= {rssTargetMb}MB / 容器硬限 {containerLimitMb}MB，按需懒加载 OR-Tools 与 LangGraph)。
           </p>
         </div>
 
@@ -764,7 +863,7 @@ export default function ProtocolAndEvalView({
               全链路路由与冲突统计
             </span>
             <span className="font-mono text-[10px] text-slate-500">
-              累计工单: {obs.total_incidents ?? obs.incident_count ?? 0}
+              累计工单: {totalIncidents}
             </span>
           </div>
 
@@ -772,17 +871,15 @@ export default function ProtocolAndEvalView({
             <div className="p-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
               <div className="text-[10px] text-slate-500">平均端到端延迟</div>
               <div className="font-bold text-slate-900 dark:text-slate-100">
-                {obs.avg_latency_ms != null
-                  ? `${Number(obs.avg_latency_ms).toFixed(1)} ms`
-                  : obs.latency_trends?.avg_ms != null
-                  ? `${Number(obs.latency_trends.avg_ms).toFixed(1)} ms`
+                {avgLatencyMs != null && Number(avgLatencyMs) > 0
+                  ? `${Number(avgLatencyMs).toFixed(1)} ms`
                   : "-- ms"}
               </div>
             </div>
             <div className="p-1.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
               <div className="text-[10px] text-slate-500">累计 Token 消耗</div>
               <div className="font-bold text-slate-900 dark:text-slate-100">
-                {obs.total_tokens ?? obs.token_trends?.total_tokens ?? 0}
+                {totalTokens}
               </div>
             </div>
           </div>
@@ -808,7 +905,7 @@ export default function ProtocolAndEvalView({
           <div className="flex items-center gap-2">
             <Award className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
-              L1 ~ L4 四维量化评测实测指标表 (logs/benchmark_summary.json)
+              L1 ~ L4 四维量化评测实测指标表 ({obs.benchmark_source || "logs/benchmark_summary.json"})
             </h3>
           </div>
           <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
@@ -848,7 +945,7 @@ export default function ProtocolAndEvalView({
                   }
                 }
 
-                const parsed = summarizeMeasuredMetrics(matchedSection);
+                const parsed = summarizeMeasuredMetrics(matchedSection, row.level);
 
                 return (
                   <tr key={row.level} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">

@@ -10,7 +10,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ortools.sat.python import cp_model
+
+def _get_cp_model() -> Any:
+    """Lazily import OR-Tools CP-SAT on first actual solve to minimize cold-start RSS."""
+    from ortools.sat.python import cp_model
+
+    return cp_model
 
 CHAMBER_IDS: list[str] = [
     "ETCH-01:CH-A",
@@ -410,6 +415,7 @@ def solve_etch_schedule(
         )
 
     # ---------------- Build OR-Tools CP-SAT Model ----------------
+    cp_model = _get_cp_model()
     # Compute exact lossless time-tick GCD (e.g. 5 min when all inputs are multiples of 5; 1 min otherwise)
     gcd_candidates: list[int] = [horizon_min, eff_down_min]
     for lot in lots:

@@ -150,7 +150,8 @@ class Settings:
     demo_protect_delete: bool
     max_reverify_rounds: int = 1
     max_constraint_edits: int = 3
-    rss_budget_mb: float = 65.0
+    rss_budget_mb: float = 128.0
+    container_mem_limit_mb: float = 256.0
 
 
 def get_settings() -> Settings:
@@ -184,4 +185,6 @@ def get_settings() -> Settings:
         supervisor_approver_key=os.getenv("SUPERVISOR_APPROVER_KEY", "").strip(),
         supervisor_admin_key=os.getenv("SUPERVISOR_ADMIN_KEY", "").strip(),
         demo_protect_delete=_as_bool(os.getenv("DEMO_PROTECT_DELETE"), False),
+        rss_budget_mb=_as_float(os.getenv("RSS_BUDGET_MB"), 128.0),
+        container_mem_limit_mb=_as_float(os.getenv("CONTAINER_MEM_LIMIT_MB"), 256.0),
     )

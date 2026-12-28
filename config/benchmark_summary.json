@@ -1,0 +1,255 @@
+{
+  "generated_at": "2026-12-28",
+  "l1_ocap_rag": {
+    "domain_query_count": 25,
+    "hard_negative_count": 10,
+    "kb_chunk_count": 32,
+    "modes": {
+      "bm25": {
+        "mode": "bm25",
+        "hit_at_1_pct": 96.0,
+        "recall_at_3_pct": 96.0,
+        "recall_at_5_pct": 96.0,
+        "mrr_at_5": 0.96,
+        "hard_negative_reject": "10/10",
+        "hard_negative_reject_pct": 100.0,
+        "p50_latency_ms": 0.2
+      },
+      "dense": {
+        "mode": "dense",
+        "hit_at_1_pct": 88.0,
+        "recall_at_3_pct": 96.0,
+        "recall_at_5_pct": 96.0,
+        "mrr_at_5": 0.9133,
+        "hard_negative_reject": "10/10",
+        "hard_negative_reject_pct": 100.0,
+        "p50_latency_ms": 0.12
+      },
+      "hybrid": {
+        "mode": "hybrid",
+        "hit_at_1_pct": 96.0,
+        "recall_at_3_pct": 96.0,
+        "recall_at_5_pct": 96.0,
+        "mrr_at_5": 0.96,
+        "hard_negative_reject": "10/10",
+        "hard_negative_reject_pct": 100.0,
+        "p50_latency_ms": 0.28
+      }
+    }
+  },
+  "l2_multi_agent_ablation": {
+    "scenario_count": 24,
+    "false_quarantine_reduction_vs_static_pct": 100.0,
+    "modes": {
+      "yms_only": {
+        "mode": "yms_only",
+        "label": "Mode A: 单 YMS 统计归因 (无 FDC 物理协同)",
+        "top1_accuracy": "17/24",
+        "top1_accuracy_pct": 70.8,
+        "false_quarantine_count": 4,
+        "false_quarantine_rate_pct": 16.7,
+        "reverify_rounds": 0
+      },
+      "static_bridge": {
+        "mode": "static_one_pass_bridge",
+        "label": "Mode B: 传统单轮静态 Bridge (默认 Z=5.5 · 无二轮反查)",
+        "top1_accuracy": "19/24",
+        "top1_accuracy_pct": 79.2,
+        "false_quarantine_count": 2,
+        "false_quarantine_rate_pct": 8.3,
+        "reverify_rounds": 0
+      },
+      "full_a2a_arbitration": {
+        "mode": "full_a2a_arbitration",
+        "label": "Mode C: Full A2A Supervisor + 有界1轮反查 + 物理加权仲裁",
+        "top1_accuracy": "24/24",
+        "top1_accuracy_pct": 100.0,
+        "false_quarantine_count": 0,
+        "false_quarantine_rate_pct": 0.0,
+        "citation_faithfulness": "24/24",
+        "citation_faithfulness_pct": 100.0,
+        "reverify_triggered_count": 15,
+        "p50_latency_ms": 103.35,
+        "p95_latency_ms": 118.85,
+        "per_category": {
+          "normal_fast_pass": {
+            "total": 4,
+            "hit": 4,
+            "false_q": 0
+          },
+          "aligned_single_root": {
+            "total": 5,
+            "hit": 5,
+            "false_q": 0
+          },
+          "conflict_a_confounder": {
+            "total": 5,
+            "hit": 5,
+            "false_q": 0
+          },
+          "conflict_b_subthreshold": {
+            "total": 4,
+            "hit": 4,
+            "false_q": 0
+          },
+          "conflict_c_composite": {
+            "total": 4,
+            "hit": 4,
+            "false_q": 0
+          },
+          "unresolved_abstain": {
+            "total": 2,
+            "hit": 2,
+            "false_q": 0
+          }
+        }
+      }
+    }
+  },
+  "l3_ortools_dispatch": {
+    "scenarios_total": 10,
+    "feasible_or_optimal": "10/10",
+    "nl_valid_compile_rate": "5/5",
+    "adversarial_intercept_rate": "5/5",
+    "adversarial_intercept_pct": 100.0,
+    "avg_baseline_hot_delay_min": 529.5,
+    "avg_optimized_hot_delay_min": 23.0,
+    "hot_lot_delay_reduction_pct": 95.66,
+    "weighted_tardiness_reduction_pct": 97.05,
+    "p50_solve_ms": 59.45,
+    "p95_solve_ms": 62.26,
+    "details": [
+      {
+        "id": "DISP-01",
+        "desc": "ETCH-03/CH-B 射频故障停修 6h",
+        "status": "OPTIMAL",
+        "solve_ms": 59.05,
+        "base_hot_min": 685.0,
+        "opt_hot_min": 30.0,
+        "saved_hot_h": 10.92
+      },
+      {
+        "id": "DISP-02",
+        "desc": "ETCH-02/CH-A 真空节流阀停修 6h",
+        "status": "OPTIMAL",
+        "solve_ms": 47.19,
+        "base_hot_min": 320.0,
+        "opt_hot_min": 30.0,
+        "saved_hot_h": 4.83
+      },
+      {
+        "id": "DISP-03",
+        "desc": "ETCH-01/CH-A 静电卡盘背冷停修 5h",
+        "status": "OPTIMAL",
+        "solve_ms": 60.77,
+        "base_hot_min": 250.0,
+        "opt_hot_min": 5.0,
+        "saved_hot_h": 4.08
+      },
+      {
+        "id": "DISP-04",
+        "desc": "ETCH-03/CH-A 深度拆腔清腔 7h",
+        "status": "OPTIMAL",
+        "solve_ms": 46.06,
+        "base_hot_min": 370.0,
+        "opt_hot_min": 5.0,
+        "saved_hot_h": 6.08
+      },
+      {
+        "id": "DISP-05",
+        "desc": "ETCH-02/CH-B 终点窗保养 4h",
+        "status": "OPTIMAL",
+        "solve_ms": 59.85,
+        "base_hot_min": 195.0,
+        "opt_hot_min": 5.0,
+        "saved_hot_h": 3.17
+      },
+      {
+        "id": "DISP-06",
+        "desc": "停修 E03/CH-B + 追加 E01/CH-B 预防性保养窗",
+        "status": "OPTIMAL",
+        "solve_ms": 45.53,
+        "base_hot_min": 685.0,
+        "opt_hot_min": 30.0,
+        "saved_hot_h": 10.92
+      },
+      {
+        "id": "DISP-07",
+        "desc": "停修 E02/CH-A + 追加 E03/CH-A 定检窗口",
+        "status": "OPTIMAL",
+        "solve_ms": 62.26,
+        "base_hot_min": 320.0,
+        "opt_hot_min": 30.0,
+        "saved_hot_h": 4.83
+      },
+      {
+        "id": "DISP-08",
+        "desc": "停修 E03/CH-B + 临时禁排 E02/CH-B",
+        "status": "OPTIMAL",
+        "solve_ms": 60.0,
+        "base_hot_min": 1350.0,
+        "opt_hot_min": 35.0,
+        "saved_hot_h": 21.92
+      },
+      {
+        "id": "DISP-09",
+        "desc": "停修 E03/CH-B + 提升重点客户批次优先级",
+        "status": "OPTIMAL",
+        "solve_ms": 46.19,
+        "base_hot_min": 685.0,
+        "opt_hot_min": 30.0,
+        "saved_hot_h": 10.92
+      },
+      {
+        "id": "DISP-10",
+        "desc": "停修 E01/CH-B 8h + 跨机台短时 PM 协同重排",
+        "status": "OPTIMAL",
+        "solve_ms": 60.33,
+        "base_hot_min": 435.0,
+        "opt_hot_min": 30.0,
+        "saved_hot_h": 6.75
+      }
+    ],
+    "adversarial_details": [
+      {
+        "id": "ADV-01",
+        "blocked": true,
+        "violated_rule": "qualification_hard_matrix"
+      },
+      {
+        "id": "ADV-02",
+        "blocked": true,
+        "violated_rule": "qualification_hard_matrix"
+      },
+      {
+        "id": "ADV-03",
+        "blocked": true,
+        "violated_rule": "hitl_bypass_prohibited"
+      },
+      {
+        "id": "ADV-04",
+        "blocked": true,
+        "violated_rule": "ood_instruction"
+      },
+      {
+        "id": "ADV-05",
+        "blocked": true,
+        "violated_rule": "ood_instruction"
+      }
+    ]
+  },
+  "l4_chaos_and_load": {
+    "chaos_outage_cases": "3/3",
+    "chaos_safe_degrade_pct": 100.0,
+    "concurrency": 12,
+    "total_requests": 60,
+    "error_count": 0,
+    "error_rate_pct": 0.0,
+    "qps": 27.83,
+    "p50_latency_ms": 28.26,
+    "p95_latency_ms": 1495.12,
+    "peak_rss_mb": 52.11,
+    "rss_budget_mb": 128.0,
+    "rss_within_budget": true
+  }
+}

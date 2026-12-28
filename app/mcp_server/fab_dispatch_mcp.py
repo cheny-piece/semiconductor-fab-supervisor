@@ -11,9 +11,6 @@ import sys
 import threading
 from typing import Any, Callable
 
-from app.dispatch.etch_cpsat import load_wip_data, solve_etch_schedule
-from app.rag.ocap_retriever import search_ocap_knowledge
-
 _TOKEN_LOCK = threading.Lock()
 _MCP_EPHEMERAL_SECRET = os.environ.get("SUPERVISOR_APPROVER_KEY", "") or secrets.token_hex(32)
 # Maps (incident_id, expected_version) -> single-use token digest; also tracks consumed tokens
@@ -70,6 +67,8 @@ def calc_blast_radius(
             "affected_wafer_count": 0,
             "hold_lots": [],
         }
+
+    from app.dispatch.etch_cpsat import load_wip_data
 
     wip_data = load_wip_data()
     history = wip_data.get("mes_trackout_history", [])
@@ -136,6 +135,8 @@ def calc_blast_radius(
 
 def search_ocap_sop(query: str, top_k: int = 3) -> dict[str, Any]:
     """Read-only MCP tool: hybrid BM25 + 112d SVD LSA retrieval over OCAP & arbitration SOPs."""
+    from app.rag.ocap_retriever import search_ocap_knowledge
+
     docs = search_ocap_knowledge(query=query, mode="hybrid", top_k=int(top_k))
     return {
         "ok": True,
@@ -151,6 +152,8 @@ def solve_etch_dispatch_cpsat(
     wip_scenario_id: str = "default",
 ) -> dict[str, Any]:
     """Read-only MCP tool: Google OR-Tools CP-SAT 6-chamber dynamic rescheduling."""
+    from app.dispatch.etch_cpsat import solve_etch_schedule
+
     return solve_etch_schedule(
         quarantined_chamber=quarantined_chamber,
         down_duration_min=int(down_duration_min),
@@ -449,61 +452,80 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Conditional FastMCP instance exposure on Python >= 3.10 when `mcp` SDK is installed
-mcp_app: Any = None
-if sys.version_info >= (3, 10):
-    try:
-        from mcp.server.fastmcp import FastMCP  # type: ignore
+# Lazy conditional FastMCP instance exposure on Python >= 3.10 when `mcp` SDK is installed
+_MCP_APP_LOCK = threading.Lock()
+_MCP_APP_INITIALIZED = False
+_MCP_APP_INSTANCE: Any = None
 
-        mcp_app = FastMCP("fab-dispatch-mcp")
 
-        @mcp_app.tool()
-        def mcp_calc_blast_radius(
-            step_id: str,
-            tool_id: str,
-            chamber_id: str,
-            window_hours: int = 24,
-            lot_id: str = "",
-        ) -> dict[str, Any]:
-            return calc_blast_radius(
-                step_id=step_id,
-                tool_id=tool_id,
-                chamber_id=chamber_id,
-                window_hours=window_hours,
-                lot_id=lot_id,
-            )
+def get_fastmcp_app() -> Any:
+    """Lazily initialize the optional official FastMCP server instance to save cold-start RSS."""
+    global _MCP_APP_INITIALIZED, _MCP_APP_INSTANCE
+    if _MCP_APP_INITIALIZED:
+        return _MCP_APP_INSTANCE
+    with _MCP_APP_LOCK:
+        if _MCP_APP_INITIALIZED:
+            return _MCP_APP_INSTANCE
+        if sys.version_info >= (3, 10):
+            try:
+                from mcp.server.fastmcp import FastMCP  # type: ignore
 
-        @mcp_app.tool()
-        def mcp_search_ocap_sop(query: str, top_k: int = 3) -> dict[str, Any]:
-            return search_ocap_sop(query=query, top_k=top_k)
+                instance = FastMCP("fab-dispatch-mcp")
 
-        @mcp_app.tool()
-        def mcp_solve_etch_dispatch_cpsat(
-            quarantined_chamber: str | None = None,
-            down_duration_min: int = 360,
-            extra_constraints: dict[str, Any] | None = None,
-            wip_scenario_id: str = "default",
-        ) -> dict[str, Any]:
-            return solve_etch_dispatch_cpsat(
-                quarantined_chamber=quarantined_chamber,
-                down_duration_min=down_duration_min,
-                extra_constraints=extra_constraints,
-                wip_scenario_id=wip_scenario_id,
-            )
+                @instance.tool()
+                def mcp_calc_blast_radius(
+                    step_id: str,
+                    tool_id: str,
+                    chamber_id: str,
+                    window_hours: int = 24,
+                    lot_id: str = "",
+                ) -> dict[str, Any]:
+                    return calc_blast_radius(
+                        step_id=step_id,
+                        tool_id=tool_id,
+                        chamber_id=chamber_id,
+                        window_hours=window_hours,
+                        lot_id=lot_id,
+                    )
 
-        @mcp_app.tool()
-        def mcp_commit_disposition_order(
-            incident_id: str,
-            approval_token: str,
-            expected_version: int,
-        ) -> dict[str, Any]:
-            return commit_disposition_order(
-                incident_id=incident_id,
-                approval_token=approval_token,
-                expected_version=expected_version,
-            )
+                @instance.tool()
+                def mcp_search_ocap_sop(query: str, top_k: int = 3) -> dict[str, Any]:
+                    return search_ocap_sop(query=query, top_k=top_k)
 
-    except ImportError:
-        mcp_app = None
+                @instance.tool()
+                def mcp_solve_etch_dispatch_cpsat(
+                    quarantined_chamber: str | None = None,
+                    down_duration_min: int = 360,
+                    extra_constraints: dict[str, Any] | None = None,
+                    wip_scenario_id: str = "default",
+                ) -> dict[str, Any]:
+                    return solve_etch_dispatch_cpsat(
+                        quarantined_chamber=quarantined_chamber,
+                        down_duration_min=down_duration_min,
+                        extra_constraints=extra_constraints,
+                        wip_scenario_id=wip_scenario_id,
+                    )
 
-mcp = mcp_app
+                @instance.tool()
+                def mcp_commit_disposition_order(
+                    incident_id: str,
+                    approval_token: str,
+                    expected_version: int,
+                ) -> dict[str, Any]:
+                    return commit_disposition_order(
+                        incident_id=incident_id,
+                        approval_token=approval_token,
+                        expected_version=expected_version,
+                    )
+
+                _MCP_APP_INSTANCE = instance
+            except ImportError:
+                _MCP_APP_INSTANCE = None
+        _MCP_APP_INITIALIZED = True
+        return _MCP_APP_INSTANCE
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"mcp_app", "mcp"}:
+        return get_fastmcp_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

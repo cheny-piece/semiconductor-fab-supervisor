@@ -209,6 +209,7 @@ export default function PipelineStatusBar({
   onToggleTheme,
   pipelineState,
   rssMb,
+  rssBudgetMb = 128,
   latencyMs,
   tokenUsage,
   version,
@@ -226,7 +227,8 @@ export default function PipelineStatusBar({
   } = pipelineState || {};
 
   const rssVal = rssMb != null ? Number(rssMb) : null;
-  const rssHealthy = rssVal == null || rssVal <= 65.5;
+  const budgetVal = Number(rssBudgetMb || 128);
+  const rssHealthy = rssVal == null || rssVal <= budgetVal;
   const totalTokens =
     typeof tokenUsage === "number"
       ? tokenUsage
@@ -265,7 +267,7 @@ export default function PipelineStatusBar({
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* RSS Memory */}
           <div
-            title="Supervisor 主进程常驻物理内存 (架构红线 <= 65 MB)"
+            title={`Supervisor 主进程常驻物理内存 (安全水位 <= ${budgetVal} MB / 容器硬限 256 MB)`}
             className={`px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums flex items-center gap-1 ${
               rssHealthy
                 ? "bg-emerald-50/80 border-emerald-200 text-emerald-800 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-300"

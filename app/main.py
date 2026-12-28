@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import importlib
+import importlib.util
 import json
 from pathlib import Path
+import sys
 from typing import Any, AsyncIterator, Dict, Optional
 import uuid
 
@@ -86,10 +88,18 @@ app.add_middleware(
 
 
 def _check_cpsat_ready() -> bool:
-    try:
-        from ortools.sat.python import cp_model  # noqa: F401
-
+    """Check OR-Tools CP-SAT availability without eagerly loading C++ binaries into RSS."""
+    if "ortools.sat.python.cp_model" in sys.modules:
         return True
+    try:
+        spec = importlib.util.find_spec("ortools")
+        if spec is None or not spec.submodule_search_locations:
+            return False
+        for loc in spec.submodule_search_locations:
+            base = Path(loc) / "sat" / "python"
+            if (base / "cp_model.py").is_file() or any(base.glob("cp_model.*")):
+                return True
+        return False
     except Exception:
         return False
 
@@ -557,18 +567,39 @@ async def mcp_jsonrpc_endpoint(payload: Dict[str, Any], request: Request) -> JSO
     return JSONResponse(content=rpc_resp, status_code=200)
 
 
+def _load_benchmark_summary(primary_path: Path) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Load L1~L4 benchmark summary from logs/ first, falling back to tracked config/ snapshot."""
+    fallback_path = BASE_DIR / "config" / "benchmark_summary.json"
+    candidates = [
+        (primary_path, "logs/benchmark_summary.json"),
+        (fallback_path, "config/benchmark_summary.json"),
+    ]
+    seen: set[Path] = set()
+    for path, label in candidates:
+        resolved = path.resolve()
+        if resolved in seen or not path.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and parsed:
+                return parsed, label
+        except Exception:
+            continue
+    return None, None
+
+
 @app.get("/api/observability")
 async def get_observability() -> Dict[str, Any]:
     cfg = get_settings()
     store = get_sqlite_store(cfg.supervisor_db_path)
     stats = store.get_observability_stats(daily_limit=cfg.daily_llm_quota)
 
-    benchmark_summary: Optional[Dict[str, Any]] = None
-    if cfg.benchmark_summary_path.is_file():
-        try:
-            benchmark_summary = json.loads(cfg.benchmark_summary_path.read_text(encoding="utf-8"))
-        except Exception:
-            benchmark_summary = None
+    benchmark_summary, benchmark_source = _load_benchmark_summary(cfg.benchmark_summary_path)
+    routing_breakdown = stats["routing_breakdown"]
+    latency_summary = stats["latency_summary"]
+    quota = stats["quota"]
+    total_incidents = sum(int(v or 0) for v in routing_breakdown.values())
 
     rss_mb = get_process_rss_mb()
     return {
@@ -576,14 +607,19 @@ async def get_observability() -> Dict[str, Any]:
         "transport_mode": cfg.transport_mode,
         "rss_mb": rss_mb,
         "rss_budget_mb": cfg.rss_budget_mb,
+        "container_mem_limit_mb": cfg.container_mem_limit_mb,
         "rss_within_budget": rss_mb <= cfg.rss_budget_mb,
-        "quota": stats["quota"],
-        "routing_breakdown": stats["routing_breakdown"],
+        "total_incidents": total_incidents,
+        "avg_latency_ms": latency_summary.get("avg_latency_ms"),
+        "total_tokens": int(quota.get("total_tokens") or 0),
+        "quota": quota,
+        "routing_breakdown": routing_breakdown,
         "conflict_stats": stats["conflict_stats"],
         "memory_flywheel": stats["memory_flywheel"],
-        "latency_summary": stats["latency_summary"],
+        "latency_summary": latency_summary,
         "recent_incidents": stats["recent_incidents"],
         "benchmark_summary": benchmark_summary,
+        "benchmark_source": benchmark_source,
     }
 
 
