@@ -47,15 +47,15 @@ flowchart TB
    - 确定性工具层暴露标准 MCP JSON-RPC 2.0（`POST /api/mcp/rpc`，兼容 Python 3.9/3.11），读写物理隔离；写工具 `commit_disposition_order` 强制校验服务端单次 `approval_token` 与乐观锁 `expected_version`。
 3. **确定性跨 Agent 冲突检测 + 有界 1 轮反查 + 物理证伪防误停**：
    - 规则引擎前置识别三类真实工业冲突：`CONFLICT_A_CONFOUNDER`（路由混杂假阳性）、`CONFLICT_B_SUBTHRESHOLD`（默认 5.5σ 漏检亚阈值早期漂移）、`CONFLICT_C_COMPOSITE`（`Edge-Ring + Scratch` 复合双源叠加）。
-   - 物理加权打分 $C_{\text{joint}}$ 对 FDC 二轮仍确认平稳正常的腔室施加 $P_{\text{contradict}} = 0.35$ 证伪惩罚；非刻蚀根因绝不误停刻蚀腔室；置信度 `< 0.65` 或 FDC 断连时诚实弃权升级人工专家会诊；后端 `verifier.py` 源头清洗全部用户可见摘要中的内部枚举码，杜绝英文枚举泄露。
+   - 物理加权打分 $C_{\text{joint}}$ 对 FDC 二轮仍确认平稳正常的腔室施加 $P_{\text{contradict}} = 0.35$ 证伪惩罚；非刻蚀根因绝不误停刻蚀腔室；置信度 `< 0.65` 或核心候选 FDC 断连时诚实弃权升级人工专家会诊，同时精准区分 **局部非竞争腔室 FDC 瞬断（`partial_fdc_degraded` 保留已确证主根因停腔保护）** 与 **高统计竞争腔室失联阻塞**，并在复合缺陷场景下自动过滤二轮淘汰幽灵与无 WAT 弱噪声次生根因；后端 `verifier.py` 源头清洗全部用户可见摘要中的内部枚举码，杜绝英文枚举泄露。
 4. **`OR-Tools` CP-SAT 全导体刻蚀 6 腔室重排（vs Greedy EDD）+ 自然语言约束硬拦截**：
-   - 基于确定性工业账本生成器（`scripts/generate_fab_ledger.py`, `seed=20261228`）对齐 YMS 全产线 18 腔室与产品命名，完整建模 LAM 9600 全导体配方资质矩阵（`RCP_ETCH_GATE/METAL/SI/BARC`）、故障/并发双停腔窗、PM 定检窗、Seasoning 换线清腔耗时（`0~25m`）、OHT 跨机搬运（`0/5/10m`）与柔性惩罚 Q-Time 窗口；与事件驱动 **Greedy EDD** 工厂规则基线对比并支持 `常规 20 批 / 高峰爆仓 24 批 / 双腔并发停机` 三档只读压测预览，100% 硬拦截强派未认证腔室、绕过 HITL 或全厂停机指令。
+   - 基于确定性工业账本生成器（`scripts/generate_fab_ledger.py`, `seed=20261228`）对齐 YMS 全产线 18 腔室与产品命名，完整建模 LAM 9600 全导体配方资质矩阵（`RCP_ETCH_GATE/METAL/SI/BARC`）、故障/并发双停腔窗、PM 定检窗（支持跨午夜时钟窗、同句多窗提取、重叠/紧邻窗口自动合并与 CP-SAT 固定阻塞段去重叠防假不可行）、逗号分隔多腔禁排/中英文与全量解禁、Seasoning 换线清腔耗时（`0~25m`）、OHT 跨机搬运（`0/5/10m`）与柔性惩罚 Q-Time 窗口；与事件驱动 **Greedy EDD** 工厂规则基线对比并支持 `常规 20 批 / 高峰爆仓 24 批 / 双腔并发停机` 三档只读压测预览，100% 硬拦截强派未认证腔室、绕过 HITL 或全厂停机指令。
 5. **全链路防幻觉校验、2GB 长时稳态防线与 HITL 飞轮**：
    - 跨 Agent 命名空间 `cited_evidence_ids`（`YMS:*` / `FDC:*` / `MCP:*` / `OCAP:*`）与实体落地性双重强校验，失败最多 `<= 1` 次有界 Reflection 并可确定性降级。
-   - 服务端三级 RBAC（`viewer` / `approver` / `admin`）、主服务与 BFF 统一 `4 MiB` 流式 JSON 载荷防 OOM 上限（`HTTP 413`）、SQLite `BEGIN IMMEDIATE` 事务内终态双校验（`HTTP 409` 防 TOCTOU）、`DEMO_PROTECT_DELETE=1` 演示保护、不可变 `audit_events` 审计表与原子每日配额熔断；`/api/observability` 透出 SQLite 存储水位并提供 `POST /api/admin/storage/prune` 受控历史裁剪（永久保护已签批与避坑案例）；人工驳回工单自动生成 `PITFALL-*` 警示并支持隔离沙箱自检（`POST /api/evals/flywheel-verify`）与 `/api/evals/bad-cases.jsonl` 导出。
+   - 服务端三级 RBAC（`viewer` / `approver` / `admin`）、主服务与 BFF 统一 `4 MiB` 流式 JSON 载荷防 OOM 上限（`HTTP 413`）、SPA 静态目录精确路径边界（`is_relative_to`）、SQLite `BEGIN IMMEDIATE` 事务内终态双校验（`HTTP 409` 防 TOCTOU）、6 组复合/局部索引（含飞轮索引化统计与删单/裁剪级联回收 `approval_tokens`）、`DEMO_PROTECT_DELETE=1` 演示保护、不可变 `audit_events` 审计表与原子每日配额熔断；`/api/observability` 透出 SQLite 存储水位并提供 `POST /api/admin/storage/prune` 受控历史裁剪（永久保护已签批与避坑案例）；人工驳回工单自动生成 `PITFALL-*` 警示并支持隔离沙箱自检（`POST /api/evals/flywheel-verify`）与 `/api/evals/bad-cases.jsonl` 导出。
 6. **五域统一单页应用、耦合数字孪生盲测实验台与轻量化部署**：
    - 将 **总控仲裁 / YMS 良率台 / FDC 波形台 / 三合一知识与案例中心 / 协议与评测看板** 收编至 `/fab/` 单一 SPA（`React.lazy` 按需分包 + Keep-Alive 状态保活 + 全局上下文条原位回溯 + `?incident_id=` URL 深链同步与一键复制分享 + `/api/supervisor/incidents` 服务端多维筛选），通过严格白名单轻量 BFF（RBAC 写门禁 + `4 MiB` 载荷上限 + Keep-Alive 连接池 + 波形数据清洗）安全反代 `:8002` 与 `:8001`。
-   - 内置 **三服务耦合数字孪生故障注入与盲测实验台**（`/api/sim/*`，详见 [`docs/data_provenance.md`](docs/data_provenance.md)）：基于 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范正向生成跨库盲测工单（支持随机盲盒封口、事件循环级 Keep-Alive 连接池、部分失败自动补偿清理及沙箱作用域隔离重置 `DELETE /api/sim/reset`），强制走 `Live` 联调盲破案后再开封真值自动化对账。
+   - 内置 **三服务耦合数字孪生故障注入与盲测实验台**（`/api/sim/*`，详见 [`docs/data_provenance.md`](docs/data_provenance.md)）：基于 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范正向生成跨库盲测工单（支持随机盲盒封口防泄密/跨场景错配 `422` 拦截与未拆封验算包 `403` 锁定、事件循环级 Keep-Alive 连接池、部分失败自动补偿清理及沙箱作用域隔离重置 `DELETE /api/sim/reset`），强制走 `Live` 联调盲破案后再开封真值自动化对账。
    - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`），压测稳态内存 **`31.00 MB`**，ECS 线上五域遍历后 systemd `cgroup MemoryCurrent` 约 `66~70 MB`（进程映射 `VmRSS` 约 `92~94 MB`，`/health` 与 `/api/observability` 双口径透明上报，均远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）。
 
 ---
@@ -112,7 +112,7 @@ cd frontend; npm install; npm run build; cd ..
 docker compose up -d --build
 ```
 
-### 4. 运行全部回归测试（189 项）、四维评测与飞轮回放
+### 4. 运行全部回归测试（202 项）、四维评测与飞轮回放
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m scripts.run_all_evals --sync-config

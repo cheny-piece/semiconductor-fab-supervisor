@@ -228,12 +228,18 @@ def test_incident_sidebar_filter_and_docs_sync_contracts() -> None:
     assert "onHistoryQueryChange" in sidebar_src
     assert "historyFilterError" in sidebar_src
 
-    # FAB-26 documentation drift-guard (README.md & docs/eval_benchmark.md synced to Round 19-22 baseline)
+    # FAB-26 documentation drift-guard (README.md & docs/eval_benchmark.md synced to >=189 baseline)
     readme_doc = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     eval_doc = (REPO_ROOT / "docs" / "eval_benchmark.md").read_text(encoding="utf-8")
 
+    import re as _re
+
+    m_rm = _re.search(r"(\d+)\s*项", readme_doc)
+    m_ev = _re.search(r"`(\d+)\s+passed`", eval_doc)
+    assert m_rm and int(m_rm.group(1)) >= 189, "README.md regression count missing or < 189"
+    assert m_ev and int(m_ev.group(1)) >= 189, "docs/eval_benchmark.md regression count missing or < 189"
+
     for required_readme in (
-        "189 项",
         "4 MiB",
         "POST /api/admin/storage/prune",
         "/api/sim/*",
@@ -246,7 +252,6 @@ def test_incident_sidebar_filter_and_docs_sync_contracts() -> None:
     assert "5 步活体因果主轴" not in readme_doc
 
     for required_eval in (
-        "189 passed",
         "4 MiB",
         "POST /api/admin/storage/prune",
         "DELETE /api/sim/reset",

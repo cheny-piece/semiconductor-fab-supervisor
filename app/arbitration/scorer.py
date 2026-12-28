@@ -14,9 +14,37 @@ W_NON_ETCH_WAT = 0.40
 PENALTY_FDC_CONTRADICT = 0.35
 ABSTAIN_CONFIDENCE_THRESHOLD = 0.65
 COMPOSITE_SECONDARY_THRESHOLD = 0.58
+NON_ETCH_NO_WAT_SECONDARY_THRESHOLD = 0.65
+MAX_SECONDARY_ROOTS = 2
 FDC_DEGRADED_CONFIDENCE_CAP = 0.55
+PARTIAL_DEGRADED_COMPETITOR_STAT_MIN = 0.65
+PARTIAL_DEGRADED_COMPETITOR_MARGIN = 0.05
 
 _NORMAL_WAT_HINTS = ("within spec", "no significant", "normal", "无异常", "正常", "未见偏移", "confounded")
+
+
+def _has_positive_wat_evidence(suspect: Optional[Dict[str, Any]]) -> bool:
+    if not suspect:
+        return False
+    wat_ev = str(suspect.get("wat_evidence_id") or "").strip()
+    note = str(suspect.get("wat_pm_note") or "").strip()
+    note_lower = note.lower()
+    if any(h in note_lower for h in _NORMAL_WAT_HINTS):
+        return False
+    return bool(wat_ev or note)
+
+
+def _is_r1_fdc_conclusive(f_art: Optional[Dict[str, Any]]) -> bool:
+    """Return True when Round-1 FDC already established a clear anomaly or clear physical health (max|Z| < 3.2)."""
+    if not isinstance(f_art, dict):
+        return False
+    status = str(f_art.get("status") or "")
+    if status in {"fdc_unreachable", "subthreshold_drift"}:
+        return False
+    if bool(f_art.get("is_anomaly")) or status == "anomaly":
+        return True
+    max_z = float(f_art.get("max_abs_z") or 0.0)
+    return max_z < 3.2
 
 
 def _entity_key(step_id: str, tool_id: str, chamber_id: str) -> str:
@@ -147,7 +175,14 @@ def score_and_arbitrate_candidates(
     r1_fdc = {str(k).upper(): v for k, v in (fdc_round1 or {}).items()}
     r2_fdc = {str(k).upper(): v for k, v in (fdc_round2 or {}).items()}
     merged_fdc: Dict[str, Dict[str, Any]] = dict(r1_fdc)
-    merged_fdc.update(r2_fdc)
+    r2_probe_degraded_chambers: List[str] = []
+    for ch_key, r2_art in r2_fdc.items():
+        if str((r2_art or {}).get("status") or "") == "fdc_unreachable" and _is_r1_fdc_conclusive(r1_fdc.get(ch_key)):
+            # Preserve conclusive Round-1 physical evidence against transient Round-2 probe failure,
+            # while recording the partial Round-2 degradation for observability.
+            r2_probe_degraded_chambers.append(ch_key)
+            continue
+        merged_fdc[ch_key] = r2_art
 
     # Index suspects from Round 1 and Round 2 (Round 2 overrides Round 1 stats for surviving candidates)
     candidates: Dict[str, Dict[str, Any]] = {}
@@ -206,6 +241,7 @@ def score_and_arbitrate_candidates(
 
         s_stat = _compute_stat_score(suspect)
         s_wat = _compute_wat_score(suspect, s_stat, is_etch=etch_flag)
+        has_wat_ev = _has_positive_wat_evidence(suspect)
 
         evidence_ids: List[str] = []
         if suspect:
@@ -261,6 +297,8 @@ def score_and_arbitrate_candidates(
             "joint_confidence": c_joint,
             "falsified": is_falsified,
             "fdc_degraded": is_degraded,
+            "has_wat_evidence": has_wat_ev,
+            "last_seen_round": int(info.get("last_seen_round") or 1),
             "fdc_max_abs_z": fdc_max_z,
             "primary_subsystem": primary_subsystem,
             "note": phys_note,
@@ -287,12 +325,25 @@ def score_and_arbitrate_candidates(
     score_breakdown.sort(key=lambda x: x["joint_confidence"], reverse=True)
     valid_scored.sort(key=lambda x: x["joint_confidence"], reverse=True)
 
+    degraded_chambers: List[str] = sorted(
+        {
+            *(
+                f"{e['tool_id']}:{e['chamber_id']}"
+                for e in score_breakdown
+                if e["is_etch"] and e["fdc_degraded"]
+            ),
+            *r2_probe_degraded_chambers,
+        }
+    )
+
     # Check if FDC degradation prevents safe locking of the top candidate
     if not valid_scored:
         return {
             "status": "escalated_human_council",
             "joint_confidence": 0.0,
             "fdc_degraded": any_fdc_degraded,
+            "partial_fdc_degraded": False,
+            "degraded_chambers": degraded_chambers,
             "allow_auto_quarantine": False,
             "primary_root": None,
             "secondary_roots": [],
@@ -308,12 +359,34 @@ def score_and_arbitrate_candidates(
             "status": "escalated_human_council",
             "joint_confidence": best_conf,
             "fdc_degraded": any_fdc_degraded,
+            "partial_fdc_degraded": False,
+            "degraded_chambers": degraded_chambers,
             "allow_auto_quarantine": False,
             "primary_root": None,
             "secondary_roots": [],
             "falsified_suspects": falsified_suspects,
             "score_breakdown": score_breakdown,
         }
+
+    # Distinguish blocking FDC degradation (a strong competing etch suspect lost FDC coverage)
+    # from benign partial degradation (low-priority non-competing etch probe dropped while primary root is locked).
+    blocking_fdc_degraded = False
+    for other in score_breakdown:
+        if other is top_cand or not other["is_etch"] or not other["fdc_degraded"]:
+            continue
+        optimistic_joint = (
+            W_ETCH_STAT * float(other["s_stat"])
+            + W_ETCH_PHYS * 1.0
+            + W_ETCH_WAT * float(other["s_wat"])
+        )
+        if float(other["s_stat"]) >= PARTIAL_DEGRADED_COMPETITOR_STAT_MIN and (
+            not top_cand["is_etch"]
+            or optimistic_joint >= best_conf - PARTIAL_DEGRADED_COMPETITOR_MARGIN
+        ):
+            blocking_fdc_degraded = True
+            break
+
+    partial_fdc_degraded = bool(degraded_chambers) and not blocking_fdc_degraded
 
     primary_root = {
         "step_id": top_cand["step_id"],
@@ -327,34 +400,58 @@ def score_and_arbitrate_candidates(
     secondary_roots: List[Dict[str, Any]] = []
     is_composite_case = (
         conflict_type == CONFLICT_C_COMPOSITE
-        or bool((yms_round2 or yms_round1).get("is_composite"))
-        or bool((yms_round2 or yms_round1).get("secondary_pattern"))
+        or bool((yms_round1 or {}).get("is_composite"))
+        or bool((yms_round1 or {}).get("secondary_pattern"))
+        or bool((yms_round2 or {}).get("is_composite"))
+        or bool((yms_round2 or {}).get("secondary_pattern"))
     )
+    has_r2_suspects = bool(yms_round2 and (yms_round2.get("suspects") or []))
     if is_composite_case:
+        primary_tuple = (primary_root["step_id"], primary_root["tool_id"], primary_root["chamber_id"])
+        sec_candidates: List[Dict[str, Any]] = []
         for extra in valid_scored[1:]:
             if extra["fdc_degraded"]:
                 continue
-            # Distinct step or distinct tool contributing to composite secondary defect
-            if (
-                extra["joint_confidence"] >= COMPOSITE_SECONDARY_THRESHOLD
-                and (extra["step_id"] != primary_root["step_id"] or extra["tool_id"] != primary_root["tool_id"])
-            ):
-                secondary_roots.append(
-                    {
-                        "step_id": extra["step_id"],
-                        "tool_id": extra["tool_id"],
-                        "chamber_id": extra["chamber_id"],
-                        "joint_confidence": extra["joint_confidence"],
-                        "primary_subsystem": extra["primary_subsystem"],
-                        "evidence_ids": extra["evidence_ids"],
-                    }
-                )
+            extra_tuple = (extra["step_id"], extra["tool_id"], extra["chamber_id"])
+            if extra_tuple == primary_tuple:
+                continue
+            # Exclude Round-1 non-etch suspects dropped after Round-2 composite split/re-evaluation
+            if has_r2_suspects and not extra["is_etch"] and int(extra.get("last_seen_round") or 1) < 2:
+                continue
+            min_threshold = (
+                NON_ETCH_NO_WAT_SECONDARY_THRESHOLD
+                if (not extra["is_etch"] and not extra["has_wat_evidence"])
+                else COMPOSITE_SECONDARY_THRESHOLD
+            )
+            if float(extra["joint_confidence"]) >= min_threshold:
+                sec_candidates.append(extra)
+
+        sec_candidates.sort(
+            key=lambda x: (
+                float(x["joint_confidence"]),
+                1 if x["has_wat_evidence"] else 0,
+            ),
+            reverse=True,
+        )
+        for extra in sec_candidates[:MAX_SECONDARY_ROOTS]:
+            secondary_roots.append(
+                {
+                    "step_id": extra["step_id"],
+                    "tool_id": extra["tool_id"],
+                    "chamber_id": extra["chamber_id"],
+                    "joint_confidence": extra["joint_confidence"],
+                    "primary_subsystem": extra["primary_subsystem"],
+                    "evidence_ids": extra["evidence_ids"],
+                }
+            )
 
     return {
         "status": "resolved",
         "joint_confidence": best_conf,
-        "fdc_degraded": any_fdc_degraded,
-        "allow_auto_quarantine": not any_fdc_degraded,
+        "fdc_degraded": blocking_fdc_degraded,
+        "partial_fdc_degraded": partial_fdc_degraded,
+        "degraded_chambers": degraded_chambers,
+        "allow_auto_quarantine": not blocking_fdc_degraded,
         "primary_root": primary_root,
         "secondary_roots": secondary_roots,
         "falsified_suspects": falsified_suspects,

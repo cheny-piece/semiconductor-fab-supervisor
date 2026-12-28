@@ -216,6 +216,35 @@ def _build_blocked_windows(
     return blocked
 
 
+def _merge_blocked_spans_for_cpsat(
+    blocked_windows: list[dict[str, Any]],
+    banned_set: set[str],
+    tick: int,
+) -> dict[str, list[tuple[int, int]]]:
+    """Merge overlapping/adjacent fixed blocked windows per chamber so AddNoOverlap never turns falsely INFEASIBLE."""
+    raw_by_ch: dict[str, list[tuple[int, int]]] = {}
+    for blk in blocked_windows:
+        ch = blk["chamber_id"]
+        if ch in banned_set:
+            continue
+        b_start = int(blk["start_min"]) // tick
+        b_dur = int(blk["duration_min"]) // tick
+        if b_dur > 0:
+            raw_by_ch.setdefault(ch, []).append((b_start, b_start + b_dur))
+
+    merged_by_ch: dict[str, list[tuple[int, int]]] = {}
+    for ch, spans in raw_by_ch.items():
+        spans.sort(key=lambda pair: (pair[0], pair[1]))
+        merged: list[tuple[int, int]] = []
+        for s_t, e_t in spans:
+            if not merged or s_t > merged[-1][1]:
+                merged.append((s_t, e_t))
+            else:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e_t))
+        merged_by_ch[ch] = merged
+    return merged_by_ch
+
+
 def _has_intervening_maintenance(
     chamber_blocks: list[dict[str, Any]],
     prev_end: int,
@@ -644,15 +673,13 @@ def solve_etch_schedule(
     x_not_vars: dict[tuple[int, str], Any] = {}
     chamber_intervals: dict[str, list[Any]] = {ch: [] for ch in CHAMBER_IDS}
 
-    for b_idx, blk in enumerate(baseline_blocks):
-        ch = blk["chamber_id"]
-        if ch in banned_set:
-            continue
-        b_start = int(blk["start_min"]) // tick
-        b_dur = int(blk["duration_min"]) // tick
-        if b_dur > 0:
-            fixed_iv = model.NewFixedSizeIntervalVar(b_start, b_dur, f"blk_{b_idx}_{ch}")
-            chamber_intervals[ch].append(fixed_iv)
+    merged_fixed_spans = _merge_blocked_spans_for_cpsat(baseline_blocks, banned_set, tick)
+    for ch, spans in merged_fixed_spans.items():
+        for b_idx, (b_start, b_end) in enumerate(spans):
+            b_dur = b_end - b_start
+            if b_dur > 0:
+                fixed_iv = model.NewFixedSizeIntervalVar(b_start, b_dur, f"blk_{b_idx}_{ch}")
+                chamber_intervals[ch].append(fixed_iv)
 
     start_vars: list[Any] = []
     tard_vars: list[Any] = []

@@ -94,14 +94,69 @@ _BAN_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_SPLIT_RE = re.compile(
-    r"[；;。！!\n]+|[，,](?=\s*(?:并|同时|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|停腔|故障|今晚|不要|别|ETCH|E0))",
+    r"[；;。！!\n]+|[，,](?=\s*(?:并|同时|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|停腔|故障|今晚|不要|别|\bunban\b|\blift\b|\brestore\b))",
     re.IGNORECASE,
 )
+_CHAMBER_COMMA_BOUNDARY_RE = re.compile(
+    r"[，,](?=\s*(?:ETCH-?0?[123]|E0?[123]|[123]\s*号(?:刻蚀)?机))",
+    re.IGNORECASE,
+)
+_COMPLETE_LEFT_CLAUSE_RE = re.compile(
+    r"(?:\bpm\b|保养|定检|维护|点检|洗腔|maintenance"
+    r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)"
+    r"|(?:禁止|禁派|禁排|停派|停排|禁用|封锁|\bban\b|\bdisable\b|\bblock\b).{0,80}(?:派工|排产|使用)?"
+    r"|加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b"
+    r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d)",
+    re.IGNORECASE,
+)
+_INDEPENDENT_RIGHT_ACTION_RE = re.compile(
+    r"(?:\bpm\b|保养|定检|维护|点检|洗腔|maintenance"
+    r"|加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b"
+    r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d"
+    r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)"
+    r"|\b(?:unban|re-?enable|restore)\b)",
+    re.IGNORECASE,
+)
+_UNFINISHED_UNBAN_PREFIX_RE = re.compile(r"(?:解除|恢复|取消|放开)", re.IGNORECASE)
+_UNBAN_OBJECT_RE = re.compile(r"(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)", re.IGNORECASE)
 _LOT_ID_RE = re.compile(r"\b(LOT-[A-Z0-9\-]+)\b", re.IGNORECASE)
 
 
 def _split_clauses(text: str) -> list[str]:
-    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(text) if c.strip()]
+    raw_clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(text) if c.strip()]
+    if not raw_clauses:
+        return [text]
+
+    clauses: list[str] = []
+    for seg in raw_clauses:
+        # Only split on a comma before a chamber mention when BOTH sides carry complete independent actions,
+        # preserving comma-separated multi-chamber lists like "禁止 ETCH-01:CH-A, ETCH-02:CH-B 派工"
+        # and "解除 ETCH-01:CH-A, ETCH-02:CH-B 的禁排限制".
+        cursor = 0
+        split_points: list[int] = []
+        for m in _CHAMBER_COMMA_BOUNDARY_RE.finditer(seg):
+            left = seg[cursor : m.start()].strip()
+            right = seg[m.end() :].strip()
+            if not (left and right and (_extract_chambers(left) or _LOT_ID_RE.search(left))):
+                continue
+            # Never split when left is an unfinished unban prefix ("解除 ETCH-01:CH-A") waiting for trailing "禁排"
+            if _UNFINISHED_UNBAN_PREFIX_RE.search(left) and not _UNBAN_OBJECT_RE.search(left):
+                continue
+            if _COMPLETE_LEFT_CLAUSE_RE.search(left) and _INDEPENDENT_RIGHT_ACTION_RE.search(right):
+                split_points.append(m.start())
+                cursor = m.end()
+        if not split_points:
+            clauses.append(seg)
+        else:
+            prev = 0
+            for idx in split_points:
+                part = seg[prev:idx].strip(" ，,")
+                if part:
+                    clauses.append(part)
+                prev = idx + 1
+            tail = seg[prev:].strip(" ，,")
+            if tail:
+                clauses.append(tail)
     return clauses or [text]
 
 
@@ -186,6 +241,52 @@ def _violation(violated_rule: str, reason: str) -> dict[str, Any]:
     }
 
 
+def _merge_pm_windows(
+    pm_windows: list[dict[str, Any]],
+    horizon_min: int = 720,
+) -> list[dict[str, Any]]:
+    """Normalize, sort, and merge overlapping or adjacent PM windows per chamber."""
+    by_ch: dict[str, list[dict[str, Any]]] = {}
+    for raw in pm_windows:
+        if not isinstance(raw, dict):
+            continue
+        ch = str(raw.get("chamber_id") or "").strip().upper()
+        if ch not in CHAMBER_IDS:
+            extracted = _extract_chambers(ch)
+            ch = extracted[0] if extracted else ""
+        if not ch:
+            continue
+        s_min = max(0, min(int(raw.get("start_min", 0)), horizon_min - 15))
+        e_min = max(s_min + 15, min(int(raw.get("end_min", s_min + 60)), horizon_min))
+        reason = str(raw.get("reason") or "PM保养").strip() or "PM保养"
+        by_ch.setdefault(ch, []).append(
+            {
+                "chamber_id": ch,
+                "start_min": s_min,
+                "end_min": e_min,
+                "reason": reason,
+            }
+        )
+
+    merged_all: list[dict[str, Any]] = []
+    for ch in sorted(by_ch.keys()):
+        items = sorted(by_ch[ch], key=lambda item: (item["start_min"], item["end_min"]))
+        merged_ch: list[dict[str, Any]] = []
+        for item in items:
+            if not merged_ch or item["start_min"] > merged_ch[-1]["end_min"]:
+                merged_ch.append(dict(item))
+            else:
+                cur = merged_ch[-1]
+                cur["end_min"] = max(cur["end_min"], item["end_min"])
+                existing_parts = [p for p in cur["reason"].split("/") if p]
+                for part in item["reason"].split("/"):
+                    if part and part not in existing_parts:
+                        existing_parts.append(part)
+                cur["reason"] = "/".join(existing_parts) or "PM保养"
+        merged_all.extend(merged_ch)
+    return merged_all
+
+
 def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[dict[str, Any]]:
     if not re.search(r"(?:\bpm\b|保养|定检|维护|点检|洗腔|检修窗|maintenance)", clause, re.IGNORECASE):
         return []
@@ -193,20 +294,20 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
     if not chambers:
         return []
 
-    start_min: int | None = None
-    end_min: int | None = None
+    spans: list[tuple[int, int]] = []
 
     # Pattern 1: Relative offset + duration, e.g. "2小时后进 PM 保养 120 分钟" / "60分钟后保养2小时"
-    rel_m = re.search(
+    rel_re = re.compile(
         r"(\d+(?:\.\d+)?)\s*(小时|h|hr|hrs|hour|hours|分钟|分|min|mins|m)\s*(?:后|之后|以后)",
-        clause,
         re.IGNORECASE,
     )
-    if rel_m:
+    rel_matches = list(rel_re.finditer(clause))
+    for idx, rel_m in enumerate(rel_matches):
         val = float(rel_m.group(1))
         unit = rel_m.group(2).lower()
         start_min = int(round(val * 60)) if unit.startswith(("小", "h")) else int(round(val))
-        tail = clause[rel_m.end() :]
+        next_start = rel_matches[idx + 1].start() if idx + 1 < len(rel_matches) else len(clause)
+        tail = clause[rel_m.end() : next_start]
         dur_m = re.search(
             r"(\d+(?:\.\d+)?)\s*(小时|h|hr|hrs|hour|hours|分钟|分|min|mins|m)",
             tail,
@@ -218,13 +319,14 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
             dur = int(round(d_val * 60)) if d_unit.startswith(("小", "h")) else int(round(d_val))
         else:
             dur = 120
-        end_min = start_min + max(15, dur)
+        spans.append((start_min, start_min + max(15, dur)))
 
-    # Pattern 2: Clock or hour/minute range, e.g. "今晚 3 点到 5 点 E02/CH-A 定检" / "120min-240min" / "03:00-05:00"
-    if start_min is None or end_min is None:
+    # Pattern 2: One or more clock/minute ranges, incl. overnight cross-midnight windows
+    # e.g. "今晚 3 点到 5 点 E02/CH-A 定检" / "23:00-01:00" / "22点到次日2点" / "1点到2点以及4点到5点"
+    if not spans:
         unit_pat = r"(点|时|小时|分钟|分|(?:hours?|hrs?|minutes?|mins?|h|m)(?![a-z]))"
         clock_re = re.compile(
-            rf"(?<!\d)(\d{{1,3}})(?::(\d{{2}}))?\s*{unit_pat}?\s*(到|至|~|－|-|to)\s*(\d{{1,3}})(?::(\d{{2}}))?\s*{unit_pat}?(?!\d)",
+            rf"(?<!\d)(\d{{1,3}})(?::(\d{{2}}))?\s*{unit_pat}?\s*(到|至|~|－|-|to)\s*(?:次日|明天|凌晨)?\s*(\d{{1,3}})(?::(\d{{2}}))?\s*{unit_pat}?(?!\d)",
             re.IGNORECASE,
         )
         for clock_m in clock_re.finditer(clause):
@@ -242,22 +344,29 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
                 continue
 
             if u2 in {"分钟", "分", "m", "min", "mins", "minute", "minutes"} and not has_colon:
-                start_min = v1
-                end_min = v2
+                s_min = v1
+                e_min = v2 if v2 > v1 else v1 + 60
             else:
-                # Convert clock hours (e.g. 3点到5点 -> 180m~300m; if 20点到22点 -> modulo 12h shift)
-                if v1 >= 12 and v2 > v1 and (v2 * 60) > horizon_min:
-                    base_shift = (v1 // 12) * 12
-                    v1 -= base_shift
-                    v2 -= base_shift
-                start_min = v1 * 60 + m1
-                end_min = v2 * 60 + m2
-                if end_min <= start_min:
-                    end_min = start_min + 120
-            break
+                if 12 <= v1 <= 23 and v2 < v1 and v2 <= 12:
+                    # Cross-midnight shift window (e.g. 22:00-01:00 / 23点到次日1点): preserve true duration
+                    # mapped onto the active 12h shift coordinate (12:00 -> 0m .. 24:00 -> 720m).
+                    cross_dur = ((v2 + 24) * 60 + m2) - (v1 * 60 + m1)
+                    s_min = (v1 - 12) * 60 + m1
+                    e_min = s_min + max(15, cross_dur)
+                else:
+                    # Convert same-day clock hours (e.g. 3点到5点 -> 180m~300m; 20点到22点 -> modulo 12h shift)
+                    if v1 >= 12 and v2 > v1 and (v2 * 60 + m2) > horizon_min:
+                        base_shift = (v1 // 12) * 12
+                        v1 -= base_shift
+                        v2 -= base_shift
+                    s_min = v1 * 60 + m1
+                    e_min = v2 * 60 + m2
+                    if e_min <= s_min:
+                        e_min = s_min + 120
+            spans.append((s_min, e_min))
 
     # Pattern 3: English "in X hours ... for Y min"
-    if start_min is None or end_min is None:
+    if not spans:
         en_rel = re.search(
             r"\bin\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b",
             clause,
@@ -266,7 +375,7 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
         if en_rel:
             v_s = float(en_rel.group(1))
             u_s = en_rel.group(2).lower()
-            start_min = int(round(v_s * 60)) if u_s.startswith("h") else int(round(v_s))
+            s_min = int(round(v_s * 60)) if u_s.startswith("h") else int(round(v_s))
             en_dur = re.search(
                 r"\bfor\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b",
                 clause,
@@ -278,10 +387,10 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
                 dur = int(round(v_d * 60)) if u_d.startswith("h") else int(round(v_d))
             else:
                 dur = 120
-            end_min = start_min + max(15, dur)
+            spans.append((s_min, s_min + max(15, dur)))
 
     # Pattern 4: Duration only, e.g. "ETCH-01:CH-B 进行 PM 保养 90 分钟"
-    if start_min is None or end_min is None:
+    if not spans:
         dur_only = re.search(
             r"(\d+(?:\.\d+)?)\s*(小时|h|hr|hrs|hour|hours|分钟|分|min|mins|m)",
             clause,
@@ -292,22 +401,23 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
             d_val = float(dur_only.group(1))
             d_unit = dur_only.group(2).lower()
             dur = int(round(d_val * 60)) if d_unit.startswith(("小", "h")) else int(round(d_val))
-        start_min = 0
-        end_min = max(15, dur)
+        spans.append((0, max(15, dur)))
 
-    s_clamped = max(0, min(start_min, horizon_min - 15))
-    e_clamped = max(s_clamped + 15, min(end_min, horizon_min))
     reason_label = "定检" if "定检" in clause else "PM保养"
-
-    return [
-        {
-            "chamber_id": ch,
-            "start_min": s_clamped,
-            "end_min": e_clamped,
-            "reason": reason_label,
-        }
-        for ch in chambers
-    ]
+    raw_windows: list[dict[str, Any]] = []
+    for s_raw, e_raw in spans:
+        s_clamped = max(0, min(s_raw, horizon_min - 15))
+        e_clamped = max(s_clamped + 15, min(e_raw, horizon_min))
+        for ch in chambers:
+            raw_windows.append(
+                {
+                    "chamber_id": ch,
+                    "start_min": s_clamped,
+                    "end_min": e_clamped,
+                    "reason": reason_label,
+                }
+            )
+    return _merge_pm_windows(raw_windows, horizon_min=horizon_min)
 
 
 def compile_nl_dispatch_constraint(
@@ -364,27 +474,61 @@ def compile_nl_dispatch_constraint(
         # Slot A: PM / Preventive Maintenance window
         extracted_pms = _parse_pm_window_from_clause(clause)
         if extracted_pms:
+            prev_by_ch: dict[str, list[dict[str, Any]]] = {}
+            for old in pm_windows:
+                prev_by_ch.setdefault(str(old.get("chamber_id") or "").upper(), []).append(old)
+            pm_windows = _merge_pm_windows(pm_windows + extracted_pms)
             for pm in extracted_pms:
-                # Replace duplicate chamber+start or append
-                pm_windows = [
-                    old
-                    for old in pm_windows
-                    if not (old.get("chamber_id") == pm["chamber_id"] and old.get("start_min") == pm["start_min"])
-                ]
-                pm_windows.append(pm)
-                summaries.append(
-                    f"新增 {pm['chamber_id']} {pm['reason']}窗口 [{pm['start_min']}m~{pm['end_min']}m]"
+                had_overlap = any(
+                    not (pm["end_min"] < int(old.get("start_min", 0)) or pm["start_min"] > int(old.get("end_min", 0)))
+                    for old in prev_by_ch.get(pm["chamber_id"], [])
                 )
+                merged_match = next(
+                    (
+                        m
+                        for m in pm_windows
+                        if m["chamber_id"] == pm["chamber_id"]
+                        and m["start_min"] <= pm["start_min"]
+                        and m["end_min"] >= pm["end_min"]
+                    ),
+                    pm,
+                )
+                if had_overlap:
+                    summaries.append(
+                        f"合并更新 {merged_match['chamber_id']} {merged_match['reason']}窗口"
+                        f" [{merged_match['start_min']}m~{merged_match['end_min']}m]"
+                    )
+                else:
+                    summaries.append(
+                        f"新增 {pm['chamber_id']} {pm['reason']}窗口 [{pm['start_min']}m~{pm['end_min']}m]"
+                    )
             clause_matched = True
 
         # Slot B: Unban / Restore chamber OR Temporary Chamber Ban
-        if not clause_matched and re.search(r"(?:解除|恢复|取消|放开).{0,24}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)", clause):
+        if not clause_matched and re.search(
+            r"(?:(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)|\b(?:unban|re-?enable|restore)\b|\blift\b.{0,24}\bban\b)",
+            clause,
+            re.IGNORECASE,
+        ):
             unban_chs = _extract_chambers(clause)
             if unban_chs:
+                removed_chs: list[str] = []
                 for ch in unban_chs:
                     if ch in temp_banned:
                         temp_banned.remove(ch)
-                summaries.append(f"解除腔室 {', '.join(unban_chs)} 临时禁派限制")
+                        removed_chs.append(ch)
+                if removed_chs:
+                    summaries.append(f"解除腔室 {', '.join(removed_chs)} 临时禁派限制")
+                else:
+                    summaries.append(f"腔室 {', '.join(unban_chs)} 当前无临时禁派限制（保持可用）")
+                clause_matched = True
+            elif re.search(r"(?:全部|所有|全厂|所有腔室|全部腔室|\ball\b)", clause, re.IGNORECASE):
+                if temp_banned:
+                    cleared = list(temp_banned)
+                    temp_banned.clear()
+                    summaries.append(f"解除全部腔室（{', '.join(cleared)}）临时禁派限制")
+                else:
+                    summaries.append("当前无临时禁派腔室（保持全部可用）")
                 clause_matched = True
 
         if not clause_matched and re.search(
@@ -446,6 +590,7 @@ def compile_nl_dispatch_constraint(
             "未识别出合法的刻蚀排产白名单约束（仅支持腔室 PM 保养时间窗、单腔临时禁派、批次加急提权与检修时长调整）。",
         )
 
+    pm_windows = _merge_pm_windows(pm_windows)
     out_constraints: dict[str, Any] = {
         "pm_windows": pm_windows,
         "temp_banned_chambers": temp_banned,

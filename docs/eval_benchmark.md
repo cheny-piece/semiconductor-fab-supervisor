@@ -2,7 +2,7 @@
 
 > **评测日期**：2026-12-28（Profile：`single_thread_cpsat_five_domain_bff_v2`）  
 > **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11 与 2GB 阿里云 ECS Linux systemd cgroup v2）  
-> **回归测试基线**：`pytest -q` 全量 **`189 passed`（`0 warnings`）**，覆盖多 Agent 仲裁、单线程 CP-SAT、五域 BFF 安全/连接池、M2 坏案例回放飞轮、双口径内存遥测、`4 MiB` JSON 载荷防 OOM、SQLite 终态事务守卫与存储治理、源头枚举脱敏与 `?incident_id=` 深链、耦合数字孪生盲测沙箱及历史工单服务端多维筛选。  
+> **回归测试基线**：`pytest -q` 全量 **`202 passed`（`0 warnings`）**，覆盖多 Agent 仲裁（含 `fdc_round2` 局部降级语义与多非刻蚀次生根因治理）、单线程 CP-SAT（含自然语言跨午夜/多窗合并/多腔解禁与固定阻塞段去重叠）、五域 BFF 安全/连接池、M2 坏案例回放飞轮、双口径内存遥测、`4 MiB` JSON 载荷防 OOM、SQLite 终态事务守卫/6 组复合局部索引/令牌级联回收与存储治理、随机盲盒零泄密封口、源头枚举脱敏与 `?incident_id=` 深链、耦合数字孪生盲测沙箱及历史工单服务端多维筛选。  
 > **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json) 并同步至受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取 `config/benchmark_summary.json`）。  
 > **模式与账本说明**：本次基准采用由确定性种子生成器 [`scripts/generate_fab_ledger.py`](../scripts/generate_fab_ledger.py)（`seed=20261228`）构建的 **LAM 9600 全导体刻蚀统一账本**（`RCP_ETCH_GATE/METAL/SI/BARC` + Seasoning + OHT 搬运 + 柔性 Q-Time + 三档 20/24 批负载 + 18 腔室双检出口径 MES 履历），在 **单线程 BLAS/CP-SAT（`num_search_workers=1`）+ `asyncio.to_thread` 非阻塞卸载 + 五域 Keep-Alive BFF 代理** 架构下重跑并与工厂规则派工 **Greedy EDD** 基线展开诚实对比，**零虚报 LLM 在线得分**。
 
@@ -104,15 +104,19 @@
 
 ---
 
-## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–22 增量基线）
+## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–25 增量基线）
 
-- **入口载荷与 SQLite 事务防线**：
-  - `POST /api/mcp/rpc` 与 `POST /api/supervisor/incidents/stream`（含 `custom_fixtures`）统一受 `MAX_JSON_BODY_BYTES`（默认 **`4 MiB`**）流式上限保护，超限直返 `HTTP 413 payload_too_large`；
-  - `update_incident_constraints_atomic` / `finalize_approval_atomic` / `finalize_rejection_atomic` 在 `BEGIN IMMEDIATE` 事务与 `UPDATE ... WHERE` 中双重守卫 `hitl_status NOT IN ('approved', 'rejected')`，杜绝 TOCTOU 覆写（`HTTP 409 incident_already_finalized`）。
+- **入口载荷、路径边界与 SQLite 事务/索引防线**：
+  - `POST /api/mcp/rpc` 与 `POST /api/supervisor/incidents/stream`（含 `custom_fixtures`）统一受 `MAX_JSON_BODY_BYTES`（默认 **`4 MiB`**）流式上限保护，超限直返 `HTTP 413 payload_too_large`；`serve_spa_or_404` 采用 `Path.is_relative_to()` 精确目录边界防兄弟前缀绕过；
+  - `update_incident_constraints_atomic` / `finalize_approval_atomic` / `finalize_rejection_atomic` 在 `BEGIN IMMEDIATE` 事务与 `UPDATE ... WHERE` 中双重守卫 `hitl_status NOT IN ('approved', 'rejected')`，杜绝 TOCTOU 覆写（`HTTP 409 incident_already_finalized`）；
+  - `incidents` 与 `approval_tokens` 新增 6 组复合/局部索引（含 `idx_incidents_pitfall_hits` 轻量列回填迁移消除飞轮统计全表扫描大字段 `arbitration_json`），并在 `delete_incident` 与 `prune_old_records` 同步级联回收 `approval_tokens`（零孤儿令牌）。
 - **7×24 SQLite 存储水位遥测与历史留存治理**：
   - `GET /api/observability` 透出 `storage`（`db + wal + shm` 实际体积、7 张核心表行数与 `64 MB` 水位预算）；`POST /api/admin/storage/prune`（`admin` RBAC + `DEMO_PROTECT_DELETE` 保护，支持 `dry_run=true` 只读预览）在永久保留已签批与避坑案例前提下安全裁剪过期记录并执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
 - **三服务耦合数字孪生盲测沙箱（`/api/sim/*`，详见 [`docs/data_provenance.md`](data_provenance.md)）**：
-  - 依托 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范生成 6 类跨库盲测工单（支持随机盲盒封口 `random_blind` 与独立三端沙箱隔离）；
+  - 依托 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范生成 6 类跨库盲测工单（支持随机盲盒封口 `random_blind` 脱敏、跨场景错配拆封 `422 sim_incident_mismatch`、未拆封验算包 `403 blind_box_sealed` 锁定与独立三端沙箱隔离）；
   - `app/sim/coupled_injector.py` 复用事件循环级 Keep-Alive 连接池并在下游失败时自动执行补偿清理，`DELETE /api/sim/reset` 严格限定沙箱作用域，在 `DEMO_PROTECT_DELETE=1` 下 100% 保护正式工单与已验/避坑案例库。
-- **排障可回溯与源头脱敏**：
-  - `app/arbitration/verifier.py` 与 `conflict_detector.py` 源头清洗用户可见摘要中的内部枚举码；总控台支持 `?incident_id=` URL 深链同步与一键复制分享，并通过 `GET /api/supervisor/incidents`（支持 `status` / `scenario_id` / `is_simulated` / `q` 服务端过滤）驱动左侧历史回看抽屉快速定位工单。
+- **自然语言约束编译器与仲裁打分器边界加固（Round 25 · `FAB-31`）**：
+  - `app/dispatch/nl_constraint_compiler.py` 支持跨午夜时钟窗（如 `22点到次日2点` / `23:00-01:00`）、同句多窗提取、重叠/紧邻 PM 窗口自动合并及逗号分隔多腔禁排与中英文/全量解禁；`app/dispatch/etch_cpsat.py` 在构造 CP-SAT `AddNoOverlap` 前按腔室合并固定阻塞段，彻底杜绝故障停腔与 PM 窗重叠导致的假 `INFEASIBLE`；
+  - `app/arbitration/scorer.py` 精准区分局部非竞争腔室 FDC 瞬断（`partial_fdc_degraded` 保留一轮铁证与已确证主根因停腔保护）与高统计竞争腔室失联阻塞，并在复合缺陷下保留一轮复合语义、支持同机台不同工位并过滤二轮淘汰幽灵与无 WAT 弱噪声次生根因。
+- **排障可回溯、评测台韧性与源头脱敏**：
+  - `app/arbitration/verifier.py` 与 `conflict_detector.py` 源头清洗用户可见摘要中的内部枚举码；总控台支持 `?incident_id=` URL 深链同步与一键复制分享，并通过 `GET /api/supervisor/incidents`（支持 `status` / `scenario_id` / `is_simulated` / `q` 服务端过滤）驱动左侧历史回看抽屉快速定位工单；`ProtocolAndEvalView` 补齐 `AbortController` 卸载清理与公网 HTTP 站点 `execCommand` 剪贴板复制降级。
