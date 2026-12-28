@@ -171,13 +171,42 @@ async def get_agent_card() -> Dict[str, Any]:
     return build_supervisor_agent_card()
 
 
+class SimInjectRequest(BaseModel):
+    template_id: str = Field(..., min_length=3, max_length=64)
+    target_chamber: Optional[str] = None
+    confounder_chamber: Optional[str] = None
+    alpha: Optional[float] = Field(default=None, ge=0.0, le=2.5)
+    affected_lot_count: int = Field(default=4, ge=2, le=8)
+    seed: Optional[int] = Field(default=None, ge=1, le=99999999)
+
+
 @app.get("/api/supervisor/scenarios")
 async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     cfg = get_settings()
+    store = get_sqlite_store(cfg.supervisor_db_path)
     transport = resolve_transport(transport_mode=transport_mode, settings=cfg)
+    sim_rows = store.list_sim_scenarios()
+    sim_summaries = [
+        {
+            "scenario_id": s["sim_id"],
+            "featured": True,
+            "is_simulated": True,
+            "transport_required": "live",
+            "template_id": s["template_id"],
+            "category": s["category"],
+            "title": s["title"],
+            "description": s["description"],
+            "lot_id": s["lot_id"],
+            "wafer_id": s["wafer_id"],
+            "fdc_wafer_map": dict(s.get("fdc_wafer_map") or {}),
+            "provenance": s.get("provenance") or {},
+            "created_at": s.get("created_at"),
+        }
+        for s in sim_rows
+    ]
     return {
         "transport_mode": transport.mode,
-        "scenarios": transport.list_scenarios(),
+        "scenarios": sim_summaries + transport.list_scenarios(),
     }
 
 
@@ -294,19 +323,37 @@ async def stream_incident_consultation(body: IncidentStreamRequest, request: Req
             },
         )
 
-    transport = resolve_transport(
-        transport_mode=body.transport_mode,
-        custom_fixtures=body.custom_fixtures,
-        settings=cfg,
-    )
-    if transport.mode == "snapshot" and transport.get_scenario(body.scenario_id) is None:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "scenario_not_found",
-                "reason": f"Scenario '{body.scenario_id}' does not exist in snapshot catalog.",
-            },
+    is_sim_scenario = str(body.scenario_id or "").strip().upper().startswith("SIM-")
+    if is_sim_scenario:
+        sim_rec = store.get_sim_scenario(body.scenario_id.strip().upper())
+        if sim_rec is None:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "sim_scenario_not_found",
+                    "reason": f"Simulation scenario '{body.scenario_id}' does not exist or was cleared.",
+                },
+            )
+        effective_mode_override = "live" if body.custom_fixtures is None else body.transport_mode
+        transport = resolve_transport(
+            transport_mode=effective_mode_override,
+            custom_fixtures=body.custom_fixtures,
+            settings=cfg,
         )
+    else:
+        transport = resolve_transport(
+            transport_mode=body.transport_mode,
+            custom_fixtures=body.custom_fixtures,
+            settings=cfg,
+        )
+        if transport.mode == "snapshot" and transport.get_scenario(body.scenario_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "scenario_not_found",
+                    "reason": f"Scenario '{body.scenario_id}' does not exist in snapshot catalog.",
+                },
+            )
 
     async def _sse_generator() -> AsyncIterator[str]:
         async for ev in stream_supervisor_incident(
@@ -993,6 +1040,131 @@ async def list_supervisor_knowledge_cases() -> Dict[str, Any]:
         }
 
     return await asyncio.to_thread(_run)
+
+
+# ---------------- Coupled Digital Twin Simulation Sandbox APIs (/api/sim/*) ----------------
+
+
+@app.get("/api/sim/templates")
+async def list_sim_fault_templates() -> Dict[str, Any]:
+    from app.sim.coupled_injector import get_sim_templates_payload
+
+    return get_sim_templates_payload()
+
+
+@app.get("/api/sim/scenarios")
+async def list_active_sim_scenarios() -> Dict[str, Any]:
+    store = get_sqlite_store()
+    rows = store.list_sim_scenarios()
+    return {
+        "count": len(rows),
+        "scenarios": [
+            {
+                "sim_id": r["sim_id"],
+                "lot_id": r["lot_id"],
+                "wafer_id": r["wafer_id"],
+                "template_id": r["template_id"],
+                "category": r["category"],
+                "title": r["title"],
+                "description": r["description"],
+                "fdc_wafer_map": r["fdc_wafer_map"],
+                "provenance": r["provenance"],
+                "created_at": r["created_at"],
+                "bundle_url": f"/api/sim/scenarios/{r['sim_id']}/bundle.zip",
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.post("/api/sim/inject")
+async def inject_sim_scenario_endpoint(body: SimInjectRequest, request: Request) -> Dict[str, Any]:
+    from app.sim.coupled_injector import inject_coupled_sim_scenario
+
+    cfg = get_settings()
+    role = require_min_role(request, min_role="approver", settings=cfg)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    try:
+        res = await inject_coupled_sim_scenario(
+            template_id=body.template_id,
+            target_chamber=body.target_chamber,
+            confounder_chamber=body.confounder_chamber,
+            alpha=body.alpha,
+            affected_lot_count=body.affected_lot_count,
+            seed=body.seed,
+            settings=cfg,
+            store=store,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_sim_parameters", "reason": str(exc)},
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "sim_upstream_unavailable", "reason": str(exc)},
+        ) from exc
+
+    store.record_audit_event(
+        actor_role=role,
+        action="sim_fault_injected",
+        detail={
+            "sim_id": res["sim_id"],
+            "lot_id": res["lot_id"],
+            "template_id": body.template_id,
+            "fdc_wafer_map": res["fdc_wafer_map"],
+        },
+        trace_id=_trace_id_from_request(request),
+    )
+    return res
+
+
+@app.get("/api/sim/scenarios/{sim_id}/grade/{incident_id}")
+async def grade_sim_scenario_incident(sim_id: str, incident_id: str) -> Dict[str, Any]:
+    from app.sim.coupled_injector import grade_sim_incident
+
+    store = get_sqlite_store()
+    sim_rec = store.get_sim_scenario(sim_id)
+    if sim_rec is None:
+        raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
+    inc_rec = store.get_incident(incident_id)
+    if inc_rec is None:
+        raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+    return grade_sim_incident(sim_rec, inc_rec)
+
+
+@app.get("/api/sim/scenarios/{sim_id}/bundle.zip")
+async def download_sim_raw_bundle(sim_id: str) -> Response:
+    from app.sim.coupled_injector import build_sim_bundle_zip
+
+    store = get_sqlite_store()
+    sim_rec = store.get_sim_scenario(sim_id)
+    if sim_rec is None:
+        raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
+    zip_bytes = await asyncio.to_thread(build_sim_bundle_zip, sim_rec)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{sim_rec["sim_id"]}_raw_verify_bundle.zip"'},
+    )
+
+
+@app.delete("/api/sim/reset")
+async def reset_sim_sandbox_endpoint(request: Request) -> Dict[str, Any]:
+    from app.sim.coupled_injector import reset_all_sim_sandboxes
+
+    cfg = get_settings()
+    role = require_min_role(request, min_role="approver", settings=cfg)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    res = await reset_all_sim_sandboxes(settings=cfg, store=store)
+    store.record_audit_event(
+        actor_role=role,
+        action="sim_sandbox_reset",
+        detail=res,
+        trace_id=_trace_id_from_request(request),
+    )
+    return res
 
 
 # ---------------- Lightweight BFF Reverse Proxy (/api/yms/* & /api/fdc/*) ----------------

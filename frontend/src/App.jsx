@@ -9,6 +9,7 @@ const YmsWorkbenchView = lazy(() => import("./components/YmsWorkbenchView.jsx"))
 const FdcWorkbenchView = lazy(() => import("./components/FdcWorkbenchView.jsx"));
 const UnifiedKnowledgeCenter = lazy(() => import("./components/UnifiedKnowledgeCenter.jsx"));
 const ProtocolAndEvalView = lazy(() => import("./components/ProtocolAndEvalView.jsx"));
+const SimInjectorModal = lazy(() => import("./components/SimInjectorModal.jsx"));
 
 const VALID_MODULES = new Set(["workbench", "yms", "fdc", "knowledge", "protocol"]);
 
@@ -206,8 +207,12 @@ export default function App() {
   const [approveBusy, setApproveBusy] = useState(false);
   const [approveError, setApproveError] = useState("");
   const [hitlSpotlightTick, setHitlSpotlightTick] = useState(0);
+  const [simModalOpen, setSimModalOpen] = useState(false);
+  const [simGrade, setSimGrade] = useState(null);
 
   const streamAbortRef = useRef(null);
+  const historyAbortRef = useRef(null);
+  const historyLoadSeqRef = useRef(0);
   const timerRef = useRef(null);
   const transportModeRef = useRef(transportMode);
   const autoHydratedRef = useRef(false);
@@ -253,6 +258,47 @@ export default function App() {
     }
   }, []);
 
+  const refreshScenariosCatalog = useCallback(async () => {
+    try {
+      const r = await fetch(apiUrl("/api/supervisor/scenarios"));
+      if (!r.ok) return;
+      const data = await r.json();
+      const list = Array.isArray(data?.scenarios) ? data.scenarios : [];
+      setScenarios(list);
+    } catch {
+      // ignore transient refresh failure
+    }
+  }, []);
+
+  const fetchSimGradeForIncident = useCallback(async (scenId, incId) => {
+    const sid = String(scenId || "").trim().toUpperCase();
+    if (!sid.startsWith("SIM-") || !incId) {
+      setSimGrade(null);
+      return;
+    }
+    try {
+      const r = await fetch(
+        apiUrl(`/api/sim/scenarios/${encodeURIComponent(sid)}/grade/${encodeURIComponent(incId)}`)
+      );
+      if (r.ok) {
+        setSimGrade(await r.json());
+      } else {
+        setSimGrade(null);
+      }
+    } catch {
+      setSimGrade(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (streaming || !incidentId || !arbitration) return;
+    if (String(selectedScenarioId || "").toUpperCase().startsWith("SIM-")) {
+      fetchSimGradeForIncident(selectedScenarioId, incidentId);
+    } else {
+      setSimGrade(null);
+    }
+  }, [streaming, incidentId, arbitration, selectedScenarioId, fetchSimGradeForIncident]);
+
   const handleTransportModeChange = useCallback(
     (nextMode) => {
       if (nextMode !== "live" && nextMode !== "snapshot") return;
@@ -277,10 +323,21 @@ export default function App() {
       const featuredId = pickFeaturedIncidentForAutoHydrate(initialIncidents);
       if (!featuredId) return;
       autoHydratedRef.current = true;
-      fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(featuredId)}`))
+      const seq = ++historyLoadSeqRef.current;
+      if (historyAbortRef.current) historyAbortRef.current.abort();
+      const ctrl = new AbortController();
+      historyAbortRef.current = ctrl;
+      fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(featuredId)}`), {
+        signal: ctrl.signal,
+      })
         .then((r) => (r.ok ? r.json() : null))
         .then((rec) => {
-          if (rec && rec.incident_id && !streamAbortRef.current) {
+          if (
+            rec &&
+            rec.incident_id &&
+            !streamAbortRef.current &&
+            historyLoadSeqRef.current === seq
+          ) {
             if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
             hydrateRecordIntoWorkbench(rec, false);
             setWorkbenchStage("verdict");
@@ -291,10 +348,16 @@ export default function App() {
 
     if (qIncidentId) {
       autoHydratedRef.current = true;
-      fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(qIncidentId)}`))
+      const seq = ++historyLoadSeqRef.current;
+      if (historyAbortRef.current) historyAbortRef.current.abort();
+      const ctrl = new AbortController();
+      historyAbortRef.current = ctrl;
+      fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(qIncidentId)}`), {
+        signal: ctrl.signal,
+      })
         .then((r) => (r.ok ? r.json() : null))
         .then((rec) => {
-          if (rec && rec.incident_id) {
+          if (rec && rec.incident_id && historyLoadSeqRef.current === seq) {
             if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
             hydrateRecordIntoWorkbench(rec, false);
             setWorkbenchStage("verdict");
@@ -366,6 +429,7 @@ export default function App() {
     return () => {
       stopElapsedTimer();
       if (streamAbortRef.current) streamAbortRef.current.abort();
+      if (historyAbortRef.current) historyAbortRef.current.abort();
     };
   }, []);
 
@@ -481,11 +545,18 @@ export default function App() {
     setActiveTab("workbench");
     setWorkbenchStage("verdict");
 
+    if (historyAbortRef.current) {
+      historyAbortRef.current.abort();
+      historyAbortRef.current = null;
+    }
+    historyLoadSeqRef.current += 1;
+
     if (streamAbortRef.current) streamAbortRef.current.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
 
     resetWorkbenchForNewRun();
+    setSimGrade(null);
     setStreaming(true);
 
     const tStart = performance.now();
@@ -494,13 +565,14 @@ export default function App() {
       setLatencyMs(Math.round(performance.now() - tStart));
     }, 65);
 
+    const isSimTarget = targetScenarioId.toUpperCase().startsWith("SIM-");
     try {
       const resp = await fetch(apiUrl("/api/supervisor/incidents/stream"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scenario_id: targetScenarioId,
-          transport_mode: transportModeRef.current,
+          transport_mode: isSimTarget ? "live" : transportModeRef.current,
           question: "",
           force_deep: forceDeep,
           wip_scenario_id: wipScenarioId,
@@ -607,7 +679,7 @@ export default function App() {
     }
   };
 
-  const handleSelectHistoricalIncident = async (targetIncId) => {
+  const handleSelectHistoricalIncident = async (targetIncId, { preserveFeedback = false } = {}) => {
     if (!targetIncId) return;
     if (streamAbortRef.current) {
       streamAbortRef.current.abort();
@@ -615,33 +687,55 @@ export default function App() {
       stopElapsedTimer();
       setStreaming(false);
     }
+    if (historyAbortRef.current) {
+      historyAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    const seq = ++historyLoadSeqRef.current;
+
     setActiveTab("workbench");
-    setWorkbenchStage("verdict");
+    if (!preserveFeedback) {
+      setWorkbenchStage("verdict");
+    }
     autoHydratedRef.current = true;
     setErrorMsg("");
-    setConstraintViolation(null);
-    setConstraintSuccessMsg("");
-    setApproveError("");
+    if (!preserveFeedback) {
+      setConstraintViolation(null);
+      setConstraintSuccessMsg("");
+      setApproveError("");
+    }
 
     try {
-      const resp = await fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}`));
+      const resp = await fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}`), {
+        signal: controller.signal,
+      });
+      if (historyLoadSeqRef.current !== seq) return;
       if (!resp.ok) {
         const txt = await resp.text().catch(() => "");
         throw new Error(extractReadableError(txt, resp.status));
       }
       const rec = await resp.json();
+      if (historyLoadSeqRef.current !== seq) return;
       if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
-      setContextOverride((prev) => ({
-        lotId: "",
-        waferId: "",
-        fdcWaferId: "",
-        chamber: "",
-        pattern: "",
-        syncToken: (prev.syncToken || 0) + 1,
-      }));
+      if (!preserveFeedback) {
+        setContextOverride((prev) => ({
+          lotId: "",
+          waferId: "",
+          fdcWaferId: "",
+          chamber: "",
+          pattern: "",
+          syncToken: (prev.syncToken || 0) + 1,
+        }));
+      }
       hydrateRecordIntoWorkbench(rec, false);
     } catch (err) {
+      if (err?.name === "AbortError" || historyLoadSeqRef.current !== seq) return;
       setErrorMsg(`加载历史会诊工单失败：${err.message || err}`);
+    } finally {
+      if (historyAbortRef.current === controller) {
+        historyAbortRef.current = null;
+      }
     }
   };
 
@@ -697,7 +791,7 @@ export default function App() {
             extractReadableError(body, 409) ||
             "乐观锁版本冲突 (409)：当前工单已被其他终端修改，已自动为您同步最新版本。",
         });
-        handleSelectHistoricalIncident(incidentId);
+        handleSelectHistoricalIncident(incidentId, { preserveFeedback: true });
         return;
       }
 
@@ -806,7 +900,7 @@ export default function App() {
       if (!resp.ok) {
         if (resp.status === 409) {
           setApproveError("乐观锁版本不匹配 (409)，正在重新同步工单最新版本...");
-          handleSelectHistoricalIncident(incidentId);
+          handleSelectHistoricalIncident(incidentId, { preserveFeedback: true });
         } else {
           setApproveError(extractReadableError(body, resp.status));
         }
@@ -968,8 +1062,15 @@ export default function App() {
     [scenarios, handleSwitchTab]
   );
 
+  const memoryTelemetry = health?.memory || observability?.memory || null;
   const currentRssMb =
-    health?.rss_mb ?? observability?.rss_mb ?? observability?.memory?.rss_mb ?? null;
+    memoryTelemetry?.effective_mb ??
+    health?.cgroup_current_mb ??
+    observability?.cgroup_current_mb ??
+    health?.rss_mb ??
+    observability?.rss_mb ??
+    memoryTelemetry?.rss_mb ??
+    null;
 
   const isAwaitingHitl = Boolean(
     incidentId &&
@@ -1017,7 +1118,8 @@ export default function App() {
         blastRadius={blastRadius}
         schedule={schedule}
         rssMb={currentRssMb}
-        rssBudgetMb={observability?.rss_budget_mb ?? 128}
+        memoryTelemetry={memoryTelemetry}
+        rssBudgetMb={observability?.rss_budget_mb ?? memoryTelemetry?.rss_budget_mb ?? 128}
         latencyMs={latencyMs}
         tokenUsage={tokenUsage}
         version={version}
@@ -1116,6 +1218,7 @@ export default function App() {
               onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
               onOpenYms={() => handleSwitchTab("yms")}
               onOpenFdc={() => handleSwitchTab("fdc")}
+              onOpenSimInjector={() => setSimModalOpen(true)}
             />
           </div>
 
@@ -1157,6 +1260,7 @@ export default function App() {
                 blastRadius={blastRadius}
                 schedule={schedule}
                 hitlStatus={hitlStatus}
+                simGrade={simGrade}
                 streaming={streaming}
                 stageMessage={stageMessage}
                 errorMsg={errorMsg}
@@ -1244,6 +1348,34 @@ export default function App() {
             />
           </Suspense>
         </div>
+      )}
+
+      {/* Controllable Coupled Digital Twin Fault Injector Modal (Lazy Mounted) */}
+      {simModalOpen && (
+        <Suspense fallback={null}>
+          <SimInjectorModal
+            open={simModalOpen}
+            onClose={() => setSimModalOpen(false)}
+            activeSimCount={(scenarios || []).filter((s) => s.is_simulated).length}
+            onInjected={(res) => {
+              refreshScenariosCatalog();
+              if (res?.sim_id) setSelectedScenarioId(res.sim_id);
+            }}
+            onResetDone={() => {
+              setSimGrade(null);
+              refreshScenariosCatalog();
+              fetchTelemetryAndLists(transportModeRef.current, false);
+            }}
+            onLaunchLiveConsultation={(sid) => {
+              setSelectedScenarioId(sid);
+              handleStartConsultation(sid);
+            }}
+            onJumpToYms={({ lotId, waferId }) => handleJumpToYms({ lotId, waferId })}
+            onJumpToFdc={({ waferId, chamber, lotId }) =>
+              handleJumpToFdc({ waferId, chamber, lotId })
+            }
+          />
+        </Suspense>
       )}
     </div>
   );

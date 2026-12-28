@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FlaskConical,
   History,
   PanelLeftClose,
   PanelLeftOpen,
@@ -115,6 +116,7 @@ export default function IncidentSidebar({
   onRefreshMesh,
   onOpenYms,
   onOpenFdc,
+  onOpenSimInjector,
 }) {
   const [categoryFilter, setCategoryFilter] = useState("featured");
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -240,6 +242,17 @@ export default function IncidentSidebar({
             <span className="truncate">场景工单池</span>
           </span>
           <div className="flex items-center gap-1 shrink-0">
+            {onOpenSimInjector && (
+              <button
+                type="button"
+                onClick={onOpenSimInjector}
+                title="按公开工业基准向三系统沙箱注入新测试工单"
+                className="px-1.5 py-0.5 rounded-md border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-bold inline-flex items-center gap-0.5 transition"
+              >
+                <FlaskConical className="w-3 h-3 shrink-0" />
+                <span>+ 注入实测单</span>
+              </button>
+            )}
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
               {(scenarios || []).length}
             </span>
@@ -322,7 +335,11 @@ export default function IncidentSidebar({
                 </div>
                 <div className="flex items-center justify-between gap-1 mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                   <span className="truncate">{scen.lot_id || "-"}</span>
-                  {scen.should_quarantine_etch_chamber ? (
+                  {scen.is_simulated ? (
+                    <span className="px-1 py-0.2 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200 font-sans font-bold text-[9px] shrink-0">
+                      Live 盲测
+                    </span>
+                  ) : scen.should_quarantine_etch_chamber ? (
                     <span className="text-rose-600 dark:text-rose-400 font-semibold shrink-0">
                       {scen.should_quarantine_etch_chamber}
                     </span>

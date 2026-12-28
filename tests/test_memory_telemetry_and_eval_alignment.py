@@ -267,3 +267,96 @@ def test_write_consultation_then_readback_health_and_observability_memory_teleme
     assert obs["rss_mb"] == obs["memory"]["rss_mb"]
     assert obs["rss_within_budget"] == obs["memory"]["within_budget"]
     assert obs["benchmark_meta"]["all_passed"] is True
+
+
+# ---------------- Category 6: Round 18 Regressions (FAB-16 / FAB-17 / FAB-18) ----------------
+
+
+def test_header_memory_alignment_history_race_and_knowledge_abort_contracts() -> None:
+    """Verify FAB-16 (header cgroup memory alignment), FAB-17 (history abort/seq & 409 preserveFeedback), and FAB-18 (UnifiedKnowledgeCenter unmount abort & 503 error surfacing)."""
+    app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+    bar_src = (REPO_ROOT / "frontend" / "src" / "components" / "PipelineStatusBar.jsx").read_text(encoding="utf-8")
+    kc_src = (REPO_ROOT / "frontend" / "src" / "components" / "UnifiedKnowledgeCenter.jsx").read_text(encoding="utf-8")
+
+    # FAB-16: Top header aligns to cgroup effective_mb & within_budget instead of raw VmRSS false amber alarm
+    assert "const memoryTelemetry = health?.memory || observability?.memory || null;" in app_src
+    assert "memoryTelemetry?.effective_mb" in app_src
+    assert "memoryTelemetry={memoryTelemetry}" in app_src
+    assert "memoryTelemetry?.cgroup_current_mb" in bar_src
+    assert "memoryTelemetry?.effective_mb" in bar_src
+    assert "memoryTelemetry?.within_budget" in bar_src
+    assert 'const memBadgeLabel = cgroupVal != null ? "MEM" : "RSS";' in bar_src
+
+    # FAB-17: Historical incident switching aborts prior fetches, guards sequence, and preserves 409 conflict feedback
+    assert "historyAbortRef" in app_src
+    assert "historyLoadSeqRef" in app_src
+    assert "if (historyAbortRef.current) historyAbortRef.current.abort();" in app_src
+    assert "preserveFeedback = false" in app_src
+    assert app_src.count("handleSelectHistoricalIncident(incidentId, { preserveFeedback: true })") == 2
+
+    # FAB-18: UnifiedKnowledgeCenter aborts all 5 async loaders on unmount/refetch & surfaces YMS/FDC 503 errors with retry
+    for ref_name in ("supAbortRef", "ymsKbAbortRef", "ymsGovAbortRef", "fdcKbAbortRef", "fdcGovAbortRef"):
+        assert f"if ({ref_name}.current) {ref_name}.current.abort();" in kc_src
+    assert "YMS 案例库不可达" in kc_src
+    assert "FDC 阈值配置不可达" in kc_src
+    assert kc_src.count("重试连接") >= 2
+    assert "暂无近期 YMS 归因审计记录" in kc_src
+
+
+def test_optimistic_lock_409_conflict_readback_consistency(api_client: TestClient) -> None:
+    """Write -> Conflict -> Read-Back: stale expected_version returns 409 with current_version and latest schedule remains intact."""
+    r_create = api_client.post(
+        "/api/supervisor/incidents/stream",
+        json={"scenario_id": "SCEN-05", "transport_mode": "snapshot"},
+    )
+    assert r_create.status_code == 200
+    _, inc = parse_sse_stream(r_create.text)
+    inc_id = inc["incident_id"]
+    assert inc["version"] == 1
+
+    # Advance version from v1 -> v2 with a valid constraint edit
+    r_v2 = api_client.post(
+        f"/api/supervisor/incidents/{inc_id}/constraints",
+        headers={"X-Role": "approver"},
+        json={
+            "instruction": "ETCH-01:CH-B 2小时后进PM保养120分钟",
+            "expected_version": 1,
+        },
+    )
+    assert r_v2.status_code == 200
+    assert r_v2.json()["version"] == 2
+
+    # Stale v1 constraint edit & approve must both return 409 with current_version=2
+    r_stale_c = api_client.post(
+        f"/api/supervisor/incidents/{inc_id}/constraints",
+        headers={"X-Role": "approver"},
+        json={
+            "instruction": "把 LOT-202612-26 升级为加急 Hot Lot",
+            "expected_version": 1,
+        },
+    )
+    assert r_stale_c.status_code == 409
+    assert r_stale_c.json()["detail"]["code"] == "version_conflict"
+    assert r_stale_c.json()["detail"]["current_version"] == 2
+
+    r_stale_a = api_client.post(
+        f"/api/supervisor/incidents/{inc_id}/approve",
+        headers={"X-Role": "approver"},
+        json={
+            "decision": "approved",
+            "expected_version": 1,
+            "reviewer_note": "stale version attempt",
+        },
+    )
+    assert r_stale_a.status_code == 409
+    assert r_stale_a.json()["detail"]["code"] == "version_conflict"
+    assert r_stale_a.json()["detail"]["current_version"] == 2
+
+    # Read-Back verifies persisted v2 state matches and was not corrupted by stale 409 requests
+    r_read = api_client.get(f"/api/supervisor/incidents/{inc_id}")
+    assert r_read.status_code == 200
+    latest = r_read.json()
+    assert latest["version"] == 2
+    assert latest["hitl_status"] == "pending"
+    assert len(latest["active_constraints"]["pm_windows"]) == 1
+

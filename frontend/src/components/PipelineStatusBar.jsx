@@ -49,6 +49,7 @@ export default function PipelineStatusBar({
   blastRadius,
   schedule,
   rssMb,
+  memoryTelemetry = null,
   rssBudgetMb = 128,
   latencyMs,
   tokenUsage,
@@ -92,9 +93,42 @@ export default function PipelineStatusBar({
   const isResolved = effArbStatus === "resolved";
   const hasActiveCase = Boolean(incidentId || arbitration || streaming);
 
-  const rssVal = rssMb != null ? Number(rssMb) : null;
-  const budgetVal = Number(rssBudgetMb || 128);
-  const rssHealthy = rssVal == null || rssVal <= budgetVal;
+  const cgroupVal =
+    memoryTelemetry?.cgroup_current_mb != null ? Number(memoryTelemetry.cgroup_current_mb) : null;
+  const procRssVal =
+    memoryTelemetry?.rss_mb != null
+      ? Number(memoryTelemetry.rss_mb)
+      : rssMb != null
+      ? Number(rssMb)
+      : null;
+  const rssVal =
+    memoryTelemetry?.effective_mb != null
+      ? Number(memoryTelemetry.effective_mb)
+      : cgroupVal != null
+      ? cgroupVal
+      : rssMb != null
+      ? Number(rssMb)
+      : null;
+  const budgetVal = Number(memoryTelemetry?.rss_budget_mb ?? rssBudgetMb ?? 128);
+  const hardLimitVal = Number(memoryTelemetry?.container_mem_limit_mb ?? 256);
+  const rssHealthy =
+    memoryTelemetry?.within_budget != null
+      ? Boolean(memoryTelemetry.within_budget)
+      : rssVal == null || rssVal <= budgetVal;
+  const memBadgeLabel = cgroupVal != null ? "MEM" : "RSS";
+  const memTooltipParts = [
+    cgroupVal != null ? `cgroup 实占 ${cgroupVal.toFixed(1)} MB` : null,
+    procRssVal != null ? `进程 VmRSS ${procRssVal.toFixed(1)} MB` : null,
+    memoryTelemetry?.rss_anon_mb != null
+      ? `私有堆 ${Number(memoryTelemetry.rss_anon_mb).toFixed(1)} MB`
+      : null,
+    memoryTelemetry?.rss_file_mb != null
+      ? `共享映射 ${Number(memoryTelemetry.rss_file_mb).toFixed(1)} MB`
+      : null,
+  ].filter(Boolean);
+  const memTooltip = memTooltipParts.length
+    ? `Supervisor 运行内存水位：${memTooltipParts.join(" · ")}（安全水位 <= ${budgetVal} MB / 硬限 ${hardLimitVal} MB）`
+    : `Supervisor 主进程常驻物理内存 (安全水位 <= ${budgetVal} MB / 容器硬限 ${hardLimitVal} MB)`;
   const totalTokens =
     typeof tokenUsage === "number"
       ? tokenUsage
@@ -311,9 +345,9 @@ export default function PipelineStatusBar({
 
         {/* Right Telemetry + Lightweight Glossary Popover + Theme */}
         <div className="flex flex-wrap items-center gap-1.5 relative" ref={glossaryRef}>
-          {/* RSS Memory */}
+          {/* Effective Memory (cgroup MemoryCurrent aligned on Linux ECS, VmRSS fallback) */}
           <div
-            title={`Supervisor 主进程常驻物理内存 (安全水位 <= ${budgetVal} MB / 容器硬限 256 MB)`}
+            title={memTooltip}
             className={`px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums flex items-center gap-1 ${
               rssHealthy
                 ? "bg-emerald-50/80 border-emerald-200 text-emerald-800 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-300"
@@ -321,7 +355,7 @@ export default function PipelineStatusBar({
             }`}
           >
             <Activity className="w-3 h-3 shrink-0" />
-            <span>RSS {rssVal != null ? `${rssVal.toFixed(1)} MB` : "-- MB"}</span>
+            <span>{memBadgeLabel} {rssVal != null ? `${rssVal.toFixed(1)} MB` : "-- MB"}</span>
           </div>
 
           {/* Latency */}

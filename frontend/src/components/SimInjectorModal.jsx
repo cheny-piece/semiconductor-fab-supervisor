@@ -1,0 +1,535 @@
+import React, { useEffect, useState } from "react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Download,
+  ExternalLink,
+  FlaskConical,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Waves,
+  X,
+} from "lucide-react";
+import { apiUrl } from "../utils/apiBase.js";
+import { readHttpError } from "../utils/httpError.js";
+
+const DEFAULT_CHAMBERS = [
+  "ETCH-01:CH-A",
+  "ETCH-01:CH-B",
+  "ETCH-02:CH-A",
+  "ETCH-02:CH-B",
+  "ETCH-03:CH-A",
+  "ETCH-03:CH-B",
+];
+
+export default function SimInjectorModal({
+  open,
+  onClose,
+  activeSimCount = 0,
+  onInjected,
+  onResetDone,
+  onLaunchLiveConsultation,
+  onJumpToYms,
+  onJumpToFdc,
+}) {
+  const [templates, setTemplates] = useState([]);
+  const [chambers, setChambers] = useState(DEFAULT_CHAMBERS);
+  const [references, setReferences] = useState([]);
+  const [loadingTpl, setLoadingTpl] = useState(false);
+
+  const [templateId, setTemplateId] = useState("conflict_b_subthreshold");
+  const [targetChamber, setTargetChamber] = useState("ETCH-01:CH-B");
+  const [confounderChamber, setConfounderChamber] = useState("ETCH-02:CH-A");
+  const [alpha, setAlpha] = useState(0.48);
+  const [affectedLots, setAffectedLots] = useState(4);
+  const [seed, setSeed] = useState(() => Math.floor(100000 + Math.random() * 899999));
+
+  const [showRefs, setShowRefs] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
+  const [result, setResult] = useState(null);
+  const [resetInfo, setResetInfo] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setErrMsg("");
+    setResetInfo("");
+    if (templates.length > 0) return;
+    setLoadingTpl(true);
+    fetch(apiUrl("/api/sim/templates"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        const list = Array.isArray(data.templates) ? data.templates : [];
+        setTemplates(list);
+        if (Array.isArray(data.etch_chambers) && data.etch_chambers.length > 0) {
+          setChambers(data.etch_chambers);
+        }
+        if (Array.isArray(data.references)) setReferences(data.references);
+        const def = list.find((t) => t.template_id === "conflict_b_subthreshold") || list[0];
+        if (def) {
+          setTemplateId(def.template_id);
+          if (def.allow_chamber_pick && def.default_chamber) setTargetChamber(def.default_chamber);
+          if (def.default_confounder) setConfounderChamber(def.default_confounder);
+          setAlpha(Number(def.default_alpha ?? 0.9));
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingTpl(false));
+  }, [open, templates.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const activeTpl = templates.find((t) => t.template_id === templateId) || null;
+
+  const handleSelectTemplate = (tpl) => {
+    setTemplateId(tpl.template_id);
+    if (tpl.allow_chamber_pick && tpl.default_chamber) {
+      setTargetChamber(tpl.default_chamber);
+    }
+    if (tpl.default_confounder) {
+      setConfounderChamber(tpl.default_confounder);
+    }
+    setAlpha(Number(tpl.default_alpha ?? 0));
+    setResult(null);
+    setErrMsg("");
+  };
+
+  const handleInject = async () => {
+    setBusy(true);
+    setErrMsg("");
+    setResetInfo("");
+    try {
+      const payload = {
+        template_id: templateId,
+        target_chamber: activeTpl?.allow_chamber_pick ? targetChamber : undefined,
+        confounder_chamber: activeTpl?.allow_confounder_pick ? confounderChamber : undefined,
+        alpha: activeTpl && activeTpl.alpha_max > 0 ? Number(alpha) : 0,
+        affected_lot_count: Number(affectedLots),
+        seed: Number(seed),
+      };
+      const resp = await fetch(apiUrl("/api/sim/inject"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(await readHttpError(resp));
+      const data = await resp.json();
+      setResult(data);
+      onInjected?.(data);
+    } catch (err) {
+      setErrMsg(`注入失败：${err?.message || "网络异常"}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetAll = async () => {
+    setResetBusy(true);
+    setErrMsg("");
+    try {
+      const resp = await fetch(apiUrl("/api/sim/reset"), { method: "DELETE" });
+      if (!resp.ok) throw new Error(await readHttpError(resp));
+      const data = await resp.json();
+      setResult(null);
+      setResetInfo(
+        `已清空三端沙箱：总控 ${data.supervisor_removed_scenarios || 0} 个场景、YMS ${data.yms_removed_lots || 0} 批、FDC ${data.fdc_removed_wafers || 0} 片。`
+      );
+      onResetDone?.(data);
+    } catch (err) {
+      setErrMsg(`清空沙箱失败：${err?.message || "网络异常"}`);
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const fdcProvEntries = Object.entries(result?.provenance?.fdc_provenance || {});
+  const ymsProv = result?.provenance?.yms_provenance || {};
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="可控故障注入实验台"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+    >
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 bg-slate-50/80 dark:bg-slate-950/60">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <FlaskConical className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                可控故障注入实验台（三系统真实联调）
+              </h2>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              基于 4 份公开工业基准向 YMS、FDC 与总控独立沙箱同步注入全新批次（零真值标签透传、强制 Live 盲破案、支持下载原始 CSV 独立验算）。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭实验台"
+            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-4 overflow-y-auto space-y-4 text-xs">
+          {/* 1. Physical Fault Templates */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-800 dark:text-slate-100">
+                ① 选择物理自洽故障考题（禁止违背工艺常识的组合）
+              </span>
+              <span className="text-[10px] text-slate-500">当前沙箱：{activeSimCount}/5 批</span>
+            </div>
+            {loadingTpl ? (
+              <div className="p-4 text-center text-slate-500 animate-pulse">加载故障机理模板...</div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {templates.map((tpl) => {
+                  const selected = tpl.template_id === templateId;
+                  return (
+                    <button
+                      key={tpl.template_id}
+                      type="button"
+                      onClick={() => handleSelectTemplate(tpl)}
+                      className={`p-2.5 rounded-xl border text-left transition space-y-1 ${
+                        selected
+                          ? "bg-indigo-50/90 dark:bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/40"
+                          : "bg-slate-50/70 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="font-bold text-slate-900 dark:text-slate-100 text-[11px]">
+                        {tpl.label}
+                      </div>
+                      <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {tpl.plain_desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Controllable Parameters */}
+          {activeTpl && (
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {activeTpl.allow_chamber_pick && (
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    {activeTpl.template_id === "abstain_weak_noise" ? "探测对照刻蚀腔室" : "指定真凶刻蚀腔室"}
+                  </span>
+                  <select
+                    value={targetChamber}
+                    onChange={(e) => setTargetChamber(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                  >
+                    {chambers.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {ch}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {activeTpl.allow_confounder_pick && (
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    指定无辜「冤大头」刻蚀腔（真凶固定 CMP-01:PLATEN-2）
+                  </span>
+                  <select
+                    value={confounderChamber}
+                    onChange={(e) => setConfounderChamber(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                  >
+                    {chambers.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {ch}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {activeTpl.alpha_max > 0 && (
+                <label className="space-y-1 block">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      LAM 9600 故障波形混合系数 (α)
+                    </span>
+                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                      α = {Number(alpha).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={activeTpl.alpha_min}
+                    max={activeTpl.alpha_max}
+                    step={0.02}
+                    value={alpha}
+                    onChange={(e) => setAlpha(Number(e.target.value))}
+                    className="w-full accent-indigo-600"
+                  />
+                  <div className="text-[10px] text-slate-500">
+                    {activeTpl.template_id === "conflict_b_subthreshold"
+                      ? "自动标定至 3.7σ~4.8σ 亚阈值带（低于 5.5σ 默认报警线）"
+                      : "越大表示故障波形幅值越强（保留真实步序形态）"}
+                  </div>
+                </label>
+              )}
+
+              <label className="space-y-1 block">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    过去账波及批次数（SMT2020 MES）
+                  </span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
+                    {affectedLots} 批 ({affectedLots * 25} 片)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={8}
+                  step={1}
+                  value={affectedLots}
+                  onChange={(e) => setAffectedLots(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  可复现随机种子 (Seed)
+                </span>
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    value={seed}
+                    onChange={(e) => setSeed(Number(e.target.value) || 20261228)}
+                    className="flex-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSeed(Math.floor(100000 + Math.random() * 899999))}
+                    className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-[11px] inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    换种子
+                  </button>
+                </div>
+              </label>
+            </div>
+          )}
+
+          {/* 3. Expandable 4-Layer Public Benchmark Provenance References */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowRefs((v) => !v)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/50"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                查看 4 层公开数据来源与论文出处（WM-811K · MixedWM38 · LAM 9600 · SMT2020 · IBM arXiv）
+              </span>
+              {showRefs ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+            {showRefs && (
+              <div className="p-3 space-y-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                {references.map((ref) => (
+                  <div key={ref.layer} className="text-[11px] space-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">{ref.layer}</span>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={ref.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-0.5 font-mono text-[10px]"
+                        >
+                          <span>原始出处</span>
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                        {ref.secondary_url && (
+                          <a
+                            href={ref.secondary_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-0.5 font-mono text-[10px]"
+                          >
+                            <span>开源基准</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                      {ref.name} — {ref.method}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {errMsg && (
+            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
+              {errMsg}
+            </div>
+          )}
+
+          {resetInfo && (
+            <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs">
+              {resetInfo}
+            </div>
+          )}
+
+          {/* 4. Injection Success Handoff Panel (3-Stage Entry Points + Raw CSV Bundle) */}
+          {result && (
+            <div className="p-3.5 rounded-xl border-2 border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/70 dark:bg-emerald-950/25 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-emerald-900 dark:text-emerald-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    已同步落盘至三套服务沙箱：{result.sim_id}（{result.lot_id}）
+                  </span>
+                </div>
+                <a
+                  href={apiUrl(result.bundle_url)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-emerald-50"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>下载原始 CSV 验算包 (.zip)</span>
+                </a>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-200/80 dark:border-emerald-500/30 space-y-0.5">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200">YMS 良率台数据源</div>
+                  <div className="font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                    批次 {result.lot_id} · 晶圆 {result.wafer_id}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {ymsProv.wm811k_sample_idx != null
+                      ? `WM-811K 真实样本 #${ymsProv.wm811k_sample_idx}${ymsProv.superposition ? " + MixedWM38 叠加" : ""}`
+                      : ymsProv.dataset || "WM-811K 抽样池"}
+                  </div>
+                </div>
+                <div className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-200/80 dark:border-emerald-500/30 space-y-0.5">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200">FDC 波形台数据源</div>
+                  {fdcProvEntries.map(([ch, p]) => (
+                    <div key={ch} className="text-[10px] font-mono text-slate-600 dark:text-slate-400">
+                      {ch} → {result.fdc_wafer_map?.[ch]}（正常 {p.source_normal_wafer}
+                      {p.source_fault_wafer ? ` + 故障 ${p.source_fault_wafer} α=${p.alpha}` : ""} · max|Z|={p.measured_max_abs_z}σ）
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    onLaunchLiveConsultation?.(result.sim_id);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+                >
+                  <span>直接启动总控 Live 盲破案</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    onJumpToYms?.({ lotId: result.lot_id, waferId: result.wafer_id });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>先去 YMS 良率台看新晶圆</span>
+                </button>
+                {result.fdc_wafer_id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose?.();
+                      onJumpToFdc?.({
+                        waferId: result.fdc_wafer_id,
+                        chamber: result.fdc_chamber,
+                        lotId: result.lot_id,
+                      });
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <Waves className="w-3.5 h-3.5 text-sky-500" />
+                    <span>先去 FDC 波形台看新波形</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            disabled={resetBusy}
+            onClick={handleResetAll}
+            className="px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{resetBusy ? "清空中..." : "一键清空三端仿真数据"}</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              disabled={busy || !activeTpl}
+              onClick={handleInject}
+              className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <FlaskConical className="w-3.5 h-3.5" />
+              <span>{busy ? "正在注入三系统..." : "一键注入三系统沙箱"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

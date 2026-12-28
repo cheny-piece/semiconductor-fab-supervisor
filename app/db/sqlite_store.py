@@ -163,6 +163,22 @@ class SQLiteSupervisorStore:
                         blocked_calls INTEGER NOT NULL DEFAULT 0,
                         updated_at TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS sim_scenarios (
+                        sim_id TEXT PRIMARY KEY,
+                        lot_id TEXT NOT NULL,
+                        wafer_id TEXT NOT NULL,
+                        template_id TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        fdc_wafer_map_json TEXT NOT NULL DEFAULT '{}',
+                        mes_trackout_json TEXT NOT NULL DEFAULT '[]',
+                        sealed_ground_truth_json TEXT NOT NULL DEFAULT '{}',
+                        provenance_json TEXT NOT NULL DEFAULT '{}',
+                        raw_bundle_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL
+                    );
                     """
                 )
                 existing_cols = {
@@ -175,6 +191,10 @@ class SQLiteSupervisorStore:
                 if "detection_source" not in existing_cols:
                     conn.execute(
                         "ALTER TABLE incidents ADD COLUMN detection_source TEXT NOT NULL DEFAULT 'auto';"
+                    )
+                if "is_simulated" not in existing_cols:
+                    conn.execute(
+                        "ALTER TABLE incidents ADD COLUMN is_simulated INTEGER NOT NULL DEFAULT 0;"
                     )
                 conn.executescript(
                     """
@@ -220,12 +240,12 @@ class SQLiteSupervisorStore:
                         incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
                         transport_mode, version, status, hitl_status, conflict_type,
                         reverify_rounds, joint_confidence, quarantined_chamber,
-                        wip_scenario_id, detection_source,
+                        wip_scenario_id, detection_source, is_simulated,
                         active_constraints_json, constraint_edit_count,
                         swimlane_events_json, arbitration_json, blast_radius_json,
                         schedule_json, committed_order_json, latency_ms,
                         token_usage_json, trace_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         record["incident_id"],
@@ -243,6 +263,7 @@ class SQLiteSupervisorStore:
                         record.get("quarantined_chamber"),
                         str(record.get("wip_scenario_id") or "default"),
                         str(record.get("detection_source") or "auto"),
+                        1 if (record.get("is_simulated") or str(record.get("scenario_id") or "").upper().startswith("SIM-")) else 0,
                         json.dumps(record.get("active_constraints") or {}, ensure_ascii=False),
                         int(record.get("constraint_edit_count", 0)),
                         json.dumps(record.get("swimlane_events") or [], ensure_ascii=False),
@@ -344,6 +365,7 @@ class SQLiteSupervisorStore:
             "quarantined_chamber": row["quarantined_chamber"],
             "wip_scenario_id": str(row["wip_scenario_id"] or "default") if "wip_scenario_id" in keys else "default",
             "detection_source": str(row["detection_source"] or "auto") if "detection_source" in keys else "auto",
+            "is_simulated": bool(int(row["is_simulated"])) if "is_simulated" in keys and row["is_simulated"] is not None else False,
             "active_constraints": json.loads(row["active_constraints_json"] or "{}"),
             "constraint_edit_count": int(row["constraint_edit_count"]),
             "swimlane_events": json.loads(row["swimlane_events_json"] or "[]"),
@@ -667,31 +689,36 @@ class SQLiteSupervisorStore:
                     conn.execute("ROLLBACK;")
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
 
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO verified_arbitration_cases (
-                        case_memory_id, incident_id, scenario_id, lot_id, defect_pattern,
-                        conflict_type, primary_root_json, secondary_roots_json,
-                        falsified_suspects_json, joint_confidence, executive_summary,
-                        reviewer_note, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        case_memory_id,
-                        incident_id,
-                        row["scenario_id"],
-                        row["lot_id"],
-                        row["defect_pattern"],
-                        row["conflict_type"],
-                        json.dumps(arb.get("primary_root") or {}, ensure_ascii=False),
-                        json.dumps(arb.get("secondary_roots") or [], ensure_ascii=False),
-                        json.dumps(arb.get("falsified_suspects") or [], ensure_ascii=False),
-                        float(arb.get("joint_confidence") or row["joint_confidence"] or 0.0),
-                        str(arb.get("executive_summary") or ""),
-                        reviewer_note,
-                        now,
-                    ),
-                )
+                is_sim_inc = bool(
+                    int(row["is_simulated"]) if "is_simulated" in row.keys() and row["is_simulated"] is not None else 0
+                ) or str(row["scenario_id"] or "").upper().startswith("SIM-")
+                effective_case_id: Optional[str] = None if is_sim_inc else case_memory_id
+                if not is_sim_inc:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO verified_arbitration_cases (
+                            case_memory_id, incident_id, scenario_id, lot_id, defect_pattern,
+                            conflict_type, primary_root_json, secondary_roots_json,
+                            falsified_suspects_json, joint_confidence, executive_summary,
+                            reviewer_note, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            case_memory_id,
+                            incident_id,
+                            row["scenario_id"],
+                            row["lot_id"],
+                            row["defect_pattern"],
+                            row["conflict_type"],
+                            json.dumps(arb.get("primary_root") or {}, ensure_ascii=False),
+                            json.dumps(arb.get("secondary_roots") or [], ensure_ascii=False),
+                            json.dumps(arb.get("falsified_suspects") or [], ensure_ascii=False),
+                            float(arb.get("joint_confidence") or row["joint_confidence"] or 0.0),
+                            str(arb.get("executive_summary") or ""),
+                            reviewer_note,
+                            now,
+                        ),
+                    )
 
                 conn.execute(
                     """
@@ -705,7 +732,8 @@ class SQLiteSupervisorStore:
                         new_ver,
                         json.dumps(
                             {
-                                "case_memory_id": case_memory_id,
+                                "case_memory_id": effective_case_id,
+                                "sandbox_isolated": is_sim_inc,
                                 "reviewer_note": reviewer_note,
                                 "committed_order": committed_order,
                             },
@@ -722,7 +750,8 @@ class SQLiteSupervisorStore:
                     "version": new_ver,
                     "hitl_status": "approved",
                     "committed_order": committed_order,
-                    "case_memory_id": case_memory_id,
+                    "case_memory_id": effective_case_id,
+                    "sandbox_isolated": is_sim_inc,
                     "pitfall_id": None,
                 }
             except Exception:
@@ -1263,21 +1292,173 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _row_to_sim_scenario(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "sim_id": row["sim_id"],
+            "scenario_id": row["sim_id"],
+            "lot_id": row["lot_id"],
+            "wafer_id": row["wafer_id"],
+            "template_id": row["template_id"],
+            "category": row["category"],
+            "title": row["title"],
+            "description": row["description"],
+            "fdc_wafer_map": json.loads(row["fdc_wafer_map_json"] or "{}"),
+            "mes_trackout_rows": json.loads(row["mes_trackout_json"] or "[]"),
+            "sealed_ground_truth": json.loads(row["sealed_ground_truth_json"] or "{}"),
+            "provenance": json.loads(row["provenance_json"] or "{}"),
+            "raw_bundle_files": json.loads(row["raw_bundle_json"] or "{}"),
+            "created_at": row["created_at"],
+            "is_simulated": True,
+        }
+
+    def save_sim_scenario(
+        self,
+        *,
+        sim_id: str,
+        lot_id: str,
+        wafer_id: str,
+        template_id: str,
+        category: str,
+        title: str,
+        description: str,
+        fdc_wafer_map: Dict[str, str],
+        mes_trackout_rows: List[Dict[str, Any]],
+        sealed_ground_truth: Dict[str, Any],
+        provenance: Dict[str, Any],
+        raw_bundle_files: Dict[str, str],
+        max_scenarios: int = 5,
+    ) -> Dict[str, Any]:
+        now = _utc_now_iso()
+        evicted: List[str] = []
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute("DELETE FROM sim_scenarios WHERE sim_id = ?;", (sim_id,))
+                rows = conn.execute(
+                    "SELECT sim_id FROM sim_scenarios ORDER BY created_at ASC, rowid ASC;"
+                ).fetchall()
+                existing_ids = [str(r["sim_id"]) for r in rows]
+                while len(existing_ids) >= max(1, int(max_scenarios)):
+                    old_id = existing_ids.pop(0)
+                    conn.execute("DELETE FROM sim_scenarios WHERE sim_id = ?;", (old_id,))
+                    evicted.append(old_id)
+                conn.execute(
+                    """
+                    INSERT INTO sim_scenarios (
+                        sim_id, lot_id, wafer_id, template_id, category, title, description,
+                        fdc_wafer_map_json, mes_trackout_json, sealed_ground_truth_json,
+                        provenance_json, raw_bundle_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        sim_id,
+                        lot_id,
+                        wafer_id,
+                        template_id,
+                        category,
+                        title,
+                        description,
+                        json.dumps(fdc_wafer_map, ensure_ascii=False),
+                        json.dumps(mes_trackout_rows, ensure_ascii=False),
+                        json.dumps(sealed_ground_truth, ensure_ascii=False),
+                        json.dumps(provenance, ensure_ascii=False),
+                        json.dumps(raw_bundle_files, ensure_ascii=False),
+                        now,
+                    ),
+                )
+                conn.execute("COMMIT;")
+                return {"sim_id": sim_id, "evicted_sim_ids": evicted, "created_at": now}
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def list_sim_scenarios(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM sim_scenarios ORDER BY created_at DESC, rowid DESC;"
+                ).fetchall()
+                return [self._row_to_sim_scenario(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_sim_scenario(self, sim_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM sim_scenarios WHERE UPPER(sim_id) = UPPER(?);",
+                    (sim_id,),
+                ).fetchone()
+                return self._row_to_sim_scenario(row) if row else None
+            finally:
+                conn.close()
+
+    def get_sim_scenario_by_lot(self, lot_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM sim_scenarios WHERE UPPER(lot_id) = UPPER(?);",
+                    (lot_id,),
+                ).fetchone()
+                return self._row_to_sim_scenario(row) if row else None
+            finally:
+                conn.close()
+
+    def clear_sim_scenarios(self) -> Dict[str, int]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                c1 = conn.execute("DELETE FROM sim_scenarios;").rowcount
+                sim_inc_rows = conn.execute(
+                    "SELECT incident_id FROM incidents WHERE COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';"
+                ).fetchall()
+                sim_inc_ids = [str(r["incident_id"]) for r in sim_inc_rows]
+                if sim_inc_ids:
+                    placeholders = ",".join("?" for _ in sim_inc_ids)
+                    conn.execute(f"DELETE FROM incident_events WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids))
+                    c2 = conn.execute(f"DELETE FROM incidents WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids)).rowcount
+                else:
+                    c2 = 0
+                conn.execute("COMMIT;")
+                return {"removed_scenarios": int(c1 or 0), "removed_incidents": int(c2 or 0)}
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
     def get_observability_stats(self, daily_limit: int) -> Dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
                 status_rows = conn.execute(
-                    "SELECT status, COUNT(*) AS cnt FROM incidents GROUP BY status;"
+                    "SELECT status, COUNT(*) AS cnt FROM incidents WHERE COALESCE(is_simulated, 0) = 0 GROUP BY status;"
                 ).fetchall()
                 routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
 
                 conflict_rows = conn.execute(
-                    "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents GROUP BY ctype;"
+                    "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents WHERE COALESCE(is_simulated, 0) = 0 GROUP BY ctype;"
                 ).fetchall()
                 conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
 
+                sim_inc_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS c FROM incidents WHERE COALESCE(is_simulated, 0) = 1;"
+                    ).fetchone()["c"]
+                )
+                sim_scen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
+
                 flywheel = self.get_flywheel_observability_summary()
+                flywheel["simulated_incidents_count"] = sim_inc_cnt
+                flywheel["active_sim_scenarios_count"] = sim_scen_cnt
 
                 recent_rows = conn.execute(
                     """
@@ -1327,6 +1508,8 @@ class SQLiteSupervisorStore:
                         "zero_verified_pollution": flywheel["zero_verified_pollution"],
                         "latest_verified_at": flywheel["latest_verified_at"],
                         "latest_pitfall_at": flywheel["latest_pitfall_at"],
+                        "simulated_incidents_count": flywheel["simulated_incidents_count"],
+                        "active_sim_scenarios_count": flywheel["active_sim_scenarios_count"],
                     },
                     "latency_summary": {
                         "sample_count": len(s_lat),

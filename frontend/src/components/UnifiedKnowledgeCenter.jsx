@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArchiveRestore,
   ArrowRight,
@@ -157,110 +157,206 @@ export default function UnifiedKnowledgeCenter({
   const [fdcBusy, setFdcBusy] = useState(false);
   const [fdcLoaded, setFdcLoaded] = useState(false);
 
+  const supAbortRef = useRef(null);
+  const ymsKbAbortRef = useRef(null);
+  const ymsGovAbortRef = useRef(null);
+  const fdcKbAbortRef = useRef(null);
+  const fdcGovAbortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (supAbortRef.current) supAbortRef.current.abort();
+      if (ymsKbAbortRef.current) ymsKbAbortRef.current.abort();
+      if (ymsGovAbortRef.current) ymsGovAbortRef.current.abort();
+      if (fdcKbAbortRef.current) fdcKbAbortRef.current.abort();
+      if (fdcGovAbortRef.current) fdcGovAbortRef.current.abort();
+    };
+  }, []);
+
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
 
-  // Loaders
+  // Loaders (with AbortController race/unmount guards & zero silent non-2xx swallowing)
   const loadSupervisorData = async (q = ocapQuery) => {
+    if (supAbortRef.current) supAbortRef.current.abort();
+    const ctrl = new AbortController();
+    supAbortRef.current = ctrl;
     setOcapLoading(true);
     setSupErr("");
     try {
       const [r1, r2] = await Promise.all([
-        fetch(apiUrl(`/api/supervisor/knowledge/ocap?q=${encodeURIComponent(q)}&top_k=12`)),
-        fetch(apiUrl("/api/supervisor/knowledge/cases")),
+        fetch(apiUrl(`/api/supervisor/knowledge/ocap?q=${encodeURIComponent(q)}&top_k=12`), {
+          signal: ctrl.signal,
+        }),
+        fetch(apiUrl("/api/supervisor/knowledge/cases"), { signal: ctrl.signal }),
       ]);
+      if (supAbortRef.current !== ctrl) return;
       const errs = [];
       if (r1.ok) {
         const d1 = await r1.json();
+        if (supAbortRef.current !== ctrl) return;
         setOcapDocs(d1.results || []);
         setOcapTotal(d1.total_docs || (d1.results || []).length);
       } else {
         errs.push(`OCAP 检索失败（${await readHttpError(r1)}）`);
       }
       if (r2.ok) {
-        setSupCases(await r2.json());
+        const d2 = await r2.json();
+        if (supAbortRef.current !== ctrl) return;
+        setSupCases(d2);
       } else {
         errs.push(`案例飞轮加载失败（${await readHttpError(r2)}）`);
       }
       if (errs.length > 0) setSupErr(errs.join("；"));
     } catch (e) {
+      if (e?.name === "AbortError" || supAbortRef.current !== ctrl) return;
       setSupErr(`总控知识库加载失败：${e?.message || "网络异常"}`);
     } finally {
-      setOcapLoading(false);
-      setSupLoaded(true);
+      if (supAbortRef.current === ctrl) {
+        supAbortRef.current = null;
+        setOcapLoading(false);
+        setSupLoaded(true);
+      }
     }
   };
 
   const loadYmsKb = async (q = ymsQuery) => {
+    if (ymsKbAbortRef.current) ymsKbAbortRef.current.abort();
+    const ctrl = new AbortController();
+    ymsKbAbortRef.current = ctrl;
     setYmsKbLoading(true);
     setYmsMsg({ text: "", isError: false });
     try {
-      const r = await fetch(ymsApiUrl(`api/yms/knowledge/search?q=${encodeURIComponent(q)}&top_k=6`));
+      const r = await fetch(ymsApiUrl(`api/yms/knowledge/search?q=${encodeURIComponent(q)}&top_k=6`), {
+        signal: ctrl.signal,
+      });
+      if (ymsKbAbortRef.current !== ctrl) return;
       if (!r.ok) throw new Error(await readHttpError(r));
       const d = await r.json();
+      if (ymsKbAbortRef.current !== ctrl) return;
       setYmsHits(d.results || []);
     } catch (e) {
+      if (e?.name === "AbortError" || ymsKbAbortRef.current !== ctrl) return;
       setYmsMsg({ text: `YMS 知识库检索失败：${e.message}`, isError: true });
     } finally {
-      setYmsKbLoading(false);
+      if (ymsKbAbortRef.current === ctrl) {
+        ymsKbAbortRef.current = null;
+        setYmsKbLoading(false);
+      }
     }
   };
 
   const loadYmsGovernance = async () => {
+    if (ymsGovAbortRef.current) ymsGovAbortRef.current.abort();
+    const ctrl = new AbortController();
+    ymsGovAbortRef.current = ctrl;
     try {
       const [rc, ra] = await Promise.all([
-        fetch(ymsApiUrl("api/yms/cases?status=all")),
-        fetch(ymsApiUrl("api/yms/analyses?limit=15")),
+        fetch(ymsApiUrl("api/yms/cases?status=all"), { signal: ctrl.signal }),
+        fetch(ymsApiUrl("api/yms/analyses?limit=15"), { signal: ctrl.signal }),
       ]);
+      if (ymsGovAbortRef.current !== ctrl) return;
+      const errs = [];
       if (rc.ok) {
         const dc = await rc.json();
+        if (ymsGovAbortRef.current !== ctrl) return;
         setYmsCases(dc.cases || []);
+      } else {
+        errs.push(`YMS 案例库不可达（${await readHttpError(rc)}）`);
       }
       if (ra.ok) {
         const da = await ra.json();
+        if (ymsGovAbortRef.current !== ctrl) return;
         setYmsAnalyses(da.analyses || []);
+      } else {
+        errs.push(`YMS 审计记录加载失败（${await readHttpError(ra)}）`);
+      }
+      if (errs.length > 0) {
+        setYmsMsg({ text: errs.join("；"), isError: true });
       }
     } catch (e) {
+      if (e?.name === "AbortError" || ymsGovAbortRef.current !== ctrl) return;
       setYmsMsg({ text: `YMS 案例加载失败：${e.message}`, isError: true });
     } finally {
-      setYmsLoaded(true);
+      if (ymsGovAbortRef.current === ctrl) {
+        ymsGovAbortRef.current = null;
+        setYmsLoaded(true);
+      }
     }
   };
 
   const loadFdcKb = async (q = fdcQuery) => {
+    if (fdcKbAbortRef.current) fdcKbAbortRef.current.abort();
+    const ctrl = new AbortController();
+    fdcKbAbortRef.current = ctrl;
     setFdcKbLoading(true);
     setFdcMsg({ text: "", isError: false });
     try {
-      const r = await fetch(fdcApiUrl(`api/knowledge/search?q=${encodeURIComponent(q)}&top_k=6`));
+      const r = await fetch(fdcApiUrl(`api/knowledge/search?q=${encodeURIComponent(q)}&top_k=6`), {
+        signal: ctrl.signal,
+      });
+      if (fdcKbAbortRef.current !== ctrl) return;
       if (!r.ok) throw new Error(await readHttpError(r));
       const d = await r.json();
+      if (fdcKbAbortRef.current !== ctrl) return;
       setFdcHits(Array.isArray(d) ? d : d.results || d.hits || []);
     } catch (e) {
+      if (e?.name === "AbortError" || fdcKbAbortRef.current !== ctrl) return;
       setFdcMsg({ text: `FDC 手册检索失败：${e.message}`, isError: true });
     } finally {
-      setFdcKbLoading(false);
+      if (fdcKbAbortRef.current === ctrl) {
+        fdcKbAbortRef.current = null;
+        setFdcKbLoading(false);
+      }
     }
   };
 
   const loadFdcGovernance = async () => {
+    if (fdcGovAbortRef.current) fdcGovAbortRef.current.abort();
+    const ctrl = new AbortController();
+    fdcGovAbortRef.current = ctrl;
     try {
       const [rc, rs, ra] = await Promise.all([
-        fetch(ymsApiUrl("api/hub/fdc/cases")),
-        fetch(fdcApiUrl("api/settings")),
-        fetch(fdcApiUrl("api/audit/summary")),
+        fetch(ymsApiUrl("api/hub/fdc/cases"), { signal: ctrl.signal }),
+        fetch(fdcApiUrl("api/settings"), { signal: ctrl.signal }),
+        fetch(fdcApiUrl("api/audit/summary"), { signal: ctrl.signal }),
       ]);
+      if (fdcGovAbortRef.current !== ctrl) return;
+      const errs = [];
       if (rc.ok) {
         const dc = await rc.json();
+        if (fdcGovAbortRef.current !== ctrl) return;
         setFdcActiveCases((dc.active || []).slice().reverse());
         setFdcRevokedCases(dc.revoked || []);
+      } else {
+        errs.push(`FDC 案例库加载失败（${await readHttpError(rc)}）`);
       }
-      if (rs.ok) setFdcSettings(await rs.json());
-      if (ra.ok) setFdcAudit(await ra.json());
+      if (rs.ok) {
+        const ds = await rs.json();
+        if (fdcGovAbortRef.current !== ctrl) return;
+        setFdcSettings(ds);
+      } else {
+        errs.push(`FDC 阈值配置不可达（${await readHttpError(rs)}）`);
+      }
+      if (ra.ok) {
+        const da = await ra.json();
+        if (fdcGovAbortRef.current !== ctrl) return;
+        setFdcAudit(da);
+      } else {
+        errs.push(`FDC 审计指标不可达（${await readHttpError(ra)}）`);
+      }
+      if (errs.length > 0) {
+        setFdcMsg({ text: errs.join("；"), isError: true });
+      }
     } catch (e) {
+      if (e?.name === "AbortError" || fdcGovAbortRef.current !== ctrl) return;
       setFdcMsg({ text: `FDC 案例与配置加载失败：${e.message}`, isError: true });
     } finally {
-      setFdcLoaded(true);
+      if (fdcGovAbortRef.current === ctrl) {
+        fdcGovAbortRef.current = null;
+        setFdcLoaded(true);
+      }
     }
   };
 
@@ -821,8 +917,21 @@ export default function UnifiedKnowledgeCenter({
                 </div>
               </div>
               {ymsMsg.text && (
-                <div className={`p-2 rounded text-xs ${ymsMsg.isError ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300" : "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"}`}>
-                  {ymsMsg.text}
+                <div className={`p-2 rounded text-xs flex flex-wrap items-center justify-between gap-2 ${ymsMsg.isError ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300" : "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"}`}>
+                  <span>{ymsMsg.text}</span>
+                  {ymsMsg.isError && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setYmsMsg({ text: "", isError: false });
+                        loadYmsGovernance();
+                        loadYmsKb(ymsQuery);
+                      }}
+                      className="px-2 py-0.5 rounded border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 hover:bg-red-50 text-[11px] font-semibold shrink-0"
+                    >
+                      重试连接
+                    </button>
+                  )}
                 </div>
               )}
               <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
@@ -881,26 +990,32 @@ export default function UnifiedKnowledgeCenter({
               </button>
             </div>
             <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
-              {ymsAnalyses.map((a) => (
-                <div key={a.analysis_id} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">
-                      {a.wafer_id} · {a.final_pattern}
+              {ymsAnalyses.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">
+                  暂无近期 YMS 归因审计记录；前往 YMS 良率台完成归因后将自动同步至此处。
+                </p>
+              ) : (
+                ymsAnalyses.map((a) => (
+                  <div key={a.analysis_id} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {a.wafer_id} · {a.final_pattern}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {a.lot_id} · 良率 {a.yield_pct}% · {YMS_STATUS_ZH[a.status] || a.status}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500">
-                      {a.lot_id} · 良率 {a.yield_pct}% · {YMS_STATUS_ZH[a.status] || a.status}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenYmsAnalysis?.(a.analysis_id)}
+                      className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                    >
+                      回看
+                      <ArrowUpRight className="w-3 h-3" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenYmsAnalysis?.(a.analysis_id)}
-                    className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0"
-                  >
-                    回看
-                    <ArrowUpRight className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </section>
         </div>
@@ -994,8 +1109,21 @@ export default function UnifiedKnowledgeCenter({
                 </div>
               </div>
               {fdcMsg.text && (
-                <div className={`p-2 rounded text-xs ${fdcMsg.isError ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300" : "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"}`}>
-                  {fdcMsg.text}
+                <div className={`p-2 rounded text-xs flex flex-wrap items-center justify-between gap-2 ${fdcMsg.isError ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300" : "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"}`}>
+                  <span>{fdcMsg.text}</span>
+                  {fdcMsg.isError && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFdcMsg({ text: "", isError: false });
+                        loadFdcGovernance();
+                        loadFdcKb(fdcQuery);
+                      }}
+                      className="px-2 py-0.5 rounded border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 hover:bg-red-50 text-[11px] font-semibold shrink-0"
+                    >
+                      重试连接
+                    </button>
+                  )}
                 </div>
               )}
               <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { apiUrl } from "../utils/apiBase.js";
 import {
   Activity,
   AlertTriangle,
@@ -8,9 +9,11 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Download,
   ExternalLink,
   Eye,
   FileCheck2,
+  FlaskConical,
   GitCompare,
   Layers,
   Scale,
@@ -1286,12 +1289,126 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
   );
 }
 
+function SimBlindGradeCard({ simGrade }) {
+  const [showProvenance, setShowProvenance] = useState(false);
+  if (!simGrade || !simGrade.ok) return null;
+
+  const prov = simGrade.provenance || {};
+  const ymsProv = prov.yms_provenance || {};
+  const fdcProvEntries = Object.entries(prov.fdc_provenance || {});
+  const refs = Array.isArray(prov.references) ? prov.references : [];
+
+  return (
+    <div
+      className={`rounded-xl border-2 p-3 space-y-2.5 ${
+        simGrade.overall_pass
+          ? "border-emerald-400/80 dark:border-emerald-500/50 bg-emerald-50/60 dark:bg-emerald-950/20"
+          : "border-amber-400/80 dark:border-amber-500/50 bg-amber-50/70 dark:bg-amber-950/25"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+          <FlaskConical className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <span>盲测真值对账 · {simGrade.sim_id}（开封核验）</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+              simGrade.overall_pass ? "bg-emerald-600 text-white" : "bg-amber-600 text-white"
+            }`}
+          >
+            {simGrade.overall_pass ? "盲测全项通过" : "发现偏差需复核"}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {simGrade.bundle_url && (
+            <a
+              href={apiUrl(simGrade.bundle_url)}
+              target="_blank"
+              rel="noreferrer"
+              className="px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 text-[10px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" />
+              <span>下载原始 CSV 验算包</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowProvenance((v) => !v)}
+            className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline inline-flex items-center gap-0.5"
+          >
+            <span>{showProvenance ? "收起数据出处" : "查看 4 层数据出处凭证"}</span>
+            {showProvenance ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+        {(simGrade.checks || []).map((chk) => (
+          <div
+            key={chk.key}
+            className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 space-y-0.5"
+          >
+            <div className="flex items-center justify-between gap-1 font-bold">
+              <span className="text-slate-800 dark:text-slate-100">{chk.label}</span>
+              <span className={chk.passed ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
+                {chk.passed ? "✓ 通过" : "✗ 偏差"}
+              </span>
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              埋设真值：<span className="font-mono text-slate-700 dark:text-slate-300">{chk.expected}</span>
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              AI 实测：<span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{chk.actual}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {showProvenance && (
+        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 text-[11px]">
+          <div className="flex flex-wrap gap-2 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+            <span>Seed #{prov.seed}</span>
+            <span>
+              YMS：{ymsProv.wm811k_sample_idx != null ? `WM-811K 真实样本 #${ymsProv.wm811k_sample_idx}` : ymsProv.dataset || "WM-811K"}
+              {ymsProv.superposition ? ` + ${ymsProv.superposition}` : ""}
+            </span>
+            {fdcProvEntries.map(([ch, p]) => (
+              <span key={ch}>
+                FDC({ch})：{p.source_normal_wafer}
+                {p.source_fault_wafer ? `+${p.source_fault_wafer}(α=${p.alpha})` : "(正常基片)"} max|Z|={p.measured_max_abs_z}σ
+              </span>
+            ))}
+          </div>
+          <div className="space-y-1 border-t border-slate-100 dark:border-slate-800 pt-1.5">
+            {refs.map((r) => (
+              <div key={r.layer} className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                <span className="text-slate-700 dark:text-slate-300">
+                  <strong>{r.layer}</strong>：{r.name}
+                </span>
+                <a
+                  href={r.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-0.5 font-mono"
+                >
+                  <span>来源链接</span>
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ArbitrationSwimlane({
   swimlaneEvents,
   arbitration,
   blastRadius,
   schedule,
   hitlStatus,
+  simGrade = null,
   streaming,
   stageMessage,
   errorMsg,
@@ -1485,6 +1602,8 @@ export default function ArbitrationSwimlane({
                 />
 
                 <ConflictStoryStrip conflictEvent={conflictEvent} decision={arbitration} />
+
+                {simGrade && <SimBlindGradeCard simGrade={simGrade} />}
               </div>
 
               {/* Right 5/12: Spacious YMS Wafer + FDC Physical Proof Cards + Next-Step Primary CTA */}

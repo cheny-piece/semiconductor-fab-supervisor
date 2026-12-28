@@ -38,7 +38,7 @@ VALID_ETCH_CHAMBERS = (
     "ETCH-03:CH-B",
 )
 
-_LAM_FDC_WAFER_RE = re.compile(r"^l\d{3,5}$", flags=re.IGNORECASE)
+_LAM_FDC_WAFER_RE = re.compile(r"^(?:l\d{3,5}|sim_[a-z0-9_-]{3,40})$", flags=re.IGNORECASE)
 
 
 def _resolve_fdc_probe_wafer_id(
@@ -737,6 +737,8 @@ async def _node_ingest(state: SupervisorGraphState) -> Dict[str, Any]:
     ctx = _get_ctx(state["incident_id"])
     scenario_id = state["scenario_id"]
     sc = ctx.transport.get_scenario(scenario_id) or {}
+    if not sc and str(scenario_id).upper().startswith("SIM-"):
+        sc = ctx.store.get_sim_scenario(scenario_id) or {}
     lot_id = str(state.get("lot_id") or sc.get("lot_id") or f"LOT-{scenario_id}")
     wafer_id = str(state.get("wafer_id") or sc.get("wafer_id") or f"W-{scenario_id}-01")
     fdc_wafer_map = {str(k).upper(): str(v) for k, v in (sc.get("fdc_wafer_map") or {}).items()}
@@ -1645,6 +1647,7 @@ async def stream_supervisor_incident(
                 "quarantined_chamber": final_state.get("quarantined_chamber"),
                 "wip_scenario_id": str(final_sched.get("wip_scenario_id") or initial_state["wip_scenario_id"]),
                 "detection_source": str(final_blast.get("detection_source") or initial_state["detection_source"]),
+                "is_simulated": bool(str(scenario_id).upper().startswith("SIM-")),
                 "active_constraints": {"pm_windows": [], "temp_banned_chambers": [], "priority_boost_lots": []},
                 "constraint_edit_count": 0,
                 "swimlane_events": list(ctx.swimlane_events),

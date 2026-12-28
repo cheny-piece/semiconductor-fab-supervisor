@@ -128,8 +128,23 @@ def calc_blast_radius(
 
     from app.dispatch.etch_cpsat import load_wip_data
 
-    wip_data = load_wip_data()
-    history = wip_data.get("mes_trackout_history", [])
+    trigger_lot_norm = (lot_id or "").strip().upper()
+    sim_history: list[dict[str, Any]] | None = None
+    if trigger_lot_norm.startswith("LOT-SIM-"):
+        try:
+            from app.db.sqlite_store import get_sqlite_store
+
+            sim_rec = get_sqlite_store().get_sim_scenario_by_lot(trigger_lot_norm)
+            if sim_rec and isinstance(sim_rec.get("mes_trackout_rows"), list):
+                sim_history = list(sim_rec["mes_trackout_rows"])
+        except Exception:
+            sim_history = None
+
+    if sim_history is not None:
+        history = sim_history
+    else:
+        wip_data = load_wip_data()
+        history = wip_data.get("mes_trackout_history", [])
 
     hold_lots: list[dict[str, Any]] = []
     seen_lots: set[str] = set()
