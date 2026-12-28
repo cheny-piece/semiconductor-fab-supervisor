@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -706,6 +707,18 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
   );
 }
 
+function sanitizeDisplayText(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/\(\s*CONFLICT_A_CONFOUNDER\s*\)|（\s*CONFLICT_A_CONFOUNDER\s*）|\bCONFLICT_A_CONFOUNDER\b/g, "（路由混杂假阳性）")
+    .replace(/\(\s*CONFLICT_B_SUBTHRESHOLD\s*\)|（\s*CONFLICT_B_SUBTHRESHOLD\s*）|\bCONFLICT_B_SUBTHRESHOLD\b/g, "（亚阈值漂移漏报）")
+    .replace(/\(\s*CONFLICT_C_COMPOSITE\s*\)|（\s*CONFLICT_C_COMPOSITE\s*）|\bCONFLICT_C_COMPOSITE\b/g, "（复合双源叠加）")
+    .replace(/\bNONE_OR_ALIGNED\b/g, "多源一致")
+    .replace(/\bawaiting_hitl\b/g, "待人工签批")
+    .replace(/（（/g, "（")
+    .replace(/））/g, "）");
+}
+
 function ConflictDetectedBanner({ eventItem }) {
   const cType = eventItem.conflict_type || "CONFLICT_DETECTED";
   const meta = CONFLICT_META[cType] || {
@@ -728,7 +741,7 @@ function ConflictDetectedBanner({ eventItem }) {
       </div>
 
       <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed break-words">
-        {eventItem.summary || meta.desc}
+        {sanitizeDisplayText(eventItem.summary || meta.desc)}
       </p>
 
       {actions.length > 0 && (
@@ -933,11 +946,11 @@ function ArbitrationDecisionCard({
           </div>
         )}
 
-        {/* Handoff Bridge to Column ③ Blast Radius & Dispatch */}
+        {/* Handoff Bridge to Stage 3 Blast Radius & Dispatch */}
         {status === "resolved" && decision.primary_root && (
           <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50/75 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/35 text-[11px] text-emerald-950 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-1.5">
             <span className="font-semibold">
-              → 已移交右栏 ③ 爆炸半径围堵与排程：
+              → 已联动下一步「止损方案与签批」：
               {secondaryRoots.length > 0
                 ? ` 联合围堵 ${1 + secondaryRoots.length} 处故障源（主 + 跨工段次生）`
                 : ` 针对 ${formatEntityLabel(decision.primary_root)} 回溯围堵`}
@@ -951,7 +964,7 @@ function ArbitrationDecisionCard({
         {/* Executive Summary (What happened in plain Chinese) */}
         {decision.executive_summary && (
           <div className="p-2.5 rounded-lg bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-500/30 text-xs text-slate-800 dark:text-slate-100 leading-relaxed break-words">
-            {decision.executive_summary}
+            {sanitizeDisplayText(decision.executive_summary)}
           </div>
         )}
 
@@ -1250,14 +1263,14 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
           <span className="px-1 py-0.2 rounded bg-amber-200/80 dark:bg-amber-500/30 font-mono text-[10px] font-bold shrink-0">
             ① 冲突
           </span>
-          <span className="leading-snug break-words">{conflictEvent.summary || meta.desc}</span>
+          <span className="leading-snug break-words">{sanitizeDisplayText(conflictEvent.summary || meta.desc)}</span>
         </div>
         {actions.length > 0 && (
           <div className="flex items-start gap-1.5">
             <span className="px-1 py-0.2 rounded bg-sky-200/80 dark:bg-sky-500/30 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-bold shrink-0">
               ② 反查
             </span>
-            <span className="leading-snug break-words">{actions[0]}</span>
+            <span className="leading-snug break-words">{sanitizeDisplayText(actions[0])}</span>
           </div>
         )}
         <div className="flex items-start gap-1.5">
@@ -1265,7 +1278,7 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
             ③ 结论
           </span>
           <span className="leading-snug break-words">
-            物理加权锁定 <strong className="font-mono">{combinedRootText}</strong>，移交右栏 ③ 联合围堵与 OR-Tools 重排
+            物理加权锁定 <strong className="font-mono">{combinedRootText}</strong>，下一步进入「止损方案与签批」核对过去账扣留与未来账重排
           </span>
         </div>
       </div>
@@ -1276,12 +1289,17 @@ function ConflictStoryStrip({ conflictEvent, decision }) {
 export default function ArbitrationSwimlane({
   swimlaneEvents,
   arbitration,
+  blastRadius,
+  schedule,
+  hitlStatus,
   streaming,
   stageMessage,
   errorMsg,
   isDark,
   scenarios,
+  forceWelcome = false,
   onQuickDemoLaunch,
+  onGoToActionStage,
   onJumpToYms,
   onJumpToFdc,
 }) {
@@ -1314,7 +1332,7 @@ export default function ArbitrationSwimlane({
     }
   }, [cardEvents.length, arbitration, streaming]);
 
-  // Extract the single best YMS & FDC artifacts for top executive summary card
+  // Extract the single best YMS & FDC artifacts for wide Stage 2 visual proof panel
   const { primaryYmsArtifact, primaryFdcArtifact, conflictEvent } = useMemo(() => {
     const ymsCards = cardEvents.filter((e) => e.event === "agent_report" && e.agent_id === "yms-agent");
     const fdcCards = cardEvents.filter((e) => e.event === "agent_report" && e.agent_id === "fdc-agent");
@@ -1347,19 +1365,30 @@ export default function ArbitrationSwimlane({
     };
   }, [cardEvents, arbitration]);
 
-  const showExecutiveFirst = Boolean(arbitration);
+  const showWelcome = forceWelcome || (cardEvents.length === 0 && !arbitration && !streaming && !errorMsg);
+  const showExecutiveFirst = Boolean(arbitration) && !forceWelcome;
+  const fdcChamberLabel = primaryFdcArtifact
+    ? [primaryFdcArtifact.tool_id, primaryFdcArtifact.chamber_id].filter(Boolean).join(":")
+    : arbitration?.primary_root?.tool_id && arbitration?.primary_root?.chamber_id
+    ? `${arbitration.primary_root.tool_id}:${arbitration.primary_root.chamber_id}`
+    : "";
+  const fdcSparklines = Array.isArray(primaryFdcArtifact?.sparklines) ? primaryFdcArtifact.sparklines : [];
+  const affectedLots = blastRadius?.affected_lot_count ?? (blastRadius?.hold_lots || []).length ?? 0;
+  const rescuedWafers = Number(schedule?.kpis?.q_time_rescued_wafers ?? 0);
+  const isFastPass = arbitration?.status === "fast_pass_normal";
+  const isEscalated = arbitration?.status === "escalated_human_council";
 
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
       {/* Header */}
-      <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] font-bold inline-flex items-center justify-center shrink-0">
-            2
+          <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+            {showWelcome ? "1" : "2"}
           </span>
           <GitCompare className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-          <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-            多 Agent 仲裁结论与证据交锋
+          <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+            {showWelcome ? "异常接入与场景导览" : "破案与仲裁结论（多 Agent 交叉核验）"}
           </h2>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -1367,19 +1396,26 @@ export default function ArbitrationSwimlane({
             <button
               type="button"
               onClick={() => setShowRawTrace((v) => !v)}
-              className="px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/80 hover:bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-[10px] font-semibold transition"
+              className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-indigo-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition"
             >
               {showRawTrace ? "收起过程明细" : `展开全过程 (${cardEvents.length})`}
             </button>
           )}
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-            {cardEvents.length + (arbitration ? 1 : 0)} 节点
-          </span>
+          {showExecutiveFirst && !isFastPass && onGoToActionStage && (
+            <button
+              type="button"
+              onClick={onGoToActionStage}
+              className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm transition"
+            >
+              <span>{hitlStatus === "approved" ? "查看签发回执" : "下一步：止损与签批"}</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Swimlane Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px] lg:min-h-0">
+      {/* Stage Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-[280px] lg:min-h-0">
         <div ref={topRef} />
         {errorMsg && (
           <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2">
@@ -1388,20 +1424,21 @@ export default function ArbitrationSwimlane({
           </div>
         )}
 
-        {cardEvents.length === 0 && !arbitration && !streaming && !errorMsg && (
-          <div className="h-full flex flex-col items-center justify-center text-center p-4 sm:p-5 space-y-3 text-slate-500 dark:text-slate-400">
-            <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
-              <Scale className="w-5 h-5" />
+        {/* Stage 1: Welcome / Trigger Overview */}
+        {showWelcome && !errorMsg && (
+          <div className="h-full flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-4 text-slate-500 dark:text-slate-400">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
+              <Scale className="w-6 h-6" />
             </div>
-            <div className="space-y-1 max-w-sm">
-              <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                多智能体协同仲裁与运筹止损 · 快速演示导览
+            <div className="space-y-1.5 max-w-xl">
+              <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+                3 步体验半导体多 Agent 协同破案与运筹止损
               </div>
-              <p className="text-[11px] leading-relaxed">
-                点击下方任一典型工业冲突案例即可一键发起会诊，完整体验「① 跨 Agent 证据反查证伪 → ② OR-Tools 6 腔室重排 → ③ 自然语言追改与 HITL 签批」闭环。
+              <p className="text-xs leading-relaxed">
+                选择下方任一典型冲突案例，亲眼看系统如何「① 接入良率异常 → ② YMS 与 FDC 交叉核验并仲裁真凶 → ③ 查过去账扣留污染货 + 排未来账重排 20 批货 + 人工签批」。
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-md text-left pt-1">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 w-full max-w-2xl text-left pt-1">
               {DEMO_QUICK_CARDS.map((card) => {
                 const matched = (Array.isArray(scenarios) ? scenarios : []).find(
                   (s) => s.scenario_id === card.scenarioId || s.category === card.category
@@ -1413,15 +1450,15 @@ export default function ArbitrationSwimlane({
                     type="button"
                     disabled={!onQuickDemoLaunch || streaming}
                     onClick={() => onQuickDemoLaunch && onQuickDemoLaunch(launchId)}
-                    className="p-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50/70 dark:bg-slate-950 dark:hover:bg-indigo-500/10 border border-slate-200 hover:border-indigo-400 dark:border-slate-800 dark:hover:border-indigo-500/50 transition text-left space-y-1 disabled:opacity-50"
+                    className="p-3 rounded-xl bg-slate-50 hover:bg-indigo-50/70 dark:bg-slate-950 dark:hover:bg-indigo-500/10 border border-slate-200 hover:border-indigo-400 dark:border-slate-800 dark:hover:border-indigo-500/50 transition text-left space-y-1.5 disabled:opacity-50"
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className={`text-[11px] font-bold ${card.tagCls}`}>{card.tag}</span>
-                      <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-indigo-100/80 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-semibold shrink-0">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className={`text-xs font-bold ${card.tagCls}`}>{card.tag}</span>
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-indigo-100/80 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold shrink-0">
                         {launchId} ▸
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                       {card.desc}
                     </div>
                   </button>
@@ -1431,21 +1468,168 @@ export default function ArbitrationSwimlane({
           </div>
         )}
 
-        {/* Executive-First View once Arbitration Verdict is Ready */}
+        {/* Stage 2: Spacious Wide-Screen Verdict + Visual Proof Split */}
         {showExecutiveFirst && (
-          <>
-            <ArbitrationDecisionCard
-              decision={arbitration}
-              primaryYmsArtifact={primaryYmsArtifact}
-              primaryFdcArtifact={primaryFdcArtifact}
-              conflictEvent={conflictEvent}
-              isDark={isDark}
-              onJumpToYms={onJumpToYms}
-              onJumpToFdc={onJumpToFdc}
-            />
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-start">
+              {/* Left 7/12: Core Verdict + 3-Step Conflict Story + Collapsed Drawers */}
+              <div className="xl:col-span-7 space-y-3 min-w-0">
+                <ArbitrationDecisionCard
+                  decision={arbitration}
+                  primaryYmsArtifact={null}
+                  primaryFdcArtifact={null}
+                  conflictEvent={conflictEvent}
+                  isDark={isDark}
+                  onJumpToYms={onJumpToYms}
+                  onJumpToFdc={onJumpToFdc}
+                />
 
-            <ConflictStoryStrip conflictEvent={conflictEvent} decision={arbitration} />
+                <ConflictStoryStrip conflictEvent={conflictEvent} decision={arbitration} />
+              </div>
 
+              {/* Right 5/12: Spacious YMS Wafer + FDC Physical Proof Cards + Next-Step Primary CTA */}
+              <div className="xl:col-span-5 space-y-3 min-w-0">
+                {primaryYmsArtifact && (
+                  <div className="rounded-xl border border-indigo-200/90 dark:border-indigo-500/35 bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-800 dark:text-indigo-200">
+                        <Cpu className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span>YMS 晶圆视觉与统计实证</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onJumpToYms?.({
+                            lotId: primaryYmsArtifact.lot_id,
+                            waferId: primaryYmsArtifact.wafer_id,
+                          })
+                        }
+                        className="px-2 py-0.5 rounded border border-indigo-300 dark:border-indigo-500/40 bg-white dark:bg-slate-900 hover:bg-indigo-50 text-indigo-700 dark:text-indigo-200 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition"
+                      >
+                        <span>YMS 深挖</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <WaferSnapshotCanvas snapshot={primaryYmsArtifact.wafer_snapshot} isDark={isDark} />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 text-xs font-bold">
+                            {formatDefectPattern(primaryYmsArtifact.defect_pattern)}
+                          </span>
+                          {primaryYmsArtifact.yield_pct != null && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 font-mono text-xs font-bold">
+                              良率 {Number(primaryYmsArtifact.yield_pct).toFixed(1)}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate">
+                          批次 {primaryYmsArtifact.lot_id || "-"} · {primaryYmsArtifact.wafer_id || "-"}
+                        </div>
+                        {primaryYmsArtifact.summary && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                            {primaryYmsArtifact.summary}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {primaryFdcArtifact && (
+                  <div className="rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-200 min-w-0">
+                        <Waves className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <span className="truncate">
+                          FDC 物理波形实证 · <span className="font-mono">{fdcChamberLabel || "主腔室"}</span>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onJumpToFdc?.({
+                            fdcWaferId: primaryFdcArtifact.wafer_id,
+                            chamber: fdcChamberLabel,
+                          })
+                        }
+                        className="px-2 py-0.5 rounded border border-sky-300 dark:border-sky-500/40 bg-white dark:bg-slate-900 hover:bg-sky-50 text-sky-700 dark:text-sky-200 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition"
+                      >
+                        <span>FDC 波形</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold ${
+                          primaryFdcArtifact.is_anomaly
+                            ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
+                            : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+                        }`}
+                      >
+                        峰值 max|Z| = {primaryFdcArtifact.max_abs_z != null ? `${Number(primaryFdcArtifact.max_abs_z).toFixed(2)}σ` : "--"}
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-400">
+                        子系统：{SUBSYSTEM_LABELS[primaryFdcArtifact.primary_subsystem] || primaryFdcArtifact.primary_subsystem || "全通道平稳"}
+                      </span>
+                    </div>
+                    {fdcSparklines.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {fdcSparklines.slice(0, 2).map((sp, idx) => (
+                          <FdcSparklineSvg
+                            key={`${sp.name || "sp"}-${idx}`}
+                            sparkline={sp}
+                            isAnomaly={Boolean(primaryFdcArtifact.is_anomaly)}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        {primaryFdcArtifact.summary || "点击右上角进入 FDC 波形台核验 72 维传感器曲线"}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Next-Step Prominent Primary CTA Card (Guides Stage 2 -> Stage 3) */}
+                <div className="rounded-xl border-2 border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/75 dark:bg-emerald-950/30 p-3 space-y-2">
+                  <div className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
+                    {isFastPass
+                      ? "本批良率正常，已 0-Token 自动放行"
+                      : isEscalated
+                      ? "已触发零误停保护 · 查看预防性抽检建议"
+                      : `已生成止损方案：过去账扣留 ${affectedLots} 批${rescuedWafers > 0 ? ` · 未来账救回 ${rescuedWafers} 片` : ""}`}
+                  </div>
+                  <p className="text-[11px] text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
+                    {isFastPass
+                      ? "无需停腔或扣留，可切换到典型冲突场景体验多 Agent 跨源证伪与 OR-Tools 重排。"
+                      : "进入下一画面同屏核对「A. 过去账扣货清单」与「B. 未来账改前 vs 改后 6 腔大甘特图」，确认后人工签批生效。"}
+                  </p>
+                  {isFastPass ? (
+                    <button
+                      type="button"
+                      disabled={!onQuickDemoLaunch || streaming}
+                      onClick={() => onQuickDemoLaunch?.("SCEN-10")}
+                      className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition"
+                    >
+                      <span>体验典型冲突案例 (SCEN-10)</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onGoToActionStage?.()}
+                      className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition"
+                    >
+                      <span>下一步：查看止损方案与签批</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Collapsible Multi-Round Raw Evidence Audit Drawer */}
             {cardEvents.length > 0 && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
                 <button
@@ -1470,11 +1654,15 @@ export default function ArbitrationSwimlane({
                 </button>
 
                 {showRawTrace && (
-                  <div className="p-2.5 pt-1 space-y-2.5 border-t border-slate-200/80 dark:border-slate-800">
+                  <div className="p-3 pt-1.5 grid grid-cols-1 xl:grid-cols-2 gap-2.5 border-t border-slate-200/80 dark:border-slate-800">
                     {cardEvents.map((ev, index) => {
                       const key = `${ev.event}-${ev.seq_id ?? index}-${ev.agent_id || ""}-${ev.round || ""}`;
                       if (ev.event === "conflict_detected") {
-                        return <ConflictDetectedBanner key={key} eventItem={ev} />;
+                        return (
+                          <div key={key} className="xl:col-span-2">
+                            <ConflictDetectedBanner eventItem={ev} />
+                          </div>
+                        );
                       }
                       if (ev.event === "agent_report") {
                         if (ev.agent_id === "fdc-agent") {
@@ -1488,24 +1676,31 @@ export default function ArbitrationSwimlane({
                 )}
               </div>
             )}
-          </>
+          </div>
         )}
 
         {/* Live Streaming Trace BEFORE Arbitration Verdict Arrives */}
-        {!showExecutiveFirst &&
-          cardEvents.map((ev, index) => {
-            const key = `${ev.event}-${ev.seq_id ?? index}-${ev.agent_id || ""}-${ev.round || ""}`;
-            if (ev.event === "conflict_detected") {
-              return <ConflictDetectedBanner key={key} eventItem={ev} />;
-            }
-            if (ev.event === "agent_report") {
-              if (ev.agent_id === "fdc-agent") {
-                return <FdcReportCard key={key} eventItem={ev} isDark={isDark} onJumpToFdc={onJumpToFdc} />;
+        {!showExecutiveFirst && !showWelcome && (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
+            {cardEvents.map((ev, index) => {
+              const key = `${ev.event}-${ev.seq_id ?? index}-${ev.agent_id || ""}-${ev.round || ""}`;
+              if (ev.event === "conflict_detected") {
+                return (
+                  <div key={key} className="xl:col-span-2">
+                    <ConflictDetectedBanner key={key} eventItem={ev} />
+                  </div>
+                );
               }
-              return <YmsReportCard key={key} eventItem={ev} isDark={isDark} onJumpToYms={onJumpToYms} />;
-            }
-            return null;
-          })}
+              if (ev.event === "agent_report") {
+                if (ev.agent_id === "fdc-agent") {
+                  return <FdcReportCard key={key} eventItem={ev} isDark={isDark} onJumpToFdc={onJumpToFdc} />;
+                }
+                return <YmsReportCard key={key} eventItem={ev} isDark={isDark} onJumpToYms={onJumpToYms} />;
+              }
+              return null;
+            })}
+          </div>
+        )}
 
         {streaming && (
           <div className="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-800 dark:text-indigo-200 text-xs flex items-center gap-2 animate-pulse">

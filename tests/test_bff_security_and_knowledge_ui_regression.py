@@ -324,22 +324,42 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     assert persisted_blast["is_multi_root_merged"] is True
     assert {r["chamber_key"] for r in persisted_blast["source_roots"]} == root_keys
 
-    # Frontend 3-column linkage contract (① Scenario Pool -> ② Arbitration -> ③ Blast Radius & Dispatch)
+    # Frontend Plan A linkage contract (Top 5-Step Live Causal Rail + Collapsible Sidebar + Wide Focus Stages)
     app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+    bar_src = (REPO_ROOT / "frontend" / "src" / "components" / "PipelineStatusBar.jsx").read_text(encoding="utf-8")
     sidebar_src = (REPO_ROOT / "frontend" / "src" / "components" / "IncidentSidebar.jsx").read_text(encoding="utf-8")
     swimlane_src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
     gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
+
     assert "场景工单池" in sidebar_src
     assert "② → ③ 联动" in swimlane_src
     assert "承接 ② 锁定故障源" in gantt_src
     assert "来源故障腔" in gantt_src
     assert "跨工段联合处置说明" in gantt_src
 
-    # UX-First Redlines (FAB-12): Next-Action guide bar, single primary CTA focus, and progressive disclosure defaults
-    assert "nextActionGuide" in app_src and "下一步 · 右栏 ③ 人工签批" in app_src and "定位签批区" in app_src
-    assert "isAwaitingHitl" in sidebar_src and "重新发起多 Agent 会诊" in sidebar_src
+    # Plan A Architecture Contracts:
+    # 1. Single Plan A stage layout + zero-write first-visit auto-hydration
+    assert "workbenchStage" in app_src and "sidebarCollapsed" in app_src
+    assert "pickFeaturedIncidentForAutoHydrate" in app_src and "autoHydratedRef" in app_src
+    # 2. Top 5-Step Branch-Aware Live Causal Rail + Lightweight Glossary Popover + YMS/FDC Return Ribbon
+    assert "术语与数据说明" in bar_src and "GLOSSARY_ITEMS" in bar_src
+    for step_label in ("异常触发", "破案锁定", "过去账·止血", "未来账·改派", "人工签批"):
+        assert step_label in bar_src, f"PipelineStatusBar missing Plan A causal step '{step_label}'"
+    assert "回到破案结论" in bar_src and "直达止损签批" in bar_src
+    # 3. Collapsible Slim Left Rail with tucked engineering drawer
+    assert "onToggleCollapse" in sidebar_src and "联调与节点状态" in sidebar_src
+    assert "isAwaitingHitl" in sidebar_src and "重跑选中场景会诊" in sidebar_src and "启动多 Agent 联合会诊" in sidebar_src
+    # 4. Wide Stage 2 verdict + proof split + primary next-stage CTA + raw-enum text sanitizer
     assert "useState(false)" in swimlane_src and "showCitedIds" in swimlane_src
+    assert "下一步：查看止损方案与签批" in swimlane_src and "onGoToActionStage" in swimlane_src
+    assert "sanitizeDisplayText" in swimlane_src
+    # 5. Wide Stage 3 plain-Chinese primary + cross-chart lot highlight + HITL panel
+    assert "A. 查过去账 · 扣留已流出污染货（止血）" in gantt_src
+    assert "B. 排未来账 · 坏腔停修期间把排队" in gantt_src
+    assert "改前 · 工厂原顺序排班" in gantt_src and "改后 · AI 智能重排方案" in gantt_src
+    assert "hoveredLotId" in gantt_src and "highlightedLotId" in gantt_src
     assert "hitlSpotlightTick" in gantt_src and "id=\"hitl-action-panel\"" in gantt_src
+    assert "返回破案结论" in gantt_src
 
 
 

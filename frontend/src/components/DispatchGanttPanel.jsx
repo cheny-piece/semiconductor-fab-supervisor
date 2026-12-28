@@ -2,18 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../utils/apiBase.js";
 import {
   AlertOctagon,
-  AlertTriangle,
-  ArrowRightLeft,
-  CalendarClock,
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
-  Clock,
   Download,
+  ExternalLink,
   FileCheck2,
-  Flame,
   GanttChartSquare,
   Lock,
   RefreshCw,
-  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -88,10 +85,10 @@ const DOWNSTREAM_STEP_LABELS = {
 };
 
 const REJECT_CATEGORIES = [
-  { value: "wrong_arbitration", label: "wrong_arbitration (仲裁根因误判)" },
-  { value: "missed_secondary_root", label: "missed_secondary_root (遗漏复合次生根因)" },
-  { value: "unrealistic_schedule", label: "unrealistic_schedule (排程与产线实际冲突)" },
-  { value: "hallucinated_citation", label: "hallucinated_citation (证据引用存疑)" },
+  { value: "wrong_arbitration", label: "仲裁根因误判" },
+  { value: "missed_secondary_root", label: "遗漏复合次生根因" },
+  { value: "unrealistic_schedule", label: "排程与产线实际冲突" },
+  { value: "hallucinated_citation", label: "证据引用存疑" },
 ];
 
 function normalizePriority(raw) {
@@ -121,6 +118,12 @@ function priorityBadgeClass(priority) {
     return "bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-500/20 dark:text-blue-200 dark:border-blue-500/40";
   }
   return "bg-cyan-100 text-cyan-800 border-cyan-300 dark:bg-cyan-500/20 dark:text-cyan-200 dark:border-cyan-500/40";
+}
+
+function shortLotLabel(lotId) {
+  return String(lotId || "LOT")
+    .replace(/^LOT-202612-/, "L")
+    .replace(/^LOT-/, "");
 }
 
 function normalizeBar(bar) {
@@ -175,7 +178,6 @@ function collectBlockedWindows(schedule) {
     };
   });
 
-  // Ensure quarantined chamber down block is present even if not duplicated in blocked_windows
   if (schedule.quarantined_chamber) {
     const hasDown = normalized.some(
       (w) => w.chamberId === schedule.quarantined_chamber && w.kind === "down"
@@ -191,7 +193,6 @@ function collectBlockedWindows(schedule) {
     }
   }
 
-  // Also include applied_constraints.pm_windows if not already present
   const pmList = Array.isArray(schedule.applied_constraints?.pm_windows)
     ? schedule.applied_constraints.pm_windows
     : [];
@@ -220,13 +221,16 @@ function GanttTimelineSection({
   title,
   subtitle,
   accentCls,
+  borderCls = "border-slate-200 dark:border-slate-800",
   chambers,
   bars,
   blockedWindows,
   quarantinedChamber,
   secondaryQuarantinedChamber,
   horizonMin,
+  highlightedLotId,
   onHoverItem,
+  onTogglePinLot,
 }) {
   const ticks = [];
   const stepMin = horizonMin > 960 ? 180 : 120;
@@ -235,17 +239,18 @@ function GanttTimelineSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-2 space-y-1.5">
+    <div className={`rounded-lg border ${borderCls} bg-slate-50/60 dark:bg-slate-950/60 p-2.5 space-y-1.5`}>
       <div className="flex flex-wrap items-center justify-between gap-1 px-0.5">
-        <span className={`text-[11px] font-bold ${accentCls}`}>{title}</span>
+        <span className={`text-xs font-extrabold ${accentCls}`}>{title}</span>
         <span className="text-[10px] text-slate-500 dark:text-slate-400">{subtitle}</span>
       </div>
 
-      {/* Time Axis Header + 6 Chamber Rows (horizontal-scroll safe on 390px viewports) */}
       <div className="overflow-x-auto pb-0.5">
-        <div className="min-w-[300px] space-y-1.5">
+        <div className="min-w-[320px] space-y-1.5">
           <div className="flex items-center gap-1.5 text-[9px] font-mono text-slate-400 dark:text-slate-500">
-            <div className="w-[5.25rem] sm:w-[5.5rem] shrink-0 text-right pr-1">腔室 (0~{Math.round(horizonMin / 60)}h)</div>
+            <div className="w-[5.25rem] sm:w-[5.75rem] shrink-0 text-right pr-1">
+              腔室 (0~{Math.round(horizonMin / 60)}h)
+            </div>
             <div className="flex-1 relative h-3.5">
               {ticks.map((m) => {
                 const leftPct = Math.min(100, (m / horizonMin) * 100);
@@ -268,7 +273,6 @@ function GanttTimelineSection({
             </div>
           </div>
 
-          {/* 6 Chamber Rows */}
           <div className="space-y-1">
             {chambers.map((cid) => {
               const isQuarantined = cid === quarantinedChamber || cid === secondaryQuarantinedChamber;
@@ -278,7 +282,7 @@ function GanttTimelineSection({
               return (
                 <div key={cid} className="flex items-center gap-1.5 min-w-0">
                   <div
-                    className={`w-[5.25rem] sm:w-[5.5rem] shrink-0 font-mono text-[10px] font-semibold text-right pr-1 truncate ${
+                    className={`w-[5.25rem] sm:w-[5.75rem] shrink-0 font-mono text-[10px] font-semibold text-right pr-1 truncate ${
                       isQuarantined
                         ? "text-rose-600 dark:text-rose-400 font-bold"
                         : "text-slate-700 dark:text-slate-300"
@@ -288,8 +292,7 @@ function GanttTimelineSection({
                     {cid}
                   </div>
 
-                  <div className="flex-1 relative h-6 rounded bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden">
-                    {/* 2h vertical grid lines */}
+                  <div className="flex-1 relative h-6.5 rounded bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden">
                     {ticks.slice(1, -1).map((m) => (
                       <div
                         key={m}
@@ -298,7 +301,6 @@ function GanttTimelineSection({
                       />
                     ))}
 
-                    {/* Fault Down & PM Blocked Windows */}
                     {rowBlocks.map((blk, bi) => {
                       const left = Math.max(0, Math.min(99.5, (blk.startMin / horizonMin) * 100));
                       const rawW = ((blk.endMin - blk.startMin) / horizonMin) * 100;
@@ -331,19 +333,20 @@ function GanttTimelineSection({
                       );
                     })}
 
-                    {/* WIP Lot Bars */}
                     {rowBars.map((bar, li) => {
                       const left = Math.max(0, Math.min(99, (bar.startMin / horizonMin) * 100));
                       const rawW = ((bar.endMin - bar.startMin) / horizonMin) * 100;
                       const width = Math.max(1.8, Math.min(100 - left, rawW));
+                      const isMatched = highlightedLotId && highlightedLotId === bar.lotId;
+                      const isDimmed = highlightedLotId && highlightedLotId !== bar.lotId;
                       const qDesc =
                         bar.qTimeLimitMin != null
                           ? ` | Q-Time: ${bar.qTimeWaitMin}m/${bar.qTimeLimitMin}m${bar.qTimeViolated ? " (超期报废风险!)" : ""}`
                           : "";
-                      const tip = `${bar.lotId} [${bar.priority} · ${bar.product}] | 配方: ${bar.recipeId} | ${bar.startMin}m~${bar.endMin}m | OHT: ${bar.ohtMin}m | Seasoning: ${bar.setupMin}m${qDesc} | ${
+                      const tip = `${bar.lotId} [${bar.priority} · ${bar.product}] | 配方: ${bar.recipeId} | ${bar.startMin}m~${bar.endMin}m | OHT: ${bar.ohtMin}m | 洗腔: ${bar.setupMin}m${qDesc} | ${
                         bar.rerouted ? `跨认证腔室改派 (原 ${bar.origChamber || "故障腔"})` : "原腔加工"
                       }`;
-                      const shortLot = bar.lotId.replace(/^LOT-202612-/, "L").replace(/^LOT-/, "");
+                      const shortLot = shortLotLabel(bar.lotId);
 
                       return (
                         <button
@@ -362,10 +365,15 @@ function GanttTimelineSection({
                               ...bar,
                             })
                           }
-                          className={`absolute top-0.5 bottom-0.5 rounded-sm border px-1 flex items-center justify-center overflow-hidden text-[9px] font-mono font-bold shadow-sm transition ${priorityBarClass(
+                          onClick={() => onTogglePinLot?.(bar.lotId)}
+                          className={`absolute top-0.5 bottom-0.5 rounded-sm border px-1 flex items-center justify-center overflow-hidden text-[9px] font-mono font-bold shadow-sm transition-all ${priorityBarClass(
                             bar.priority
                           )} ${
-                            bar.qTimeViolated
+                            isMatched
+                              ? "ring-2 ring-amber-300 dark:ring-amber-200 scale-[1.04] z-20 brightness-110 shadow-md"
+                              : isDimmed
+                              ? "opacity-40"
+                              : bar.qTimeViolated
                               ? "ring-2 ring-red-500 dark:ring-red-400"
                               : bar.rerouted
                               ? "ring-1 ring-amber-300 dark:ring-amber-200"
@@ -412,10 +420,13 @@ export default function DispatchGanttPanel({
   onApproveDecision,
   approveBusy,
   approveError,
+  onBackToVerdict,
+  onOpenKnowledge,
 }) {
   const [ganttMode, setGanttMode] = useState("split");
   const [nlInput, setNlInput] = useState("");
   const [hoveredItem, setHoveredItem] = useState(null);
+  const [pinnedLotId, setPinnedLotId] = useState(null);
   const [reviewerNote, setReviewerNote] = useState("");
   const [showRejectPanel, setShowRejectPanel] = useState(false);
   const [rejectCategory, setRejectCategory] = useState("wrong_arbitration");
@@ -425,6 +436,7 @@ export default function DispatchGanttPanel({
 
   useEffect(() => {
     setHoveredItem(null);
+    setPinnedLotId(null);
     setShowRejectPanel(false);
     setBlastSourceFilter("all");
   }, [incidentId]);
@@ -449,7 +461,6 @@ export default function DispatchGanttPanel({
     blastRadius?.affected_wafer_count ??
     holdLots.reduce((acc, l) => acc + Number(l.wafer_count ?? l.wafers ?? 0), 0);
 
-  // Derive linked culprit sources from backend blastRadius.source_roots (with fallback to arbitration roots for legacy records)
   const linkedSourceRoots = useMemo(() => {
     if (Array.isArray(blastRadius?.source_roots) && blastRadius.source_roots.length > 0) {
       return blastRadius.source_roots;
@@ -506,11 +517,12 @@ export default function DispatchGanttPanel({
   const visibleHoldLots = useMemo(() => {
     if (blastSourceFilter === "all") return holdLots;
     return holdLots.filter((lot) => {
-      const chList = Array.isArray(lot.source_chambers) && lot.source_chambers.length > 0
-        ? lot.source_chambers
-        : lot.tool_id && lot.chamber_id
-        ? [`${lot.tool_id}:${lot.chamber_id}`]
-        : [];
+      const chList =
+        Array.isArray(lot.source_chambers) && lot.source_chambers.length > 0
+          ? lot.source_chambers
+          : lot.tool_id && lot.chamber_id
+          ? [`${lot.tool_id}:${lot.chamber_id}`]
+          : [];
       return chList.includes(blastSourceFilter);
     });
   }, [holdLots, blastSourceFilter]);
@@ -545,16 +557,55 @@ export default function DispatchGanttPanel({
     return Math.min(1440, Math.ceil(maxEnd / 120) * 120);
   }, [schedule, baselineBars, optimizedBars, blockedWindows]);
 
+  // Synchronized cross-chart highlight lot ID (hover takes precedence, fallback to pinned)
+  const hoveredLotId =
+    hoveredItem?.type === "lot" ? hoveredItem.lotId : pinnedLotId || null;
+
+  const baselineByLot = useMemo(() => {
+    const map = new Map();
+    baselineBars.forEach((b) => map.set(b.lotId, b));
+    return map;
+  }, [baselineBars]);
+
+  const optimizedByLot = useMemo(() => {
+    const map = new Map();
+    optimizedBars.forEach((b) => map.set(b.lotId, b));
+    return map;
+  }, [optimizedBars]);
+
+  // Compute exact rescued Q-Time lots for plain-Chinese "为什么要改排班" summary
+  const rescuedLotShortIds = useMemo(() => {
+    const out = [];
+    baselineBars.forEach((b) => {
+      if (b.qTimeViolated) {
+        const opt = optimizedByLot.get(b.lotId);
+        if (opt && !opt.qTimeViolated) {
+          out.push(shortLotLabel(b.lotId));
+        }
+      }
+    });
+    return out;
+  }, [baselineBars, optimizedByLot]);
+
   const arbStatus = arbitration?.status;
   const needsEtchQuarantine =
     Boolean(schedule?.quarantined_chamber) &&
     arbStatus !== "fast_pass_normal" &&
     arbStatus !== "escalated_human_council";
-
-  const showZeroFalseStopCard =
-    Boolean(arbitration) && !needsEtchQuarantine;
+  const showZeroFalseStopCard = Boolean(arbitration) && !needsEtchQuarantine;
 
   const kpis = schedule?.kpis || {};
+  const baseQViol = Number(kpis.baseline_q_time_violations ?? 0);
+  const optQViol = Number(kpis.optimized_q_time_violations ?? 0);
+  const rescuedLots = Number(kpis.q_time_rescued_lots ?? 0);
+  const rescuedWafers = Number(kpis.q_time_rescued_wafers ?? 0);
+  const hotSavedHours = Number(kpis.hot_lot_saved_hours ?? 0);
+  const savedTardinessH = Number(kpis.saved_tardiness_hours ?? 0);
+  const baseCleans = Number(kpis.baseline_setup_clean_count ?? 0);
+  const optCleans = Number(kpis.setup_clean_count ?? 0);
+  const totalWipLots = Math.max(baselineBars.length, optimizedBars.length, 20);
+  const downHours = Math.max(1, Math.round(Number(schedule?.down_duration_min || 360) / 60));
+
   const isFinalized = hitlStatus === "approved" || hitlStatus === "rejected";
   const canInteractHitl = Boolean(incidentId) && arbStatus !== "fast_pass_normal" && !isFinalized;
 
@@ -570,757 +621,868 @@ export default function DispatchGanttPanel({
     onApplyConstraint(trimmed);
   };
 
+  const handleTogglePinLot = (lotId) => {
+    setPinnedLotId((prev) => (prev === lotId ? null : lotId));
+  };
+
+  const inspectedBefore = hoveredLotId ? baselineByLot.get(hoveredLotId) || null : null;
+  const inspectedAfter = hoveredLotId ? optimizedByLot.get(hoveredLotId) || null : null;
+
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
-      {/* Header */}
+      {/* Stage 3 Header */}
       <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] font-bold inline-flex items-center justify-center shrink-0">
+          <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
             3
           </span>
           <GanttChartSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-            爆炸半径围堵 · OR-Tools 6腔室对比甘特图 · HITL 签批台
+          <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+            止损方案与签批落地（A. 过去账止血 + B. 未来账改派）
           </h2>
         </div>
+
         <div className="flex items-center gap-1.5 shrink-0">
+          {onBackToVerdict && (
+            <button
+              type="button"
+              onClick={onBackToVerdict}
+              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-indigo-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 transition"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>返回破案结论</span>
+            </button>
+          )}
           {canInteractHitl && (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
               待人工签批
             </span>
           )}
+          {hitlStatus === "approved" && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
+              已签发 v{version}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[280px] lg:min-h-0">
-        {/* 1. Blast Radius Containment Area */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
-              <AlertOctagon className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-              <span>受波及在制批次围堵区 (Blast Radius)</span>
-              <span className="px-1.5 py-0.2 rounded font-mono text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
-                {blastRadius?.evidence_id || "MCP:HOLD-01"}
-              </span>
-              {blastRadius && (
-                <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${
-                    blastRadius.detection_source === "cp_wat"
-                      ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
-                      : "bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40"
-                  }`}
-                >
-                  {blastRadius.detection_source === "cp_wat"
-                    ? `CP/WAT 终测滞后 · ${blastRadius.effective_window_hours ?? blastRadius.window_hours ?? 96}h 跨工段`
-                    : `Inline AEI · ${blastRadius.effective_window_hours ?? blastRadius.window_hours ?? 24}h 近场`}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 text-[11px] font-mono">
-              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-semibold text-slate-800 dark:text-slate-200">
-                波及批次: <strong className="text-rose-600 dark:text-rose-400">{affectedLotCount}</strong> 批
-              </span>
-              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-semibold text-slate-800 dark:text-slate-200">
-                暴露晶圆: <strong className="text-amber-600 dark:text-amber-400">{affectedWaferCount}</strong> 片
-              </span>
-            </div>
-          </div>
-
-          {/* Linked Culprit Sources Strip (Bridges Column ② Arbitration Verdict -> Column ③ Containment) */}
-          {linkedSourceRoots.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-[10px]">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
-                  承接 ② 锁定故障源：
-                </span>
-                {linkedSourceRoots.map((src) => {
-                  const isSec = src.role === "secondary";
-                  const winH = src.window_hours ?? (isSec ? 96 : 24);
-                  const isSelected = blastSourceFilter === src.chamber_key;
-                  return (
-                    <button
-                      key={`${src.role}-${src.chamber_key}`}
-                      type="button"
-                      onClick={() =>
-                        setBlastSourceFilter((cur) => (cur === src.chamber_key ? "all" : src.chamber_key))
-                      }
-                      title="点击按此故障腔室筛选受波及批次（再点恢复全部）"
-                      className={`px-1.5 py-0.5 rounded border font-mono font-bold inline-flex items-center gap-1 transition ${
-                        isSec
-                          ? isSelected
-                            ? "bg-purple-600 text-white border-purple-600"
-                            : "bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
-                          : isSelected
-                          ? "bg-rose-600 text-white border-rose-600"
-                          : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
-                      }`}
-                    >
-                      <span>{isSec ? "次生" : "主因"}</span>
-                      <span>{src.chamber_key}</span>
-                      <span className="opacity-80 font-normal">
-                        ({winH}h·{src.lot_count ?? 0}批)
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              {linkedSourceRoots.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setBlastSourceFilter("all")}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition shrink-0 ${
-                    blastSourceFilter === "all"
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50"
-                  }`}
-                >
-                  全部合并 ({affectedLotCount})
-                </button>
-              )}
-            </div>
-          )}
-
-          {visibleHoldLots.length > 0 ? (
-            <div className="max-h-36 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-              <table className="w-full text-[11px] text-left">
-                <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
-                  <tr>
-                    <th className="py-1 px-2">批次号 / 产品</th>
-                    <th className="py-1 px-1.5">来源故障腔</th>
-                    <th className="py-1 px-1.5">等级</th>
-                    <th className="py-1 px-1.5 text-right">过站距今</th>
-                    <th className="py-1 px-2">下游工段 &amp; 沉没风险</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {visibleHoldLots.map((lot, idx) => {
-                    const prio = normalizePriority(lot.priority || lot.lot_priority);
-                    const procHrs = lot.process_hours_ago ?? lot.hours_ago;
-                    const rawStep = String(lot.downstream_step || lot.current_stage || lot.current_step || "INLINE_YIELD_HOLD");
-                    const stepLabel = DOWNSTREAM_STEP_LABELS[rawStep] || "下游在制";
-                    const riskKey = String(lot.sunk_cost_risk || "").toLowerCase();
-                    const riskMeta = SUNK_COST_RISK_MAP[riskKey] || SUNK_COST_RISK_MAP.medium;
-                    const srcChambers =
-                      Array.isArray(lot.source_chambers) && lot.source_chambers.length > 0
-                        ? lot.source_chambers
-                        : lot.tool_id && lot.chamber_id
-                        ? [`${lot.tool_id}:${lot.chamber_id}`]
-                        : [];
-                    const isBothSources = lot.source_role === "both" || srcChambers.length > 1;
-                    const isSecondaryOnly =
-                      !isBothSources &&
-                      (lot.source_role === "secondary" ||
-                        (primaryRootKey && srcChambers[0] && srcChambers[0] !== primaryRootKey));
-                    return (
-                      <tr key={`${lot.lot_id || idx}`}>
-                        <td className="py-1 px-2 font-mono">
-                          <div className="font-bold text-slate-900 dark:text-slate-100">
-                            {lot.lot_id || `LOT-${idx + 1}`}
-                          </div>
-                          <div className="text-[9px] text-slate-500 dark:text-slate-400">
-                            {lot.product_code || "N7_LOGIC_A"} · {lot.wafer_count ?? lot.wafers ?? 25}片
-                          </div>
-                        </td>
-                        <td className="py-1 px-1.5 font-mono">
-                          {isBothSources ? (
-                            <div className="flex flex-col gap-0.5">
-                              <span
-                                title={`同时经过 ${srcChambers.join(" + ")}`}
-                                className="px-1 py-0.2 rounded border text-[9px] font-bold bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40 whitespace-nowrap"
-                              >
-                                双源叠加 ({srcChambers.length})
-                              </span>
-                              <span className="text-[8px] text-slate-500 dark:text-slate-400 truncate max-w-[115px]">
-                                {srcChambers.join(" + ")}
-                              </span>
-                            </div>
-                          ) : srcChambers.length > 0 ? (
-                            <span
-                              className={`px-1.5 py-0.2 rounded border text-[9px] font-bold whitespace-nowrap ${
-                                isSecondaryOnly
-                                  ? "bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
-                                  : "bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
-                              }`}
-                            >
-                              {srcChambers[0]}
-                            </span>
-                          ) : (
-                            <span className="text-[9px] text-slate-400">--</span>
-                          )}
-                        </td>
-                        <td className="py-1 px-1.5">
-                          <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(prio)}`}>
-                            {prio}
-                          </span>
-                        </td>
-                        <td className="py-1 px-1.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                          {procHrs != null ? `${Number(procHrs).toFixed(1)}h 前` : "实时"}
-                        </td>
-                        <td className="py-1 px-2">
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="text-slate-700 dark:text-slate-200 font-medium">
-                              {stepLabel}
-                            </span>
-                            <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${riskMeta.cls}`}>
-                              {riskMeta.label}
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 py-1.5 px-2 rounded bg-white/70 dark:bg-slate-900/50 border border-dashed border-slate-200 dark:border-slate-800">
-              {arbitration
-                ? "当前无受污染刻蚀在制批次需紧急扣留（0 暴露晶圆）。"
-                : "待仲裁锁定异常工序与时间窗后自动检索 MES 爆炸半径清单。"}
-            </div>
-          )}
-        </div>
-
-        {/* 2. OR-Tools CP-SAT 6-Chamber Comparison Gantt OR Zero-False-Stop Protection Card */}
-        {showZeroFalseStopCard && (
-          <div className="rounded-xl border-2 border-emerald-400 dark:border-emerald-500/60 bg-emerald-50/90 dark:bg-emerald-950/35 p-3.5 space-y-1.5 shadow-sm">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
-              <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>无需停用刻蚀腔室（零误停保护生效）</span>
-            </div>
-            <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
-              {arbStatus === "fast_pass_normal"
-                ? "该批次经 ONNX 0-Token 快路径判定为良率正常且无活跃 FDC 物理告警，直接归档放行，刻蚀集群 6 个腔室维持 100% 正常排产。"
-                : arbStatus === "escalated_human_council"
-                ? "二轮核查后联合置信度 C_joint < 0.65（物理与统计证据不足以唯一定位），触发诚实弃权门禁：仅执行预防性抽检 Hold，严禁自动下发停腔指令，彻底避免盲目停机损失！"
-                : "多轮交叉仲裁已将真凶锁定于非刻蚀工序（并对刻蚀混杂嫌疑腔室完成 FDC 物理证伪），刻蚀工段 6 腔室无需停机重排，成功挽回关键机台有效产能！"}
-            </p>
-          </div>
-        )}
-
-        {needsEtchQuarantine && schedule && (
-          <div className="space-y-2.5">
-            {/* Cross-Bay Composite Action Explanation when a non-etch secondary root (e.g. CMP) is also locked */}
-            {nonEtchSecondaryRoots.length > 0 && (
-              <div className="px-2.5 py-1.5 rounded-lg bg-purple-50/85 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-500/40 text-[11px] text-purple-950 dark:text-purple-200 leading-snug">
-                <strong className="font-bold">跨工段联合处置说明：</strong>
-                刻蚀主根因 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{schedule.quarantined_chamber}</span>{" "}
-                进入下方刻蚀 6 腔 OR-Tools 停机重排；非刻蚀次生根因{" "}
-                <span className="font-mono font-bold text-purple-800 dark:text-purple-200">
-                  {nonEtchSecondaryRoots.map((r) => r.chamber_key).join("、")}
-                </span>{" "}
-                已合并纳入上方爆炸半径围堵并同步派发跨工段隔离工单（不占用刻蚀 6 腔矩阵）。
-              </div>
-            )}
-
-            {/* Solver Infeasible Warning if any */}
-            {(schedule.solver_status === "INFEASIBLE" || schedule.ok === false) && (
-              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-400 text-amber-900 dark:text-amber-200 text-xs">
-                <strong>CP-SAT 排程无可行解 (INFEASIBLE)：</strong>
-                {schedule.conflict_reason || "当前叠加禁行窗与资质约束冲突，请放宽自然语言约束。"}
-              </div>
-            )}
-
-            {/* 3-Tier WIP Scenario Switcher (Read-Only Stress Preview) */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
-              <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                在制队列负载压力档位：
-              </span>
-              <div className="inline-flex flex-wrap gap-1">
-                {WIP_SCENARIO_TIERS.map((tier) => {
-                  const activeTier = (schedule.wip_scenario_id || wipScenarioId) === tier.id;
-                  return (
-                    <button
-                      key={tier.id}
-                      type="button"
-                      disabled={streaming || constraintBusy || approveBusy || wipPreviewBusy}
-                      onClick={() => onPreviewWipScenario && onPreviewWipScenario(tier.id)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-45 disabled:cursor-not-allowed ${
-                        activeTier
-                          ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                          : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800"
-                      }`}
-                    >
-                      {tier.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* KPI Benefit Cards (4-Card Industrial Grid: Hot Lot vs EDD, Q-Time Rescue, Tardiness/Seasoning, Latency/OHT) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="p-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-500/30">
-                <div className="text-[10px] text-indigo-800 dark:text-indigo-300 font-medium">
-                  Hot Lot 延误 (vs EDD)
-                </div>
-                <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
-                  -{Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(1)}%
-                </div>
-                <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  加急挽回 {Number(kpis.hot_lot_saved_hours ?? 0).toFixed(1)}h
-                </div>
-              </div>
-
-              <div
-                className={`p-2 rounded-lg border ${
-                  Number(kpis.optimized_q_time_violations ?? 0) > 0
-                    ? "bg-rose-50/85 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/40"
-                    : "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30"
-                }`}
-              >
-                <div
-                  className={`text-[10px] font-medium ${
-                    Number(kpis.optimized_q_time_violations ?? 0) > 0
-                      ? "text-rose-800 dark:text-rose-300"
-                      : "text-emerald-800 dark:text-emerald-300"
-                  }`}
-                >
-                  Q-Time 报废抢救
-                </div>
-                <div
-                  className={`text-sm font-extrabold font-mono mt-0.5 ${
-                    Number(kpis.optimized_q_time_violations ?? 0) > 0
-                      ? "text-rose-700 dark:text-rose-300"
-                      : "text-emerald-700 dark:text-emerald-300"
-                  }`}
-                >
-                  +{Number(kpis.q_time_rescued_lots ?? 0)} 批 ({Number(kpis.q_time_rescued_wafers ?? 0)}片)
-                </div>
-                <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  EDD 超期 {Number(kpis.baseline_q_time_violations ?? 0)} 批 → CP-SAT{" "}
-                  {Number(kpis.optimized_q_time_violations ?? 0)} 批
-                </div>
-              </div>
-
-              <div className="p-2 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-500/25">
-                <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
-                  加权延误与洗腔
-                </div>
-                <div className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
-                  省 {Number(kpis.saved_tardiness_hours ?? 0).toFixed(1)} h
-                </div>
-                <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                  洗腔 {Number(kpis.baseline_setup_clean_count ?? 0)}→{Number(kpis.setup_clean_count ?? 0)} 次
-                </div>
-              </div>
-
-              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
-                <div className="text-[10px] text-slate-600 dark:text-slate-400 font-medium">
-                  求解耗时与 OHT
-                </div>
-                <div className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-100 mt-0.5">
-                  {Number(schedule.solve_time_ms ?? 0).toFixed(1)} ms
-                </div>
-                <div className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                  改派 {Number(kpis.oht_rerouted_lots ?? 0)} 批 · 均搬运 {Number(kpis.avg_oht_min ?? 0).toFixed(1)}m
-                </div>
-              </div>
-            </div>
-
-            {/* Gantt Mode Toggle & Color Legend */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setGanttMode("split")}
-                  className={`px-2 py-0.5 rounded font-semibold transition ${
-                    ganttMode === "split"
-                      ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  上下同屏对比
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGanttMode("baseline")}
-                  className={`px-2 py-0.5 rounded font-semibold transition ${
-                    ganttMode === "baseline"
-                      ? "bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  Greedy EDD 基线
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGanttMode("optimized")}
-                  className={`px-2 py-0.5 rounded font-semibold transition ${
-                    ganttMode === "optimized"
-                      ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
-                >
-                  OR-Tools 改派
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600 dark:text-slate-300">
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-3 h-2.5 rounded-sm gantt-stripe-down border border-red-500 inline-block" />
-                  故障停腔
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-3 h-2.5 rounded-sm gantt-stripe-pm border border-dashed border-amber-500 inline-block" />
-                  PM保养
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-purple-600 inline-block" />
-                  SuperHot
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" />
-                  Hot
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-cyan-600 inline-block" />
-                  Normal
-                </span>
-                <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
-                  ⚠Q 超Q-Time
-                </span>
-              </div>
-            </div>
-
-            {/* Baseline & Optimized 6-Chamber Timelines */}
-            {(ganttMode === "split" || ganttMode === "baseline") && (
-              <GanttTimelineSection
-                title="① 工厂常规规则派工（Greedy EDD 基线）"
-                subtitle={
-                  schedule.secondary_quarantined_chamber
-                    ? `双腔停机: ${schedule.quarantined_chamber} + ${schedule.secondary_quarantined_chamber}`
-                    : `停腔: ${schedule.quarantined_chamber} (${schedule.down_duration_min || 360}m) · 局部贪心无前瞻`
-                }
-                accentCls="text-rose-700 dark:text-rose-300"
-                chambers={chambers}
-                bars={baselineBars}
-                blockedWindows={blockedWindows}
-                quarantinedChamber={schedule.quarantined_chamber}
-                secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
-                horizonMin={displayHorizonMin}
-                onHoverItem={setHoveredItem}
-              />
-            )}
-
-            {(ganttMode === "split" || ganttMode === "optimized") && (
-              <GanttTimelineSection
-                title="② OR-Tools CP-SAT 全局最优改派（Q-Time + OHT + Seasoning）"
-                subtitle="⇄ 跨腔改派 · ⚠Q 柔性超期预警"
-                accentCls="text-emerald-700 dark:text-emerald-300"
-                chambers={chambers}
-                bars={optimizedBars}
-                blockedWindows={blockedWindows}
-                quarantinedChamber={schedule.quarantined_chamber}
-                secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
-                horizonMin={displayHorizonMin}
-                onHoverItem={setHoveredItem}
-              />
-            )}
-
-            {/* Hover Inspector Strip (Zero-overflow, crystal clear details) */}
-            <div className="px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 min-h-[2rem] flex items-center">
-              {hoveredItem ? (
-                hoveredItem.type === "lot" ? (
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                    <span className="font-bold text-indigo-700 dark:text-indigo-300">
-                      {hoveredItem.lotId} ({hoveredItem.priority} · {hoveredItem.product})
+      {/* Wide 2-Column Stage 3 Split Body */}
+      <div className="flex-1 lg:min-h-0 overflow-y-auto xl:overflow-hidden p-3">
+        <div className="xl:h-full grid grid-cols-1 xl:grid-cols-12 gap-3.5 xl:min-h-0">
+          {/* LEFT COLUMN (5/12): A. Past Account (Blast Radius Hold) + HITL Sign-Off Console */}
+          <div className="xl:col-span-5 flex flex-col gap-3 min-w-0 xl:min-h-0 xl:overflow-y-auto pr-0.5">
+            {/* A. Blast Radius Containment Area */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-2 shrink-0">
+              <div className="flex flex-wrap items-start justify-between gap-1.5">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                    <AlertOctagon className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    <span>A. 查过去账 · 扣留已流出污染货（止血）</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>Blast Radius · MES 过站回溯</span>
+                    <span className="px-1.5 py-0.2 rounded font-mono bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
+                      {blastRadius?.evidence_id || "MCP:HOLD-01"}
                     </span>
-                    <span>配方: {hoveredItem.recipeId}</span>
-                    <span>腔室: {hoveredItem.chamberId}</span>
-                    <span>
-                      {hoveredItem.startMin}m~{hoveredItem.endMin}m
-                    </span>
-                    <span>OHT: {hoveredItem.ohtMin}m</span>
-                    <span>洗腔: {hoveredItem.setupMin}m</span>
-                    {hoveredItem.qTimeLimitMin != null && (
+                    {blastRadius && (
                       <span
-                        className={
-                          hoveredItem.qTimeViolated
-                            ? "text-rose-600 dark:text-rose-400 font-bold"
-                            : "text-emerald-700 dark:text-emerald-300"
-                        }
+                        className={`px-1.5 py-0.2 rounded font-semibold border ${
+                          blastRadius.detection_source === "cp_wat"
+                            ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
+                            : "bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40"
+                        }`}
                       >
-                        Q-Time: {hoveredItem.qTimeWaitMin}m/{hoveredItem.qTimeLimitMin}m
-                        {hoveredItem.qTimeViolated ? " (⚠超期)" : ""}
+                        {blastRadius.detection_source === "cp_wat"
+                          ? `CP/WAT ${blastRadius.effective_window_hours ?? blastRadius.window_hours ?? 96}h`
+                          : `Inline AEI ${blastRadius.effective_window_hours ?? blastRadius.window_hours ?? 24}h`}
                       </span>
                     )}
-                    <span
-                      className={
-                        hoveredItem.rerouted
-                          ? "text-emerald-700 dark:text-emerald-300 font-bold"
-                          : "text-slate-500"
-                      }
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[11px] font-mono shrink-0">
+                  <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-semibold text-slate-800 dark:text-slate-200">
+                    <strong className="text-rose-600 dark:text-rose-400">{affectedLotCount}</strong> 批
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-semibold text-slate-800 dark:text-slate-200">
+                    <strong className="text-amber-600 dark:text-amber-400">{affectedWaferCount}</strong> 片
+                  </span>
+                </div>
+              </div>
+
+              {/* Linked Culprit Sources Strip */}
+              {linkedSourceRoots.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-[10px]">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                      承接 ② 锁定故障源：
+                    </span>
+                    {linkedSourceRoots.map((src) => {
+                      const isSec = src.role === "secondary";
+                      const winH = src.window_hours ?? (isSec ? 96 : 24);
+                      const isSelected = blastSourceFilter === src.chamber_key;
+                      return (
+                        <button
+                          key={`${src.role}-${src.chamber_key}`}
+                          type="button"
+                          onClick={() =>
+                            setBlastSourceFilter((cur) => (cur === src.chamber_key ? "all" : src.chamber_key))
+                          }
+                          title="点击按此故障腔室筛选受波及批次（再点恢复全部）"
+                          className={`px-1.5 py-0.5 rounded border font-mono font-bold inline-flex items-center gap-1 transition ${
+                            isSec
+                              ? isSelected
+                                ? "bg-purple-600 text-white border-purple-600"
+                                : "bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                              : isSelected
+                              ? "bg-rose-600 text-white border-rose-600"
+                              : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
+                          }`}
+                        >
+                          <span>{isSec ? "次生" : "主因"}</span>
+                          <span>{src.chamber_key}</span>
+                          <span className="opacity-80 font-normal">
+                            ({winH}h·{src.lot_count ?? 0}批)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {linkedSourceRoots.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setBlastSourceFilter("all")}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition shrink-0 ${
+                        blastSourceFilter === "all"
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50"
+                      }`}
                     >
-                      {hoveredItem.rerouted
-                        ? `⇄ 改派(原 ${hoveredItem.origChamber || "故障腔"})`
-                        : "原腔维持"}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-x-3">
-                    <span className="font-bold text-rose-600 dark:text-rose-400">
-                      [{hoveredItem.label}]
-                    </span>
-                    <span>腔室: {hoveredItem.chamberId}</span>
-                    <span>
-                      禁行时段: {hoveredItem.startMin}m ~ {hoveredItem.endMin}m
-                    </span>
-                  </div>
-                )
+                      全部合并 ({affectedLotCount})
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {visibleHoldLots.length > 0 ? (
+                <div className="max-h-44 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
+                      <tr>
+                        <th className="py-1 px-2">批次号 / 产品</th>
+                        <th className="py-1 px-1.5">来源故障腔</th>
+                        <th className="py-1 px-1.5">等级</th>
+                        <th className="py-1 px-1.5 text-right">过站距今</th>
+                        <th className="py-1 px-2">下游工段 &amp; 风险</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {visibleHoldLots.map((lot, idx) => {
+                        const prio = normalizePriority(lot.priority || lot.lot_priority);
+                        const procHrs = lot.process_hours_ago ?? lot.hours_ago;
+                        const rawStep = String(
+                          lot.downstream_step || lot.current_stage || lot.current_step || "INLINE_YIELD_HOLD"
+                        );
+                        const stepLabel = DOWNSTREAM_STEP_LABELS[rawStep] || "下游在制";
+                        const riskKey = String(lot.sunk_cost_risk || "").toLowerCase();
+                        const riskMeta = SUNK_COST_RISK_MAP[riskKey] || SUNK_COST_RISK_MAP.medium;
+                        const srcChambers =
+                          Array.isArray(lot.source_chambers) && lot.source_chambers.length > 0
+                            ? lot.source_chambers
+                            : lot.tool_id && lot.chamber_id
+                            ? [`${lot.tool_id}:${lot.chamber_id}`]
+                            : [];
+                        const isBothSources = lot.source_role === "both" || srcChambers.length > 1;
+                        const isSecondaryOnly =
+                          !isBothSources &&
+                          (lot.source_role === "secondary" ||
+                            (primaryRootKey && srcChambers[0] && srcChambers[0] !== primaryRootKey));
+                        return (
+                          <tr key={`${lot.lot_id || idx}`}>
+                            <td className="py-1 px-2 font-mono">
+                              <div className="font-bold text-slate-900 dark:text-slate-100">
+                                {lot.lot_id || `LOT-${idx + 1}`}
+                              </div>
+                              <div className="text-[9px] text-slate-500 dark:text-slate-400">
+                                {lot.product_code || "N7_LOGIC_A"} · {lot.wafer_count ?? lot.wafers ?? 25}片
+                              </div>
+                            </td>
+                            <td className="py-1 px-1.5 font-mono">
+                              {isBothSources ? (
+                                <div className="flex flex-col gap-0.5">
+                                  <span
+                                    title={`同时经过 ${srcChambers.join(" + ")}`}
+                                    className="px-1 py-0.2 rounded border text-[9px] font-bold bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40 whitespace-nowrap"
+                                  >
+                                    双源叠加 ({srcChambers.length})
+                                  </span>
+                                  <span className="text-[8px] text-slate-500 dark:text-slate-400 truncate max-w-[105px]">
+                                    {srcChambers.join(" + ")}
+                                  </span>
+                                </div>
+                              ) : srcChambers.length > 0 ? (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded border text-[9px] font-bold whitespace-nowrap ${
+                                    isSecondaryOnly
+                                      ? "bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                                      : "bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
+                                  }`}
+                                >
+                                  {srcChambers[0]}
+                                </span>
+                              ) : (
+                                <span className="text-[9px] text-slate-400">--</span>
+                              )}
+                            </td>
+                            <td className="py-1 px-1.5">
+                              <span
+                                className={`px-1.5 py-0.2 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(
+                                  prio
+                                )}`}
+                              >
+                                {prio}
+                              </span>
+                            </td>
+                            <td className="py-1 px-1.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              {procHrs != null ? `${Number(procHrs).toFixed(1)}h 前` : "实时"}
+                            </td>
+                            <td className="py-1 px-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-slate-700 dark:text-slate-200 font-medium">
+                                  {stepLabel}
+                                </span>
+                                <span className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${riskMeta.cls}`}>
+                                  {riskMeta.label}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
-                <span className="text-slate-500 dark:text-slate-400">
-                  悬浮或点击甘特图色块可查看产品、导体配方、OHT 搬运、Q-Time 余量与 Seasoning 洗腔详情
-                </span>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 py-2 px-2.5 rounded bg-white/70 dark:bg-slate-900/50 border border-dashed border-slate-200 dark:border-slate-800">
+                  {arbitration
+                    ? "当前无受污染刻蚀在制批次需紧急扣留（0 暴露晶圆）。"
+                    : "待仲裁锁定异常工序与时间窗后自动检索 MES 爆炸半径清单。"}
+                </div>
               )}
             </div>
-          </div>
-        )}
 
-        {!arbitration && !schedule && (
-          <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-            等待仲裁完成后自动调用 FastMCP 计算围堵批次与 6 腔室 CP-SAT 排程甘特图
-          </div>
-        )}
-      </div>
-
-      {/* 3. Bottom HITL Natural Language Constraint & Optimistic Lock Approval Console */}
-      <div
-        ref={hitlPanelRef}
-        id="hitl-action-panel"
-        className={`p-3 border-t space-y-2.5 shrink-0 transition-all ${
-          spotlightActive
-            ? "border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-inset ring-emerald-400"
-            : canInteractHitl
-            ? "border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/35 dark:bg-slate-950/85"
-            : "border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/75"
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-            <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            HITL 现场追改与签批落地
-            {canInteractHitl && (
-              <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">
-                下一步
-              </span>
-            )}
-          </span>
-          <span
-            title={`当前审批权限：X-Role: approver · 乐观锁版本 expected_version=v${version ?? 0}`}
-            className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-mono text-[10px] font-bold inline-flex items-center gap-1"
-          >
-            <Lock className="w-2.5 h-2.5" />
-            审批锁 v{version ?? 0}
-          </span>
-        </div>
-
-        {/* 3 Preset Constraint Bubbles (2 Legal + 1 Red-Line Adversarial) */}
-        <div className="flex flex-wrap gap-1">
-          {NL_PRESET_CHIPS.map((chip) => (
-            <button
-              key={chip.text}
-              type="button"
-              disabled={!canInteractHitl}
-              onClick={() => handleChipClick(chip.text)}
-              className={`px-2 py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
-                chip.adversarial
-                  ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-200 dark:border-rose-500/50"
-                  : "bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+            {/* HITL Natural Language Constraint & Optimistic Lock Approval Console */}
+            <div
+              ref={hitlPanelRef}
+              id="hitl-action-panel"
+              className={`rounded-xl border p-3 space-y-2.5 shrink-0 transition-all ${
+                spotlightActive
+                  ? "border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-emerald-400"
+                  : canInteractHitl
+                  ? "border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/35 dark:bg-slate-950/85"
+                  : "border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/75"
               }`}
             >
-              {chip.label}
-            </button>
-          ))}
-        </div>
-
-        {/* NL Constraint Input + Re-solve Button */}
-        <form onSubmit={handleSubmitConstraint} className="flex items-center gap-1.5">
-          <input
-            type="text"
-            value={nlInput}
-            onChange={(e) => setNlInput(e.target.value)}
-            disabled={!canInteractHitl || constraintBusy}
-            placeholder={
-              canInteractHitl
-                ? "输入现场排产约束（如：ETCH-01:CH-B 2小时后进PM保养120分钟）..."
-                : "请先运行需排产签批的异常会诊工单..."
-            }
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
-          />
-          <button
-            type="submit"
-            disabled={!canInteractHitl || constraintBusy || !nlInput.trim()}
-            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center gap-1 transition"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
-            <span>重算排程</span>
-          </button>
-        </form>
-
-        {/* 422 Red Process Red-Line Interception Alert Box */}
-        {constraintViolation && (
-          <div
-            role="alert"
-            className="p-2.5 rounded-xl border-2 border-red-500 bg-red-50 dark:bg-red-950/65 text-red-900 dark:text-red-100 space-y-1 shadow-sm"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-                <span>工艺红线硬拦截 (HTTP {constraintViolation.status || 422} · {constraintViolation.code || "constraint_violation"})</span>
-              </div>
-              {constraintViolation.violated_rule && (
-                <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-red-200/90 text-red-950 dark:bg-red-500/30 dark:text-red-100">
-                  {constraintViolation.violated_rule}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  HITL 现场追改与签批落地
+                  {canInteractHitl && (
+                    <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                      最后一步
+                    </span>
+                  )}
                 </span>
-              )}
-            </div>
-            <p className="text-[11px] leading-relaxed break-words">
-              {constraintViolation.reason}
-            </p>
-          </div>
-        )}
-
-        {/* 200 Constraint Compiled Success Banner */}
-        {constraintSuccessMsg && !constraintViolation && (
-          <div className="p-2 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span className="break-words">{constraintSuccessMsg}</span>
-          </div>
-        )}
-
-        {approveError && (
-          <div className="p-2 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 text-[11px]">
-            签批提交失败：{approveError}
-          </div>
-        )}
-
-        {/* Approval / Rejection Final Receipt OR Action Buttons */}
-        {hitlStatus === "approved" ? (
-          <div className="p-2.5 rounded-xl border-2 border-emerald-500/80 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-950 dark:text-emerald-100 space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
-              <span className="flex items-center gap-1.5">
-                <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                已批准签发围堵与排程改派单
-              </span>
-              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-emerald-200/80 dark:bg-emerald-500/30">
-                锁定版本 v{version}
-              </span>
-            </div>
-            <div className="text-[11px] font-mono flex flex-wrap gap-x-4 gap-y-0.5">
-              <span>
-                签发审计单号:{" "}
-                <strong>
-                  {approvalReceipt?.committed_order?.order_id ||
-                    approvalReceipt?.committed_order?.disposition_id ||
-                    approvalReceipt?.committed_order?.audit_id ||
-                    `ORD-${incidentId}`}
-                </strong>
-              </span>
-              {approvalReceipt?.case_memory_id && (
-                <span>长期案例沉淀: {approvalReceipt.case_memory_id}</span>
-              )}
-            </div>
-          </div>
-        ) : hitlStatus === "rejected" ? (
-          <div className="p-2.5 rounded-xl border-2 border-rose-400 dark:border-rose-500/60 bg-rose-50 dark:bg-rose-950/45 text-rose-950 dark:text-rose-100 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
-              <span className="flex items-center gap-1.5">
-                <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                已驳回方案并写入避坑飞轮库
-              </span>
-              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-rose-200/80 dark:bg-rose-500/30">
-                {approvalReceipt?.pitfall_id || "PITFALL-LOGGED"}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="font-mono">
-                避坑编号: <strong>{approvalReceipt?.pitfall_id || "PITFALL-01"}</strong>
-              </span>
-              <a
-                href={apiUrl("/api/evals/bad-cases.jsonl")}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-300 underline"
-              >
-                <Download className="w-3 h-3" />
-                导出 bad-cases.jsonl
-              </a>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2 pt-0.5">
-            <input
-              type="text"
-              value={reviewerNote}
-              onChange={(e) => setReviewerNote(e.target.value)}
-              disabled={!canInteractHitl || approveBusy}
-              placeholder="签批备注（可选，如：首件 Qual Wafer 复测合格后恢复 ETCH-03:CH-B）"
-              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200 disabled:opacity-50"
-            />
-
-            {showRejectPanel && (
-              <div className="p-2 rounded-lg bg-rose-50/80 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-500/40 flex flex-wrap items-center gap-2">
-                <select
-                  value={rejectCategory}
-                  onChange={(e) => setRejectCategory(e.target.value)}
-                  aria-label="驳回原因分类"
-                  className="flex-1 min-w-[180px] px-2 py-1 rounded border border-rose-300 dark:border-rose-500/50 bg-white dark:bg-slate-900 text-[11px] font-mono text-slate-800 dark:text-slate-100"
+                <span
+                  title={`当前审批权限：X-Role: approver · 乐观锁版本 expected_version=v${version ?? 0}`}
+                  className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-mono text-[10px] font-bold inline-flex items-center gap-1"
                 >
-                  {REJECT_CATEGORIES.map((rc) => (
-                    <option key={rc.value} value={rc.value}>
-                      {rc.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={!canInteractHitl || approveBusy}
-                  onClick={() =>
-                    onApproveDecision({
-                      decision: "rejected",
-                      reviewer_note: reviewerNote,
-                      reject_category: rejectCategory,
-                    })
+                  <Lock className="w-2.5 h-2.5" />
+                  审批锁 v{version ?? 0}
+                </span>
+              </div>
+
+              {/* 3 Preset Constraint Bubbles */}
+              <div className="flex flex-wrap gap-1">
+                {NL_PRESET_CHIPS.map((chip) => (
+                  <button
+                    key={chip.text}
+                    type="button"
+                    disabled={!canInteractHitl}
+                    onClick={() => handleChipClick(chip.text)}
+                    className={`px-2 py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
+                      chip.adversarial
+                        ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-200 dark:border-rose-500/50"
+                        : "bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* NL Constraint Input + Re-solve Button */}
+              <form onSubmit={handleSubmitConstraint} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={nlInput}
+                  onChange={(e) => setNlInput(e.target.value)}
+                  disabled={!canInteractHitl || constraintBusy}
+                  placeholder={
+                    canInteractHitl
+                      ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
+                      : "请先运行需排产签批的异常会诊工单..."
                   }
-                  className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={!canInteractHitl || constraintBusy || !nlInput.trim()}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center gap-1 transition"
                 >
-                  确认驳回登记
+                  <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
+                  <span>重算排程</span>
                 </button>
+              </form>
+
+              {/* 422 Red-Line Interception Alert */}
+              {constraintViolation && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-xl border-2 border-red-500 bg-red-50 dark:bg-red-950/65 text-red-900 dark:text-red-100 space-y-1 shadow-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                      <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                      <span>
+                        工艺红线硬拦截 (HTTP {constraintViolation.status || 422} ·{" "}
+                        {constraintViolation.code || "constraint_violation"})
+                      </span>
+                    </div>
+                    {constraintViolation.violated_rule && (
+                      <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-red-200/90 text-red-950 dark:bg-red-500/30 dark:text-red-100">
+                        {constraintViolation.violated_rule}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-relaxed break-words">{constraintViolation.reason}</p>
+                </div>
+              )}
+
+              {constraintSuccessMsg && !constraintViolation && (
+                <div className="p-2 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="break-words">{constraintSuccessMsg}</span>
+                </div>
+              )}
+
+              {approveError && (
+                <div className="p-2 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 text-[11px]">
+                  签批提交失败：{approveError}
+                </div>
+              )}
+
+              {/* Approval / Rejection Final Receipt OR Action Buttons */}
+              {hitlStatus === "approved" ? (
+                <div className="p-2.5 rounded-xl border-2 border-emerald-500/80 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-950 dark:text-emerald-100 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
+                    <span className="flex items-center gap-1.5">
+                      <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      已批准签发围堵与排程改派单
+                    </span>
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-emerald-200/80 dark:bg-emerald-500/30">
+                      锁定版本 v{version}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono flex flex-wrap gap-x-4 gap-y-0.5">
+                    <span>
+                      签发审计单号:{" "}
+                      <strong>
+                        {approvalReceipt?.committed_order?.order_id ||
+                          approvalReceipt?.committed_order?.disposition_id ||
+                          approvalReceipt?.committed_order?.audit_id ||
+                          `ORD-${incidentId}`}
+                      </strong>
+                    </span>
+                    {approvalReceipt?.case_memory_id && (
+                      <span>长期案例沉淀: {approvalReceipt.case_memory_id}</span>
+                    )}
+                  </div>
+                  {onOpenKnowledge && (
+                    <button
+                      type="button"
+                      onClick={onOpenKnowledge}
+                      className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                    >
+                      <span>前往知识与案例核验</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ) : hitlStatus === "rejected" ? (
+                <div className="p-2.5 rounded-xl border-2 border-rose-400 dark:border-rose-500/60 bg-rose-50 dark:bg-rose-950/45 text-rose-950 dark:text-rose-100 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
+                    <span className="flex items-center gap-1.5">
+                      <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                      已驳回方案并写入避坑飞轮库
+                    </span>
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-rose-200/80 dark:bg-rose-500/30">
+                      {approvalReceipt?.pitfall_id || "PITFALL-LOGGED"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono">
+                      避坑编号: <strong>{approvalReceipt?.pitfall_id || "PITFALL-01"}</strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {onOpenKnowledge && (
+                        <button
+                          type="button"
+                          onClick={onOpenKnowledge}
+                          className="font-semibold text-rose-700 dark:text-rose-300 underline inline-flex items-center gap-0.5"
+                        >
+                          查看避坑库
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
+                      <a
+                        href={apiUrl("/api/evals/bad-cases.jsonl")}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-300 underline"
+                      >
+                        <Download className="w-3 h-3" />
+                        bad-cases.jsonl
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2 pt-0.5">
+                  <input
+                    type="text"
+                    value={reviewerNote}
+                    onChange={(e) => setReviewerNote(e.target.value)}
+                    disabled={!canInteractHitl || approveBusy}
+                    placeholder="签批备注（可选，如：首件 Qual Wafer 复测合格后恢复）"
+                    className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200 disabled:opacity-50"
+                  />
+
+                  {showRejectPanel && (
+                    <div className="p-2 rounded-lg bg-rose-50/80 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-500/40 flex flex-wrap items-center gap-2">
+                      <select
+                        value={rejectCategory}
+                        onChange={(e) => setRejectCategory(e.target.value)}
+                        aria-label="驳回原因分类"
+                        className="flex-1 min-w-[160px] px-2 py-1 rounded border border-rose-300 dark:border-rose-500/50 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-100"
+                      >
+                        {REJECT_CATEGORIES.map((rc) => (
+                          <option key={rc.value} value={rc.value}>
+                            {rc.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!canInteractHitl || approveBusy}
+                        onClick={() =>
+                          onApproveDecision({
+                            decision: "rejected",
+                            reviewer_note: reviewerNote,
+                            reject_category: rejectCategory,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold"
+                      >
+                        确认驳回登记
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={!canInteractHitl || approveBusy}
+                      onClick={() =>
+                        onApproveDecision({
+                          decision: "approved",
+                          reviewer_note: reviewerNote,
+                          reject_category: null,
+                        })
+                      }
+                      className="py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 transition"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">批准签发围堵与改派单</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!canInteractHitl || approveBusy}
+                      onClick={() => setShowRejectPanel((v) => !v)}
+                      className="py-2 px-2.5 rounded-lg border border-rose-300 dark:border-rose-500/50 bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                    >
+                      <XCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">驳回并登记避坑案例</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN (7/12): B. Future Account (OR-Tools CP-SAT vs Greedy EDD Wide Gantt Comparison) */}
+          <div className="xl:col-span-7 flex flex-col gap-2.5 min-w-0 xl:min-h-0 xl:overflow-y-auto pr-0.5">
+            {showZeroFalseStopCard && (
+              <div className="rounded-xl border-2 border-emerald-400 dark:border-emerald-500/60 bg-emerald-50/90 dark:bg-emerald-950/35 p-4 space-y-2 shadow-sm">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-950 dark:text-emerald-100">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>B. 未来账 · 无需停用刻蚀腔室（零误停保护生效）</span>
+                </div>
+                <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
+                  {arbStatus === "fast_pass_normal"
+                    ? "该批次经 ONNX 0-Token 快路径判定为良率正常且无活跃 FDC 物理告警，直接归档放行，刻蚀集群 6 个腔室维持 100% 正常排产。"
+                    : arbStatus === "escalated_human_council"
+                    ? "二轮核查后联合置信度低于 0.65（物理与统计证据不足以唯一定位），触发诚实弃权门禁：仅执行预防性抽检 Hold，严禁自动下发停腔指令，彻底避免盲目停机损失！"
+                    : "多轮交叉仲裁已将真凶锁定于非刻蚀工序（并对刻蚀混杂嫌疑腔室完成 FDC 物理证伪），刻蚀工段 6 腔室无需停机重排，成功挽回关键机台有效产能！"}
+                </p>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={!canInteractHitl || approveBusy}
-                onClick={() =>
-                  onApproveDecision({
-                    decision: "approved",
-                    reviewer_note: reviewerNote,
-                    reject_category: null,
-                  })
-                }
-                className="py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 transition"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">批准签发围堵与改派单</span>
-              </button>
+            {needsEtchQuarantine && schedule && (
+              <div className="space-y-2.5">
+                {/* B. Section Header + 3-Tier WIP Scenario Switcher */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                      B. 排未来账 · 坏腔停修期间把排队 {totalWipLots} 批货重排到好腔室
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      OR-Tools CP-SAT 全局最优重排 vs 工厂常规规则派工 (Greedy EDD 基线)
+                    </div>
+                  </div>
+                  <div className="inline-flex flex-wrap gap-1 shrink-0">
+                    {WIP_SCENARIO_TIERS.map((tier) => {
+                      const activeTier = (schedule.wip_scenario_id || wipScenarioId) === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          disabled={streaming || constraintBusy || approveBusy || wipPreviewBusy}
+                          onClick={() => onPreviewWipScenario && onPreviewWipScenario(tier.id)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-45 disabled:cursor-not-allowed ${
+                            activeTier
+                              ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                              : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          {tier.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <button
-                type="button"
-                disabled={!canInteractHitl || approveBusy}
-                onClick={() => setShowRejectPanel((v) => !v)}
-                className="py-2 px-2.5 rounded-lg border border-rose-300 dark:border-rose-500/50 bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition"
-              >
-                <XCircle className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">驳回并登记避坑案例</span>
-              </button>
-            </div>
+                {/* Plain-Chinese "Why Re-Dispatch?" Dynamic Summary */}
+                <div className="px-3 py-2 rounded-xl bg-emerald-50/85 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-950 dark:text-emerald-100 leading-relaxed flex items-start gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="font-extrabold">为什么要改排班？</strong>
+                    坏腔 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{schedule.quarantined_chamber}</span>{" "}
+                    停修 {downHours} 小时期间：
+                    {baseQViol > 0 ? (
+                      <>
+                        若按工厂原顺序硬排，
+                        {rescuedLotShortIds.length > 0 ? (
+                          <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                            {rescuedLotShortIds.slice(0, 4).join("、")}
+                          </span>
+                        ) : (
+                          `${baseQViol} 批货`
+                        )}
+                        将因等待超时（超 Q-Time）报废；AI 重排将其调度至其余认证好腔，
+                        <strong className="text-emerald-700 dark:text-emerald-300">
+                          抢救回 {rescuedLots} 批（{rescuedWafers} 片）
+                        </strong>
+                        ，加急货少等 {hotSavedHours.toFixed(1)}h，洗腔由 {baseCleans} 次降至 {optCleans} 次。
+                      </>
+                    ) : (
+                      <>
+                        AI 全局重排将排队批次重新分配到其余 5 个健康认证腔室，加急货少等{" "}
+                        <strong className="text-emerald-700 dark:text-emerald-300">{hotSavedHours.toFixed(1)}h</strong>
+                        ，总加权延误减少{" "}
+                        <strong className="text-emerald-700 dark:text-emerald-300">{savedTardinessH.toFixed(1)}h</strong>
+                        ，洗腔次数由 {baseCleans} 次降至 {optCleans} 次。
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Cross-Bay Composite Action Explanation */}
+                {nonEtchSecondaryRoots.length > 0 && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-purple-50/85 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-500/40 text-[11px] text-purple-950 dark:text-purple-200 leading-snug">
+                    <strong className="font-bold">跨工段联合处置说明：</strong>
+                    刻蚀主根因 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{schedule.quarantined_chamber}</span>{" "}
+                    进入下方刻蚀 6 腔 OR-Tools 停机重排；非刻蚀次生根因{" "}
+                    <span className="font-mono font-bold text-purple-800 dark:text-purple-200">
+                      {nonEtchSecondaryRoots.map((r) => r.chamber_key).join("、")}
+                    </span>{" "}
+                    已合并纳入左侧 A 区过去账围堵并同步派发跨工段隔离工单（不占用刻蚀 6 腔矩阵）。
+                  </div>
+                )}
+
+                {(schedule.solver_status === "INFEASIBLE" || schedule.ok === false) && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-400 text-amber-900 dark:text-amber-200 text-xs">
+                    <strong>CP-SAT 排程无可行解 (INFEASIBLE)：</strong>
+                    {schedule.conflict_reason || "当前叠加禁行窗与资质约束冲突，请放宽自然语言约束。"}
+                  </div>
+                )}
+
+                {/* 4 KPI Benefit Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="p-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-500/30">
+                    <div className="text-[10px] text-indigo-800 dark:text-indigo-300 font-medium">
+                      加急货延误降幅
+                    </div>
+                    <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+                      -{Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(1)}%
+                    </div>
+                    <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      Hot Lot 少等 {hotSavedHours.toFixed(1)}h
+                    </div>
+                  </div>
+
+                  <div
+                    className={`p-2 rounded-lg border ${
+                      optQViol > 0
+                        ? "bg-rose-50/85 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/40"
+                        : "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30"
+                    }`}
+                  >
+                    <div
+                      className={`text-[10px] font-medium ${
+                        optQViol > 0
+                          ? "text-rose-800 dark:text-rose-300"
+                          : "text-emerald-800 dark:text-emerald-300"
+                      }`}
+                    >
+                      超时报废抢救
+                    </div>
+                    <div
+                      className={`text-sm font-extrabold font-mono mt-0.5 ${
+                        optQViol > 0
+                          ? "text-rose-700 dark:text-rose-300"
+                          : "text-emerald-700 dark:text-emerald-300"
+                      }`}
+                    >
+                      +{rescuedLots} 批 ({rescuedWafers}片)
+                    </div>
+                    <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      改前超期 {baseQViol} → 改后 {optQViol} 批
+                    </div>
+                  </div>
+
+                  <div className="p-2 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-500/25">
+                    <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
+                      总延误与洗腔节省
+                    </div>
+                    <div className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
+                      省 {savedTardinessH.toFixed(1)} h
+                    </div>
+                    <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      洗腔 {baseCleans}→{optCleans} 次
+                    </div>
+                  </div>
+
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[10px] text-slate-600 dark:text-slate-400 font-medium">
+                      求解耗时与天车搬运
+                    </div>
+                    <div className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-100 mt-0.5">
+                      {Number(schedule.solve_time_ms ?? 0).toFixed(1)} ms
+                    </div>
+                    <div className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                      改派 {Number(kpis.oht_rerouted_lots ?? 0)} 批 · OHT {Number(kpis.avg_oht_min ?? 0).toFixed(1)}m
+                    </div>
+                  </div>
+                </div>
+
+                {/* Gantt Mode Toggle & Legend */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setGanttMode("split")}
+                      className={`px-2 py-0.5 rounded font-semibold transition ${
+                        ganttMode === "split"
+                          ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
+                          : "text-slate-600 dark:text-slate-400"
+                      }`}
+                    >
+                      改前 / 改后同屏对照
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGanttMode("baseline")}
+                      className={`px-2 py-0.5 rounded font-semibold transition ${
+                        ganttMode === "baseline"
+                          ? "bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 shadow-sm"
+                          : "text-slate-600 dark:text-slate-400"
+                      }`}
+                    >
+                      仅看改前原排班
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGanttMode("optimized")}
+                      className={`px-2 py-0.5 rounded font-semibold transition ${
+                        ganttMode === "optimized"
+                          ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm"
+                          : "text-slate-600 dark:text-slate-400"
+                      }`}
+                    >
+                      仅看改后 AI 重排
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-3 h-2.5 rounded-sm gantt-stripe-down border border-red-500 inline-block" />
+                      故障停腔
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-3 h-2.5 rounded-sm gantt-stripe-pm border border-dashed border-amber-500 inline-block" />
+                      PM保养
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-purple-600 inline-block" />
+                      SuperHot
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" />
+                      Hot
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-cyan-600 inline-block" />
+                      Normal
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
+                      ⚠Q 超Q-Time
+                    </span>
+                  </div>
+                </div>
+
+                {/* Upper & Lower Synchronized Gantt Charts */}
+                <div
+                  className="space-y-2"
+                  onMouseLeave={() => setHoveredItem(null)}
+                >
+                  {(ganttMode === "split" || ganttMode === "baseline") && (
+                    <GanttTimelineSection
+                      title={`改前 · 工厂原顺序排班（${baseQViol > 0 ? `有 ${baseQViol} 批超时报废` : "按先来先服务顺排"}）`}
+                      subtitle={
+                        schedule.secondary_quarantined_chamber
+                          ? `Greedy EDD 基线 · 双腔停机: ${schedule.quarantined_chamber} + ${schedule.secondary_quarantined_chamber}`
+                          : `Greedy EDD 基线 · 停腔: ${schedule.quarantined_chamber} (${schedule.down_duration_min || 360}m)`
+                      }
+                      accentCls="text-rose-700 dark:text-rose-300"
+                      borderCls="border-rose-200/80 dark:border-rose-500/30"
+                      chambers={chambers}
+                      bars={baselineBars}
+                      blockedWindows={blockedWindows}
+                      quarantinedChamber={schedule.quarantined_chamber}
+                      secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
+                      horizonMin={displayHorizonMin}
+                      highlightedLotId={hoveredLotId}
+                      onHoverItem={setHoveredItem}
+                      onTogglePinLot={handleTogglePinLot}
+                    />
+                  )}
+
+                  {(ganttMode === "split" || ganttMode === "optimized") && (
+                    <GanttTimelineSection
+                      title={`改后 · AI 智能重排方案（推荐采用 · ${optQViol} 批超期）`}
+                      subtitle="OR-Tools CP-SAT · ⇄ 跨腔改派 · 兼顾 Q-Time / OHT / 洗腔"
+                      accentCls="text-emerald-700 dark:text-emerald-300"
+                      borderCls="border-emerald-300/80 dark:border-emerald-500/35"
+                      chambers={chambers}
+                      bars={optimizedBars}
+                      blockedWindows={blockedWindows}
+                      quarantinedChamber={schedule.quarantined_chamber}
+                      secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
+                      horizonMin={displayHorizonMin}
+                      highlightedLotId={hoveredLotId}
+                      onHoverItem={setHoveredItem}
+                      onTogglePinLot={handleTogglePinLot}
+                    />
+                  )}
+                </div>
+
+                {/* Cross-Chart Synchronized Before -> After Diff Inspector Strip */}
+                <div className="px-3 py-2 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 min-h-[2.4rem] flex items-center justify-between gap-2">
+                  {hoveredLotId && (inspectedBefore || inspectedAfter) ? (
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 flex-1 min-w-0">
+                      <span className="font-bold text-indigo-700 dark:text-indigo-300">
+                        {hoveredLotId} ({(inspectedAfter || inspectedBefore).priority} · {(inspectedAfter || inspectedBefore).recipeId})
+                      </span>
+                      {inspectedBefore && (
+                        <span className="px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200">
+                          改前：{inspectedBefore.chamberId} {inspectedBefore.startMin}~{inspectedBefore.endMin}m
+                          {inspectedBefore.qTimeViolated ? " ⚠超期" : ""}
+                        </span>
+                      )}
+                      <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                      {inspectedAfter && (
+                        <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-bold">
+                          改后：{inspectedAfter.chamberId} {inspectedAfter.startMin}~{inspectedAfter.endMin}m
+                          {inspectedAfter.qTimeViolated
+                            ? " ⚠仍超期"
+                            : inspectedBefore?.qTimeViolated
+                            ? " ✅已抢救"
+                            : " ✅按期"}
+                        </span>
+                      )}
+                      {inspectedAfter && (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          OHT {inspectedAfter.ohtMin}m · 洗腔 {inspectedAfter.setupMin}m
+                        </span>
+                      )}
+                    </div>
+                  ) : hoveredItem && hoveredItem.type !== "lot" ? (
+                    <div className="flex flex-wrap items-center gap-x-3">
+                      <span className="font-bold text-rose-600 dark:text-rose-400">
+                        [{hoveredItem.label}]
+                      </span>
+                      <span>腔室: {hoveredItem.chamberId}</span>
+                      <span>
+                        禁行时段: {hoveredItem.startMin}m ~ {hoveredItem.endMin}m
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      悬浮或点击任意批次色块，上下两张图将同步高亮同一批货并对比「改前 → 改后」位置与抢救效果
+                    </span>
+                  )}
+                  {pinnedLotId && (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedLotId(null)}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0"
+                    >
+                      取消锁定
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!arbitration && !schedule && (
+              <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                等待仲裁完成后自动计算过去账扣货清单与未来账 6 腔室 CP-SAT 排程对比甘特图
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     </section>
   );

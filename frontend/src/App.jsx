@@ -118,10 +118,35 @@ function normalizeHistoricalEvents(rec) {
   return synth;
 }
 
+function pickFeaturedIncidentForAutoHydrate(incList) {
+  if (!Array.isArray(incList) || incList.length === 0) return null;
+  const preferredScenarios = ["SCEN-19", "SCEN-10", "SCEN-15"];
+  for (const sid of preferredScenarios) {
+    const awaiting = incList.find(
+      (i) =>
+        String(i.scenario_id || "").toUpperCase() === sid &&
+        i.hitl_status === "awaiting_hitl"
+    );
+    if (awaiting?.incident_id) return awaiting.incident_id;
+    const resolved = incList.find(
+      (i) =>
+        String(i.scenario_id || "").toUpperCase() === sid &&
+        i.status !== "fast_pass_normal"
+    );
+    if (resolved?.incident_id) return resolved.incident_id;
+  }
+  const anyConflict = incList.find(
+    (i) => i.status === "resolved" || i.hitl_status === "awaiting_hitl" || i.hitl_status === "approved"
+  );
+  return anyConflict?.incident_id || incList[0]?.incident_id || null;
+}
+
 export default function App() {
   const [theme, setTheme] = useState(() => readSharedTheme());
   const isDark = theme === "dark";
   const [activeTab, setActiveTab] = useState(() => resolveInitialModule());
+  const [workbenchStage, setWorkbenchStage] = useState("welcome");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set(["workbench", resolveInitialModule()]));
   const [knowledgeSubTab, setKnowledgeSubTab] = useState("supervisor");
   const [ymsReplayAnalysisId, setYmsReplayAnalysisId] = useState(null);
@@ -185,6 +210,7 @@ export default function App() {
   const streamAbortRef = useRef(null);
   const timerRef = useRef(null);
   const transportModeRef = useRef(transportMode);
+  const autoHydratedRef = useRef(false);
 
   useEffect(() => {
     transportModeRef.current = transportMode;
@@ -218,8 +244,10 @@ export default function App() {
       if (hRes) setHealth(hRes);
       if (cardRes) setSupervisorCard(cardRes);
       if (meshRes) setMesh(meshRes);
-      if (incRes && Array.isArray(incRes.incidents)) setIncidents(incRes.incidents);
+      const incList = incRes && Array.isArray(incRes.incidents) ? incRes.incidents : [];
+      if (incRes && Array.isArray(incRes.incidents)) setIncidents(incList);
       if (obsRes) setObservability(obsRes);
+      return incList;
     } finally {
       setRefreshingTelemetry(false);
     }
@@ -236,22 +264,40 @@ export default function App() {
   );
 
   useEffect(() => {
-    fetchTelemetryAndLists("snapshot", false);
-
     const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
     const qIncidentId = (params.get("incident_id") || "").trim();
     const qScenarioId = (params.get("scenario_id") || "").trim();
     const qLotId = (params.get("lot_id") || "").trim();
     const qWaferId = (params.get("wafer_id") || "").trim();
     const qFrom = (params.get("from") || "").trim().toLowerCase();
+    const hasExplicitInboundParams = Boolean(qIncidentId || qScenarioId || qLotId || qWaferId || qFrom);
+
+    fetchTelemetryAndLists("snapshot", false).then((initialIncidents) => {
+      if (hasExplicitInboundParams || autoHydratedRef.current || streamAbortRef.current) return;
+      const featuredId = pickFeaturedIncidentForAutoHydrate(initialIncidents);
+      if (!featuredId) return;
+      autoHydratedRef.current = true;
+      fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(featuredId)}`))
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rec) => {
+          if (rec && rec.incident_id && !streamAbortRef.current) {
+            if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
+            hydrateRecordIntoWorkbench(rec, false);
+            setWorkbenchStage("verdict");
+          }
+        })
+        .catch(() => {});
+    });
 
     if (qIncidentId) {
+      autoHydratedRef.current = true;
       fetch(apiUrl(`/api/supervisor/incidents/${encodeURIComponent(qIncidentId)}`))
         .then((r) => (r.ok ? r.json() : null))
         .then((rec) => {
           if (rec && rec.incident_id) {
             if (rec.scenario_id) setSelectedScenarioId(rec.scenario_id);
             hydrateRecordIntoWorkbench(rec, false);
+            setWorkbenchStage("verdict");
           }
         })
         .catch(() => {});
@@ -291,7 +337,7 @@ export default function App() {
             list.find((s) => s.featured && s.category?.startsWith("conflict_")) ||
             list.find((s) => s.featured) ||
             list[0];
-          if (!qIncidentId) {
+          if (!qIncidentId && !autoHydratedRef.current) {
             setSelectedScenarioId(firstFeatured.scenario_id);
           }
           if (!qIncidentId && (qFrom === "yms" || qFrom === "fdc" || qLotId || qWaferId)) {
@@ -423,6 +469,7 @@ export default function App() {
     if (targetScenarioId !== selectedScenarioId) {
       setSelectedScenarioId(targetScenarioId);
     }
+    autoHydratedRef.current = true;
     setContextOverride((prev) => ({
       lotId: "",
       waferId: "",
@@ -432,6 +479,7 @@ export default function App() {
       syncToken: (prev.syncToken || 0) + 1,
     }));
     setActiveTab("workbench");
+    setWorkbenchStage("verdict");
 
     if (streamAbortRef.current) streamAbortRef.current.abort();
     const controller = new AbortController();
@@ -568,6 +616,8 @@ export default function App() {
       setStreaming(false);
     }
     setActiveTab("workbench");
+    setWorkbenchStage("verdict");
+    autoHydratedRef.current = true;
     setErrorMsg("");
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
@@ -928,109 +978,44 @@ export default function App() {
       hitlStatus !== "rejected"
   );
 
-  // Dynamic "What happened + What to do next" guidance bar (UX-First Redline #2)
-  const nextActionGuide = useMemo(() => {
-    if (streaming) {
-      return {
-        tone: "bg-sky-50/90 dark:bg-sky-950/35 border-sky-200 dark:border-sky-500/40 text-sky-950 dark:text-sky-100",
-        stepTag: "执行中",
-        stepTagCls: "bg-sky-600 text-white",
-        text: `多 Agent 正在并发查证与冲突反查：${stageMessage || "请稍候，裁决与排程即将就绪..."}`,
-        ctaLabel: null,
-        onCta: null,
-      };
-    }
-    if (!arbitration && !incidentId) {
-      const targetScen = selectedScenarioId || "SCEN-10";
-      return {
-        tone: "bg-indigo-50/85 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-500/40 text-indigo-950 dark:text-indigo-100",
-        stepTag: "第 1 步 · 发起会诊",
-        stepTagCls: "bg-indigo-600 text-white",
-        text: `下一步：在左栏 ① 选择一个工业场景（已选 ${targetScen}），点击「启动多 Agent 联合会诊」查看跨源仲裁与 6 腔室重排。`,
-        ctaLabel: `一键运行 ${targetScen} ▸`,
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: () => handleStartConsultation(targetScen),
-      };
-    }
-    if (arbitration?.status === "fast_pass_normal") {
-      return {
-        tone: "bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100",
-        stepTag: "已完成 · 0-Token 放行",
-        stepTagCls: "bg-emerald-600 text-white",
-        text: "该批次良率正常，系统已 0-Token 自动放行且免停腔。下一步：可切换冲突场景体验多 Agent 反查证伪与 OR-Tools 重排。",
-        ctaLabel: "体验冲突 A (SCEN-10) ▸",
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: () => handleStartConsultation("SCEN-10"),
-      };
-    }
-    if (arbitration?.status === "escalated_human_council") {
-      return {
-        tone: "bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-500/45 text-amber-950 dark:text-amber-100",
-        stepTag: "待人工专家复核",
-        stepTagCls: "bg-amber-600 text-white",
-        text: "证据置信度低于 0.65，系统已诚实弃权并禁止自动停腔。下一步：可钻入 YMS 良率台核验原始晶圆图，或切换下一场景。",
-        ctaLabel: "进入 YMS 核验 ↗",
-        ctaCls: "bg-amber-600 hover:bg-amber-500 text-white",
-        onCta: () => handleJumpToYms({ lotId: activeContext.lotId, waferId: activeContext.waferId }),
-      };
-    }
-    if (hitlStatus === "approved") {
-      return {
-        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
-        stepTag: "已签发 · 闭环完成",
-        stepTagCls: "bg-emerald-600 text-white",
-        text: "围堵与改派单已正式签发并沉淀入长期案例库。下一步：可前往「知识与案例」核对沉淀记录，或在左栏 ① 发起新场景。",
-        ctaLabel: "查看入库案例 ↗",
-        ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
-        onCta: () => handleOpenKnowledge("supervisor"),
-      };
-    }
-    if (hitlStatus === "rejected") {
-      return {
-        tone: "bg-rose-50/90 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/45 text-rose-950 dark:text-rose-100",
-        stepTag: "已驳回 · 写入避坑飞轮",
-        stepTagCls: "bg-rose-600 text-white",
-        text: "本次驳回已登记为避坑警示，将在同类会诊自动提醒。下一步：前往「知识与案例」查看避坑记录，或重跑同场景验证注入。",
-        ctaLabel: "查看避坑飞轮 ↗",
-        ctaCls: "bg-rose-600 hover:bg-rose-500 text-white",
-        onCta: () => handleOpenKnowledge("supervisor"),
-      };
-    }
-    const priRoot = arbitration?.primary_root
-      ? `${arbitration.primary_root.tool_id}:${arbitration.primary_root.chamber_id}`
-      : "目标腔室";
-    const secCount = Array.isArray(arbitration?.secondary_roots) ? arbitration.secondary_roots.length : 0;
-    return {
-      tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
-      stepTag: "下一步 · 右栏 ③ 人工签批",
-      stepTagCls: "bg-emerald-600 text-white",
-      text: `已完成仲裁（锁定 ${priRoot}${secCount > 0 ? ` 等 ${1 + secCount} 处故障源` : ""}）与排程优化。请核对右栏 ③ 围堵与甘特图，确认后点击底部「批准签发」（或先追改排产约束）。`,
-      ctaLabel: "定位签批区 ↓",
-      ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
-      onCta: () => setHitlSpotlightTick((t) => t + 1),
-    };
-  }, [
-    streaming,
-    stageMessage,
-    arbitration,
-    incidentId,
-    selectedScenarioId,
-    hitlStatus,
-    activeContext.lotId,
-    activeContext.waferId,
-    handleJumpToYms,
-    handleOpenKnowledge,
-  ]);
+  const handleStageSelect = useCallback(
+    (nextStage, focusTarget = null) => {
+      handleSwitchTab("workbench");
+      if (nextStage === "welcome") {
+        setWorkbenchStage("welcome");
+        return;
+      }
+      if (nextStage === "action") {
+        if (arbitration || schedule || blastRadius || incidentId) {
+          setWorkbenchStage("action");
+          if (focusTarget === "hitl") {
+            setTimeout(() => setHitlSpotlightTick((t) => t + 1), 80);
+          }
+        } else {
+          setWorkbenchStage("welcome");
+        }
+        return;
+      }
+      setWorkbenchStage(arbitration || incidentId || streaming ? "verdict" : "welcome");
+    },
+    [handleSwitchTab, arbitration, schedule, blastRadius, incidentId, streaming]
+  );
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-hidden transition-colors">
       <PipelineStatusBar
         activeTab={activeTab}
         onTabChange={handleSwitchTab}
+        activeStage={workbenchStage}
+        onStageSelect={handleStageSelect}
         isDark={isDark}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         pipelineState={pipelineState}
         activeContext={activeContext}
+        selectedScenario={selectedScenarioObj}
+        arbitration={arbitration}
+        blastRadius={blastRadius}
+        schedule={schedule}
         rssMb={currentRssMb}
         rssBudgetMb={observability?.rss_budget_mb ?? 128}
         latencyMs={latencyMs}
@@ -1039,9 +1024,10 @@ export default function App() {
         incidentId={incidentId}
         stageMessage={stageMessage}
         streaming={streaming}
+        onReturnToStage={(stg) => handleStageSelect(stg)}
         onEscalateFromContext={(srcTab) => {
           if (incidentId) {
-            handleSwitchTab("workbench");
+            handleStageSelect("verdict");
           } else {
             handleEscalateToSupervisor({
               lotId: activeContext.lotId,
@@ -1054,7 +1040,7 @@ export default function App() {
         }}
       />
 
-      {/* Module 1: Supervisor Multi-Agent Arbitration & OR-Tools Workbench (Always Mounted Keep-Alive) */}
+      {/* Module 1: Supervisor Plan A Focus Stage Workbench (Always Mounted Keep-Alive) */}
       <main
         className={
           activeTab === "workbench"
@@ -1099,35 +1085,17 @@ export default function App() {
             </div>
           </div>
         )}
-        {/* Dynamic Next-Action Guidance Strip (Always tells the user what happened and what to click next) */}
-        <div
-          aria-live="polite"
-          className={`px-3 py-1.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 transition-colors ${nextActionGuide.tone}`}
-        >
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${nextActionGuide.stepTagCls}`}>
-              {nextActionGuide.stepTag}
-            </span>
-            <span className="text-[11px] sm:text-xs font-medium leading-snug truncate">
-              {nextActionGuide.text}
-            </span>
-          </div>
-          {nextActionGuide.ctaLabel && nextActionGuide.onCta && (
-            <button
-              type="button"
-              disabled={streaming}
-              onClick={nextActionGuide.onCta}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold shadow-sm transition shrink-0 disabled:opacity-50 ${nextActionGuide.ctaCls}`}
-            >
-              {nextActionGuide.ctaLabel}
-            </button>
-          )}
-        </div>
 
-        <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3">
-          {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
-          <div className="lg:col-span-3 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
+        <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[auto_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] gap-3">
+          {/* Collapsible Slim Left Rail (~260px expanded / 48px collapsed) */}
+          <div
+            className={`min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden transition-[width] duration-200 ${
+              sidebarCollapsed ? "lg:w-12" : "lg:w-[260px]"
+            }`}
+          >
             <IncidentSidebar
+              collapsed={sidebarCollapsed}
+              onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
               transportMode={transportMode}
               onTransportModeChange={handleTransportModeChange}
               scenarios={scenarios}
@@ -1151,49 +1119,55 @@ export default function App() {
             />
           </div>
 
-          {/* Middle Column (4/12): Multi-Agent Evidence & Arbitration Swimlane */}
-          <div className="lg:col-span-4 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
-            <ArbitrationSwimlane
-              swimlaneEvents={swimlaneEvents}
-              arbitration={arbitration}
-              streaming={streaming}
-              stageMessage={stageMessage}
-              errorMsg={errorMsg}
-              isDark={isDark}
-              scenarios={scenarios}
-              onQuickDemoLaunch={(sid) => handleStartConsultation(sid)}
-              onJumpToYms={handleJumpToYms}
-              onJumpToFdc={handleJumpToFdc}
-            />
-          </div>
-
-          {/* Right Column (5/12): Blast Radius + 6-Chamber Gantt + HITL Console */}
-          <div className="lg:col-span-5 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
-            <DispatchGanttPanel
-              incidentId={incidentId}
-              version={version}
-              arbitration={arbitration}
-              blastRadius={blastRadius}
-              schedule={schedule}
-              wipScenarioId={wipScenarioId}
-              wipPreviewBusy={wipPreviewBusy}
-              streaming={streaming}
-              onPreviewWipScenario={handlePreviewWipScenario}
-              hitlStatus={hitlStatus}
-              hitlSpotlightTick={hitlSpotlightTick}
-              approvalReceipt={approvalReceipt}
-              onApplyConstraint={handleApplyConstraint}
-              constraintBusy={constraintBusy}
-              constraintViolation={constraintViolation}
-              constraintSuccessMsg={constraintSuccessMsg}
-              onClearConstraintFeedback={() => {
-                setConstraintViolation(null);
-                setConstraintSuccessMsg("");
-              }}
-              onApproveDecision={handleApproveDecision}
-              approveBusy={approveBusy}
-              approveError={approveError}
-            />
+          {/* Wide Focus Stage: Stage 1 (Welcome) / Stage 2 (Verdict & Proof) / Stage 3 (Action & HITL) */}
+          <div className="min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
+            {workbenchStage === "action" && (arbitration || schedule || blastRadius) ? (
+              <DispatchGanttPanel
+                incidentId={incidentId}
+                version={version}
+                arbitration={arbitration}
+                blastRadius={blastRadius}
+                schedule={schedule}
+                wipScenarioId={wipScenarioId}
+                wipPreviewBusy={wipPreviewBusy}
+                streaming={streaming}
+                onPreviewWipScenario={handlePreviewWipScenario}
+                hitlStatus={hitlStatus}
+                hitlSpotlightTick={hitlSpotlightTick}
+                approvalReceipt={approvalReceipt}
+                onApplyConstraint={handleApplyConstraint}
+                constraintBusy={constraintBusy}
+                constraintViolation={constraintViolation}
+                constraintSuccessMsg={constraintSuccessMsg}
+                onClearConstraintFeedback={() => {
+                  setConstraintViolation(null);
+                  setConstraintSuccessMsg("");
+                }}
+                onApproveDecision={handleApproveDecision}
+                approveBusy={approveBusy}
+                approveError={approveError}
+                onBackToVerdict={() => setWorkbenchStage("verdict")}
+                onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
+              />
+            ) : (
+              <ArbitrationSwimlane
+                forceWelcome={workbenchStage === "welcome"}
+                swimlaneEvents={swimlaneEvents}
+                arbitration={arbitration}
+                blastRadius={blastRadius}
+                schedule={schedule}
+                hitlStatus={hitlStatus}
+                streaming={streaming}
+                stageMessage={stageMessage}
+                errorMsg={errorMsg}
+                isDark={isDark}
+                scenarios={scenarios}
+                onQuickDemoLaunch={(sid) => handleStartConsultation(sid)}
+                onJumpToYms={handleJumpToYms}
+                onJumpToFdc={handleJumpToFdc}
+                onGoToActionStage={() => setWorkbenchStage("action")}
+              />
+            )}
           </div>
         </div>
       </main>
