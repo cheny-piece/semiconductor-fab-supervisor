@@ -1218,6 +1218,7 @@ export default function App() {
             <UnifiedKnowledgeCenter
               active={activeTab === "knowledge"}
               initialSubTab={knowledgeSubTab}
+              onNavigateTab={handleSwitchTab}
               onOpenYmsAnalysis={(aid) => {
                 setYmsReplayAnalysisId(aid);
                 handleSwitchTab("yms");
@@ -1238,6 +1239,8 @@ export default function App() {
               health={health}
               onRefreshAll={() => fetchTelemetryAndLists(transportModeRef.current, true)}
               refreshing={refreshingTelemetry}
+              onNavigateTab={handleSwitchTab}
+              onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
             />
           </Suspense>
         </div>

@@ -1180,6 +1180,89 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
+    def get_flywheel_observability_summary(self) -> Dict[str, Any]:
+        """Compute M2 bad-case flywheel metrics: verified/pitfall counts, pitfall injection hits, category breakdown, and zero-pollution check."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                v_row = conn.execute(
+                    "SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM verified_arbitration_cases;"
+                ).fetchone()
+                p_row = conn.execute(
+                    "SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM pitfall_cases;"
+                ).fetchone()
+                a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
+
+                cat_rows = conn.execute(
+                    "SELECT reject_category, COUNT(*) AS cnt FROM pitfall_cases GROUP BY reject_category;"
+                ).fetchall()
+                reject_category_breakdown = {
+                    str(r["reject_category"]): int(r["cnt"])
+                    for r in cat_rows
+                    if r["reject_category"]
+                }
+
+                pollution_cnt = int(
+                    conn.execute(
+                        """
+                        SELECT COUNT(*) AS c
+                        FROM pitfall_cases p
+                        INNER JOIN verified_arbitration_cases v
+                          ON p.incident_id = v.incident_id;
+                        """
+                    ).fetchone()["c"]
+                )
+
+                hit_rows = conn.execute(
+                    """
+                    SELECT incident_id, arbitration_json, created_at
+                    FROM incidents
+                    WHERE arbitration_json LIKE '%pitfall_warnings%';
+                    """
+                ).fetchall()
+                pitfall_injected_incidents_count = 0
+                total_pitfall_hits = 0
+                per_pitfall_hits: Dict[str, Dict[str, Any]] = {}
+                for r in hit_rows:
+                    try:
+                        arb = json.loads(r["arbitration_json"] or "{}")
+                    except Exception:
+                        continue
+                    warnings_list = arb.get("pitfall_warnings")
+                    if not isinstance(warnings_list, list) or not warnings_list:
+                        continue
+                    pitfall_injected_incidents_count += 1
+                    ts = str(r["created_at"] or "")
+                    for w in warnings_list:
+                        if not isinstance(w, dict):
+                            continue
+                        pid = str(w.get("pitfall_id") or "").strip()
+                        if not pid:
+                            continue
+                        total_pitfall_hits += 1
+                        entry = per_pitfall_hits.get(pid)
+                        if entry is None:
+                            per_pitfall_hits[pid] = {"hit_count": 1, "last_hit_at": ts}
+                        else:
+                            entry["hit_count"] += 1
+                            if ts and (not entry["last_hit_at"] or ts > entry["last_hit_at"]):
+                                entry["last_hit_at"] = ts
+
+                return {
+                    "verified_cases_count": int(v_row["c"]) if v_row else 0,
+                    "pitfall_cases_count": int(p_row["c"]) if p_row else 0,
+                    "audit_events_count": a_cnt,
+                    "pitfall_injected_incidents_count": pitfall_injected_incidents_count,
+                    "total_pitfall_hits": total_pitfall_hits,
+                    "per_pitfall_hits": per_pitfall_hits,
+                    "reject_category_breakdown": reject_category_breakdown,
+                    "zero_verified_pollution": pollution_cnt == 0,
+                    "latest_verified_at": v_row["latest_at"] if v_row else None,
+                    "latest_pitfall_at": p_row["latest_at"] if p_row else None,
+                }
+            finally:
+                conn.close()
+
     def get_observability_stats(self, daily_limit: int) -> Dict[str, Any]:
         with self._lock:
             conn = self._connect()
@@ -1194,9 +1277,7 @@ class SQLiteSupervisorStore:
                 ).fetchall()
                 conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
 
-                v_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM verified_arbitration_cases;").fetchone()["c"])
-                p_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM pitfall_cases;").fetchone()["c"])
-                a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
+                flywheel = self.get_flywheel_observability_summary()
 
                 recent_rows = conn.execute(
                     """
@@ -1237,9 +1318,15 @@ class SQLiteSupervisorStore:
                     "routing_breakdown": routing_breakdown,
                     "conflict_stats": conflict_stats,
                     "memory_flywheel": {
-                        "verified_cases_count": v_cnt,
-                        "pitfall_cases_count": p_cnt,
-                        "audit_events_count": a_cnt,
+                        "verified_cases_count": flywheel["verified_cases_count"],
+                        "pitfall_cases_count": flywheel["pitfall_cases_count"],
+                        "audit_events_count": flywheel["audit_events_count"],
+                        "pitfall_injected_incidents_count": flywheel["pitfall_injected_incidents_count"],
+                        "total_pitfall_hits": flywheel["total_pitfall_hits"],
+                        "reject_category_breakdown": flywheel["reject_category_breakdown"],
+                        "zero_verified_pollution": flywheel["zero_verified_pollution"],
+                        "latest_verified_at": flywheel["latest_verified_at"],
+                        "latest_pitfall_at": flywheel["latest_pitfall_at"],
                     },
                     "latency_summary": {
                         "sample_count": len(s_lat),

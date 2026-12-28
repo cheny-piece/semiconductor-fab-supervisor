@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ArchiveRestore,
+  ArrowRight,
   ArrowUpRight,
   Ban,
   BookOpen,
@@ -8,10 +9,12 @@ import {
   Cpu,
   Download,
   Layers,
+  PlayCircle,
   RefreshCw,
   Search,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Waves,
 } from "lucide-react";
 import { apiUrl, fdcApiUrl, ymsApiUrl } from "../utils/apiBase.js";
@@ -74,10 +77,40 @@ function cleanMdText(raw) {
     .trim();
 }
 
+const SUBTAB_GUIDE = {
+  supervisor: {
+    summary: "查阅工厂应急处置规程（OCAP），并管理人工签批沉淀案例与驳回避坑护栏，让每次人工复核都反哺下一次会诊。",
+    primaryLabel: "返回总控仲裁",
+    primaryTab: "workbench",
+    secondaryLabel: "查看评测与飞轮看板",
+    secondaryTab: "protocol",
+  },
+  yms: {
+    summary: "检索晶圆缺陷工艺机理、即时作废或恢复 YMS 沉淀案例，并一键回看历史良率归因审计记录。",
+    primaryLabel: "前往 YMS 良率台",
+    primaryTab: "yms",
+    secondaryLabel: "返回总控仲裁",
+    secondaryTab: "workbench",
+  },
+  fdc: {
+    summary: "检索 LAM 9600 机台维修手册、治理 FDC 案例记忆，并按产线策略调节异常检测灵敏度阈值。",
+    primaryLabel: "前往 FDC 波形台",
+    primaryTab: "fdc",
+    secondaryLabel: "返回总控仲裁",
+    secondaryTab: "workbench",
+  },
+};
+
+function formatShortTime(ts) {
+  if (!ts) return "";
+  return String(ts).replace("T", " ").replace("Z", " UTC").slice(0, 19);
+}
+
 export default function UnifiedKnowledgeCenter({
   active,
   initialSubTab = "supervisor",
   onOpenYmsAnalysis,
+  onNavigateTab,
 }) {
   const [subTab, setSubTab] = useState(initialSubTab || "supervisor");
 
@@ -86,9 +119,19 @@ export default function UnifiedKnowledgeCenter({
   const [ocapDocs, setOcapDocs] = useState([]);
   const [ocapTotal, setOcapTotal] = useState(0);
   const [ocapLoading, setOcapLoading] = useState(false);
-  const [supCases, setSupCases] = useState({ verified_cases: [], pitfall_cases: [], verified_count: 0, pitfall_count: 0 });
+  const [supCases, setSupCases] = useState({
+    verified_cases: [],
+    pitfall_cases: [],
+    verified_count: 0,
+    pitfall_count: 0,
+    flywheel_summary: null,
+    last_replay_check: null,
+  });
   const [supErr, setSupErr] = useState("");
   const [supLoaded, setSupLoaded] = useState(false);
+  const [replayBusy, setReplayBusy] = useState(false);
+  const [replayResult, setReplayResult] = useState(null);
+  const [replayErr, setReplayErr] = useState("");
 
   // --- YMS KB & Case Governance ---
   const [ymsQuery, setYmsQuery] = useState("Edge-Ring 聚焦环");
@@ -304,13 +347,72 @@ export default function UnifiedKnowledgeCenter({
     }
   };
 
+  const runFlywheelSelfCheck = async () => {
+    setReplayBusy(true);
+    setReplayErr("");
+    try {
+      const r = await fetch(apiUrl("/api/evals/flywheel-verify"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      if (!r.ok) throw new Error(await readHttpError(r));
+      const data = await r.json();
+      setReplayResult(data);
+      setSupCases((prev) => ({ ...prev, last_replay_check: data }));
+    } catch (e) {
+      setReplayErr(`飞轮自检执行失败：${e?.message || "网络异常"}`);
+    } finally {
+      setReplayBusy(false);
+    }
+  };
+
   const ymsActiveList = ymsCases.filter((c) => (c.status || "active") === "active");
   const ymsRevokedList = ymsCases.filter((c) => c.status === "revoked");
+  const activeGuide = SUBTAB_GUIDE[subTab] || SUBTAB_GUIDE.supervisor;
+  const flywheelSummary = supCases.flywheel_summary || {};
+  const activeReplayCheck = replayResult || supCases.last_replay_check || null;
+  const rejectCatEntries = Object.entries(flywheelSummary.reject_category_breakdown || {});
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
+      {/* Top 1-Sentence Plain-Chinese Purpose Guide + Cross-Module Next-Action Strip */}
+      <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 px-4 py-2.5">
+        <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                工厂知识、应急规程与避坑记忆中心
+              </h2>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              {activeGuide.summary}
+            </p>
+          </div>
+          {onNavigateTab && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigateTab(activeGuide.secondaryTab)}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition"
+              >
+                {activeGuide.secondaryLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab(activeGuide.primaryTab)}
+                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition"
+              >
+                <span>{activeGuide.primaryLabel}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Unified 3-Domain Knowledge Sub-Navigation */}
-      <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -365,26 +467,14 @@ export default function UnifiedKnowledgeCenter({
       {subTab === "supervisor" && (
         <div className="p-4 max-w-[1600px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4">
           <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                 <Search className="w-4 h-4 text-indigo-500" />
-                OCAP 失控规程与跨工序仲裁知识库（共 {ocapTotal} 条 · BM25 + 112维 SVD 混合检索）
+                OCAP 失控规程与跨工序仲裁知识库
               </h3>
-              <div className="flex flex-wrap gap-1">
-                {OCAP_QUICK_TAGS.map((tag) => (
-                  <button
-                    type="button"
-                    key={tag}
-                    onClick={() => {
-                      setOcapQuery(tag);
-                      loadSupervisorData(tag);
-                    }}
-                    className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-500/20 text-[10px] text-slate-700 dark:text-slate-300"
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                共 {ocapTotal} 条 · 关键词与语义混合检索
+              </span>
             </div>
             <div className="flex gap-2">
               <input
@@ -398,7 +488,7 @@ export default function UnifiedKnowledgeCenter({
                 type="button"
                 onClick={() => loadSupervisorData(ocapQuery)}
                 disabled={ocapLoading}
-                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold"
               >
                 {ocapLoading ? "检索中..." : "检索"}
               </button>
@@ -414,6 +504,22 @@ export default function UnifiedKnowledgeCenter({
                   全部
                 </button>
               )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">常用检索词：</span>
+              {OCAP_QUICK_TAGS.map((tag) => (
+                <button
+                  type="button"
+                  key={tag}
+                  onClick={() => {
+                    setOcapQuery(tag);
+                    loadSupervisorData(tag);
+                  }}
+                  className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-500/20 text-[10px] text-slate-700 dark:text-slate-300 transition"
+                >
+                  {tag}
+                </button>
+              ))}
             </div>
 
             {supErr && (
@@ -434,7 +540,7 @@ export default function UnifiedKnowledgeCenter({
                 未命中相关 OCAP 规程（域外查询或注入词已被双门控自动拒检）。
               </div>
             ) : (
-              <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-1">
+              <div className="space-y-2.5 max-h-[620px] overflow-y-auto pr-1">
                 {ocapDocs.map((doc) => (
                   <div key={doc.evidence_id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -454,6 +560,98 @@ export default function UnifiedKnowledgeCenter({
           </section>
 
           <section className="lg:col-span-5 space-y-4">
+            {/* M2 Bad-Case Replay Flywheel Observability Card */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                    避坑回放飞轮状态（M2 闭环自进化）
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    驳回记录仅入避坑库、绝不污染已验案例，并在后续同类会诊中自动前置预警。
+                  </p>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    flywheelSummary.zero_verified_pollution === false
+                      ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300"
+                      : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+                  }`}
+                >
+                  {flywheelSummary.zero_verified_pollution === false ? "检测到隔离异常" : "零污染隔离正常"}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-500/25">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">已签批案例</div>
+                  <div className="text-base font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
+                    {supCases.verified_count || 0}
+                  </div>
+                </div>
+                <div className="p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-500/25">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">驳回避坑库</div>
+                  <div className="text-base font-extrabold font-mono text-amber-700 dark:text-amber-300">
+                    {supCases.pitfall_count || 0}
+                  </div>
+                </div>
+                <div className="p-2 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-500/25">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">历史避坑命中</div>
+                  <div className="text-base font-extrabold font-mono text-indigo-700 dark:text-indigo-300">
+                    {Number(flywheelSummary.total_pitfall_hits || 0)}
+                    <span className="text-[10px] font-sans font-normal text-slate-500 ml-0.5">次</span>
+                  </div>
+                </div>
+              </div>
+
+              {rejectCatEntries.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span className="text-slate-500 dark:text-slate-400">驳因分布：</span>
+                  {rejectCatEntries.map(([cat, cnt]) => (
+                    <span
+                      key={cat}
+                      className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-amber-800 dark:text-amber-200"
+                    >
+                      {REJECT_CATEGORY_ZH[cat] || "其他驳回"} × {cnt}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {activeReplayCheck ? (
+                    activeReplayCheck.ok ? (
+                      <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                        沙箱回放自检 4/4 通过（{activeReplayCheck.duration_ms} ms · {formatShortTime(activeReplayCheck.checked_at)}）
+                      </span>
+                    ) : (
+                      <span className="text-rose-700 dark:text-rose-300 font-medium">
+                        最近一次飞轮自检未通过，请排查
+                      </span>
+                    )
+                  ) : (
+                    "隔离沙箱验证：零写线上库、实时核验回放注入闭环"
+                  )}
+                </span>
+                <button
+                  type="button"
+                  disabled={replayBusy}
+                  onClick={runFlywheelSelfCheck}
+                  className="px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50 transition"
+                >
+                  <PlayCircle className={`w-3.5 h-3.5 ${replayBusy ? "animate-pulse" : ""}`} />
+                  <span>{replayBusy ? "自检中..." : "运行飞轮自检"}</span>
+                </button>
+              </div>
+              {replayErr && (
+                <div className="p-2 rounded bg-red-50 dark:bg-red-950/40 text-[11px] text-red-700 dark:text-red-300">
+                  {replayErr}
+                </div>
+              )}
+            </div>
+
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
@@ -472,7 +670,7 @@ export default function UnifiedKnowledgeCenter({
               {(supCases.verified_cases || []).length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">暂无已签批沉淀的仲裁案例，在「总控仲裁」批准签发围堵改派单后自动入库。</p>
               ) : (
-                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
                   {supCases.verified_cases.slice(0, 10).map((c) => (
                     <div key={c.case_memory_id} className="p-2.5 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-500/30 text-xs space-y-1">
                       <div className="flex items-center justify-between font-mono text-[11px]">
@@ -487,25 +685,49 @@ export default function UnifiedKnowledgeCenter({
             </div>
 
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
-              <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-amber-500" />
-                人工驳回避坑警示飞轮（{supCases.pitfall_count || 0}）
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 text-amber-500" />
+                  人工驳回避坑警示飞轮（{supCases.pitfall_count || 0}）
+                </h3>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  已守护 {Number(flywheelSummary.pitfall_injected_incidents_count || 0)} 笔会诊
+                </span>
+              </div>
               {(supCases.pitfall_cases || []).length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">暂无驳回避坑记录；人工驳回误判仲裁后会自动注入后续同类会诊警示。</p>
               ) : (
-                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
-                  {supCases.pitfall_cases.slice(0, 10).map((p) => (
-                    <div key={p.pitfall_id} className="p-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 text-xs space-y-1">
-                      <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="font-bold text-amber-800 dark:text-amber-300">
-                          {p.scenario_id} · {REJECT_CATEGORY_ZH[p.reject_category] || p.reject_category}
-                        </span>
-                        <span className="text-slate-500">{p.pitfall_id}</span>
+                <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
+                  {supCases.pitfall_cases.slice(0, 10).map((p) => {
+                    const hits = Number(p.hit_count || 0);
+                    return (
+                      <div key={p.pitfall_id} className="p-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                          <span className="font-bold text-amber-800 dark:text-amber-300">
+                            <span className="font-mono mr-1">{p.scenario_id}</span>· {REJECT_CATEGORY_ZH[p.reject_category] || "人工驳回"}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                                hits > 0
+                                  ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
+                                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                              }`}
+                            >
+                              命中 {hits} 次
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">{p.pitfall_id}</span>
+                          </div>
+                        </div>
+                        <p className="text-slate-700 dark:text-slate-300">{p.reviewer_note || "工程师标注驳回"}</p>
+                        {p.last_hit_at && (
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            最近触发预警：{formatShortTime(p.last_hit_at)}
+                          </div>
+                        )}
                       </div>
-                      <p className="text-slate-700 dark:text-slate-300">{p.reviewer_note || "工程师标注驳回"}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

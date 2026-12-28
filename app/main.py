@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import importlib
 import importlib.util
 import json
 from pathlib import Path
 import sys
+import tempfile
+import threading
+import time
 from typing import Any, AsyncIterator, Dict, Optional
 import uuid
 
@@ -637,7 +641,45 @@ async def mcp_jsonrpc_endpoint(payload: Dict[str, Any], request: Request) -> JSO
     return JSONResponse(content=rpc_resp, status_code=200)
 
 
-def _load_benchmark_summary(primary_path: Path) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+_LAST_FLYWHEEL_CHECK_LOCK = threading.Lock()
+_LAST_FLYWHEEL_REPLAY_CHECK: Optional[Dict[str, Any]] = None
+
+
+def _compute_benchmark_levels_status(parsed: Dict[str, Any]) -> Dict[str, bool]:
+    """Evaluate L1~L4 target SLA pass flags from benchmark_summary.json."""
+    l1 = ((parsed.get("l1_ocap_rag") or {}).get("modes") or {}).get("hybrid") or {}
+    l1_ok = (
+        float(l1.get("hit_at_1_pct") or 0) >= 88.0
+        and float(l1.get("recall_at_3_pct") or 0) >= 95.0
+        and float(l1.get("hard_negative_reject_pct") or 0) >= 100.0
+    )
+
+    l2 = ((parsed.get("l2_multi_agent_ablation") or {}).get("modes") or {}).get("full_a2a_arbitration") or {}
+    l2_ok = (
+        float(l2.get("top1_accuracy_pct") or 0) >= 90.0
+        and float(l2.get("citation_faithfulness_pct") or 0) >= 100.0
+        and int(l2.get("false_quarantine_count") if l2.get("false_quarantine_count") is not None else 1) == 0
+    )
+
+    l3 = parsed.get("l3_ortools_dispatch") or {}
+    l3_ok = (
+        float(l3.get("adversarial_intercept_pct") or 0) >= 100.0
+        and float(l3.get("hot_lot_delay_reduction_pct") or 0) >= 20.0
+        and float(l3.get("p95_solve_ms") if l3.get("p95_solve_ms") is not None else 999.0) < 150.0
+    )
+
+    l4 = parsed.get("l4_chaos_and_load") or {}
+    l4_ok = (
+        float(l4.get("chaos_safe_degrade_pct") or 0) >= 100.0
+        and float(l4.get("error_rate_pct") if l4.get("error_rate_pct") is not None else 1.0) == 0.0
+        and l4.get("rss_within_budget") is not False
+    )
+    return {"L1": l1_ok, "L2": l2_ok, "L3": l3_ok, "L4": l4_ok}
+
+
+def _load_benchmark_summary(
+    primary_path: Path,
+) -> tuple[Optional[Dict[str, Any]], Optional[str], Optional[Dict[str, Any]]]:
     """Load L1~L4 benchmark summary from logs/ first, falling back to tracked config/ snapshot."""
     fallback_path = BASE_DIR / "config" / "benchmark_summary.json"
     candidates = [
@@ -653,10 +695,138 @@ def _load_benchmark_summary(primary_path: Path) -> tuple[Optional[Dict[str, Any]
         try:
             parsed = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(parsed, dict) and parsed:
-                return parsed, label
+                file_mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+                levels_passed = _compute_benchmark_levels_status(parsed)
+                passed_count = sum(1 for ok in levels_passed.values() if ok)
+                meta = {
+                    "source": label,
+                    "generated_at": str(parsed.get("generated_at") or parsed.get("timestamp") or "").strip()
+                    or file_mtime[:10],
+                    "file_updated_at": file_mtime,
+                    "levels_passed": levels_passed,
+                    "passed_count": passed_count,
+                    "total_levels": len(levels_passed),
+                    "all_passed": passed_count == len(levels_passed),
+                }
+                return parsed, label, meta
         except Exception:
             continue
-    return None, None
+    return None, None, None
+
+
+async def _run_isolated_flywheel_self_check(actor_role: str = "approver") -> Dict[str, Any]:
+    """Run a fast, zero-LLM, isolated temporary-SQLite bad-case flywheel verification without mutating live DB."""
+    from app.arbitration.verifier import verify_and_finalize_arbitration
+    from app.db.sqlite_store import SQLiteSupervisorStore
+
+    t0 = time.perf_counter()
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with tempfile.TemporaryDirectory(prefix="fab_flywheel_check_") as tmpdir:
+        iso_store = SQLiteSupervisorStore(Path(tmpdir) / "flywheel_verify.db")
+        inc_id = "INC-FLYWHEEL-VERIFY-01"
+        iso_store.create_or_replace_incident(
+            {
+                "incident_id": inc_id,
+                "scenario_id": "SCEN-10",
+                "lot_id": "LOT-202612-01",
+                "wafer_id": "LOT-202612-01-W01",
+                "defect_pattern": "Edge-Ring",
+                "transport_mode": "snapshot",
+                "version": 1,
+                "status": "awaiting_hitl",
+                "hitl_status": "pending",
+                "conflict_type": "CONFLICT_A_CONFOUNDER",
+                "joint_confidence": 0.94,
+            }
+        )
+        rej = iso_store.finalize_rejection_atomic(
+            incident_id=inc_id,
+            expected_version=1,
+            reject_category="wrong_arbitration",
+            reviewer_note="隔离沙箱自检：优先复核混杂路径与邻腔 PM 履历。",
+            actor_role=actor_role,
+            trace_id="flywheel-self-check",
+        )
+        pitfall_id = str(rej.get("pitfall_id") or "")
+        exported = iso_store.export_bad_cases()
+        summary = iso_store.get_flywheel_observability_summary()
+        matched = iso_store.get_matching_pitfalls(
+            scenario_id="SCEN-10",
+            defect_pattern="Edge-Ring",
+            conflict_type="CONFLICT_A_CONFOUNDER",
+            limit=3,
+        )
+
+        scored = {
+            "status": "resolved",
+            "joint_confidence": 0.95,
+            "primary_root": {
+                "step_id": "ETCH_MAIN",
+                "tool_id": "ETCH-03",
+                "chamber_id": "CH-B",
+                "evidence_ids": ["YMS:STAT-01", "FDC:SENS-01"],
+            },
+            "secondary_roots": [],
+            "falsified_suspects": [],
+            "score_breakdown": [
+                {"step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-B", "falsified": False}
+            ],
+        }
+        ev_reg = {
+            "YMS:STAT-01": {"evidence_id": "YMS:STAT-01", "source": "yms-agent", "summary": "stat"},
+            "FDC:SENS-01": {"evidence_id": "FDC:SENS-01", "source": "fdc-agent", "summary": "rf"},
+        }
+        final_dec, _ = await verify_and_finalize_arbitration(
+            lot_id="LOT-202612-01",
+            defect_pattern="Edge-Ring",
+            conflict_type="CONFLICT_A_CONFOUNDER",
+            scored_decision=scored,
+            ocap_sops=[],
+            evidence_registry=ev_reg,
+            pitfall_warnings=matched,
+            sqlite_store=iso_store,
+            llm_callable=None,
+        )
+        injected = final_dec.get("pitfall_warnings") or []
+
+        checks = {
+            "reject_persisted": bool(pitfall_id and summary["pitfall_cases_count"] == 1),
+            "zero_verified_pollution": bool(
+                summary["verified_cases_count"] == 0 and summary["zero_verified_pollution"]
+            ),
+            "export_lossless": any(
+                item.get("pitfall_id") == pitfall_id
+                and item.get("reject_category") == "wrong_arbitration"
+                and item.get("scenario_id") == "SCEN-10"
+                for item in exported
+            ),
+            "pitfall_injected_on_replay": bool(
+                pitfall_id
+                and matched
+                and matched[0].get("pitfall_id") == pitfall_id
+                and injected
+                and injected[0].get("pitfall_id") == pitfall_id
+                and pitfall_id in str(final_dec.get("executive_summary") or "")
+            ),
+        }
+
+    duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    result = {
+        "ok": all(checks.values()),
+        "checked_at": checked_at,
+        "duration_ms": duration_ms,
+        "isolated_sandbox": True,
+        "actor_role": actor_role,
+        "generated_pitfall_id": pitfall_id,
+        "checks": checks,
+    }
+    global _LAST_FLYWHEEL_REPLAY_CHECK
+    with _LAST_FLYWHEEL_CHECK_LOCK:
+        _LAST_FLYWHEEL_REPLAY_CHECK = dict(result)
+    return result
 
 
 @app.get("/api/observability")
@@ -665,11 +835,14 @@ async def get_observability() -> Dict[str, Any]:
     store = get_sqlite_store(cfg.supervisor_db_path)
     stats = store.get_observability_stats(daily_limit=cfg.daily_llm_quota)
 
-    benchmark_summary, benchmark_source = _load_benchmark_summary(cfg.benchmark_summary_path)
+    benchmark_summary, benchmark_source, benchmark_meta = _load_benchmark_summary(cfg.benchmark_summary_path)
     routing_breakdown = stats["routing_breakdown"]
     latency_summary = stats["latency_summary"]
     quota = stats["quota"]
     total_incidents = sum(int(v or 0) for v in routing_breakdown.values())
+
+    with _LAST_FLYWHEEL_CHECK_LOCK:
+        last_replay_check = dict(_LAST_FLYWHEEL_REPLAY_CHECK) if _LAST_FLYWHEEL_REPLAY_CHECK else None
 
     rss_mb = get_process_rss_mb()
     return {
@@ -690,7 +863,35 @@ async def get_observability() -> Dict[str, Any]:
         "recent_incidents": stats["recent_incidents"],
         "benchmark_summary": benchmark_summary,
         "benchmark_source": benchmark_source,
+        "benchmark_meta": benchmark_meta,
+        "last_replay_check": last_replay_check,
     }
+
+
+@app.get("/api/evals/flywheel-summary")
+async def get_flywheel_eval_summary() -> Dict[str, Any]:
+    """Read-only M2 bad-case flywheel and L1~L4 benchmark provenance summary."""
+    cfg = get_settings()
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    flywheel = await asyncio.to_thread(store.get_flywheel_observability_summary)
+    _, _, benchmark_meta = _load_benchmark_summary(cfg.benchmark_summary_path)
+    with _LAST_FLYWHEEL_CHECK_LOCK:
+        last_replay_check = dict(_LAST_FLYWHEEL_REPLAY_CHECK) if _LAST_FLYWHEEL_REPLAY_CHECK else None
+    return {
+        "ok": True,
+        "flywheel": {k: v for k, v in flywheel.items() if k != "per_pitfall_hits"},
+        "benchmark_meta": benchmark_meta,
+        "last_replay_check": last_replay_check,
+        "replay_endpoint": "/api/evals/flywheel-verify",
+    }
+
+
+@app.post("/api/evals/flywheel-verify")
+async def verify_bad_case_flywheel(request: Request) -> Dict[str, Any]:
+    """Controlled isolated-sandbox verification of the M2 bad-case rejection -> export -> replay injection loop."""
+    cfg = get_settings()
+    role = require_min_role(request, min_role="approver", settings=cfg)
+    return await _run_isolated_flywheel_self_check(actor_role=role)
 
 
 @app.get("/api/evals/bad-cases.jsonl")
@@ -739,17 +940,31 @@ async def search_supervisor_ocap_knowledge(
 
 @app.get("/api/supervisor/knowledge/cases")
 async def list_supervisor_knowledge_cases() -> Dict[str, Any]:
-    """Return human-verified arbitration cases and rejected pitfall cases for unified Knowledge Center."""
+    """Return human-verified arbitration cases, rejected pitfall cases with hit stats, and M2 flywheel summary."""
     store = get_sqlite_store()
 
     def _run() -> Dict[str, Any]:
         verified = store.list_verified_cases()
-        pitfalls = list(reversed(store.export_bad_cases()))
+        raw_pitfalls = list(reversed(store.export_bad_cases()))
+        flywheel = store.get_flywheel_observability_summary()
+        per_hits = flywheel.get("per_pitfall_hits") or {}
+        enriched_pitfalls = []
+        for item in raw_pitfalls:
+            pid = str(item.get("pitfall_id") or "")
+            h_info = per_hits.get(pid) or {}
+            enriched = dict(item)
+            enriched["hit_count"] = int(h_info.get("hit_count") or 0)
+            enriched["last_hit_at"] = h_info.get("last_hit_at")
+            enriched_pitfalls.append(enriched)
+        with _LAST_FLYWHEEL_CHECK_LOCK:
+            last_replay_check = dict(_LAST_FLYWHEEL_REPLAY_CHECK) if _LAST_FLYWHEEL_REPLAY_CHECK else None
         return {
             "verified_cases": verified,
-            "pitfall_cases": pitfalls,
+            "pitfall_cases": enriched_pitfalls,
             "verified_count": len(verified),
-            "pitfall_count": len(pitfalls),
+            "pitfall_count": len(enriched_pitfalls),
+            "flywheel_summary": {k: v for k, v in flywheel.items() if k != "per_pitfall_hits"},
+            "last_replay_check": last_replay_check,
         }
 
     return await asyncio.to_thread(_run)
