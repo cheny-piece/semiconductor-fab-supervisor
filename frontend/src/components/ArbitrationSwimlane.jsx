@@ -28,7 +28,9 @@ const SUBSYSTEM_LABELS = {
   gas_mfc: "气体流量 (Gas MFC)",
   temperature: "静电卡盘控温 (ESC Temp)",
   esc_temp: "静电卡盘控温 (ESC Temp)",
+  esc_cooling: "静电卡盘背冷氦气 (ESC Cooling)",
   endpoint: "终点检测光学 (OES Endpoint)",
+  non_etch_process: "非刻蚀工序 (Non-Etch)",
 };
 
 const ROUTE_LABELS = {
@@ -40,11 +42,80 @@ const ROUTE_LABELS = {
     text: "ONNX 本地直出",
     cls: "bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/20 dark:text-sky-300 dark:border-sky-500/40",
   },
+  onnx_plus_vlm: {
+    text: "ONNX+VLM 视觉复核",
+    cls: "bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-500/40",
+  },
   vlm_reviewed: {
     text: "ONNX+VLM 视觉复核",
     cls: "bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-500/40",
   },
 };
+
+const DEFECT_PATTERN_LABELS = {
+  none: "正常无缺陷",
+  "Edge-Ring": "Edge-Ring (边缘环状)",
+  "Edge-Loc": "Edge-Loc (边缘局部)",
+  Scratch: "Scratch (机械划伤)",
+  Center: "Center (中心圆斑)",
+  Donut: "Donut (环形圆斑)",
+  Loc: "Loc (局部聚集)",
+  Random: "Random (随机散点)",
+  "Near-full": "Near-full (整片失效)",
+  "Edge-Ring+Scratch": "Edge-Ring + Scratch (复合双源)",
+};
+
+const OCAP_ACTION_LABELS = {
+  containment_and_qual: "停腔围堵与首件 Qual",
+  containment: "紧急围堵扣留",
+  quarantine: "故障停腔隔离",
+  inspection: "抽检与工艺复核",
+  reschedule: "CP-SAT 跨腔重排",
+  maintenance: "预防性保养检修",
+  escalation: "升级专家会诊",
+  fast_pass: "常规放行归档",
+};
+
+const DEMO_QUICK_CARDS = [
+  {
+    scenarioId: "SCEN-10",
+    category: "conflict_a_confounder",
+    tag: "冲突 A · 路由混杂证伪",
+    tagCls: "text-amber-700 dark:text-amber-300",
+    desc: "FDC 物理证实好腔室平稳，施加 0.35 证伪惩罚免误停，二轮揪出真凶",
+  },
+  {
+    scenarioId: "SCEN-15",
+    category: "conflict_b_subthreshold",
+    tag: "冲突 B · 无状态降阈捕获",
+    tagCls: "text-orange-700 dark:text-orange-300",
+    desc: "5.5σ 漏检早期漂移，自动下发 3.5σ 无状态复核并联动 CP-SAT 重排",
+  },
+  {
+    scenarioId: "SCEN-19",
+    category: "conflict_c_composite",
+    tag: "冲突 C · 跨工序双源复合",
+    tagCls: "text-purple-700 dark:text-purple-300",
+    desc: "拆解 Edge-Ring + Scratch 复合叠加图案，实现跨工段双根因联合围堵",
+  },
+  {
+    scenarioId: "SCEN-01",
+    category: "normal_fast_pass",
+    tag: "快路径 · 0-Token 放行",
+    tagCls: "text-emerald-700 dark:text-emerald-300",
+    desc: "高良率正常批次由 ONNX 本地短路归档，零大模型 Token 消耗",
+  },
+];
+
+function formatDefectPattern(pattern) {
+  const key = String(pattern || "none").trim();
+  return DEFECT_PATTERN_LABELS[key] || DEFECT_PATTERN_LABELS[key.toLowerCase()] || key;
+}
+
+function formatOcapAction(actionType) {
+  const key = String(actionType || "").trim().toLowerCase();
+  return OCAP_ACTION_LABELS[key] || actionType || "标准规程";
+}
 
 const CONFLICT_META = {
   CONFLICT_A_CONFOUNDER: {
@@ -305,11 +376,11 @@ function YmsReportCard({ eventItem, isDark }) {
                   : "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
               }`}
             >
-              图案: {art.defect_pattern || "none"}
+              图案: {formatDefectPattern(art.defect_pattern)}
             </span>
             {art.secondary_pattern && (
               <span className="px-2 py-0.5 rounded border text-[11px] font-bold bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40">
-                + {art.secondary_pattern}
+                + {formatDefectPattern(art.secondary_pattern)}
               </span>
             )}
             {art.is_composite && (
@@ -848,7 +919,7 @@ function ArbitrationDecisionCard({ decision }) {
                   </span>
                   {sop.action_type && (
                     <span className="px-1.5 py-0.2 rounded font-mono text-[10px] bg-purple-200/70 dark:bg-purple-500/30 text-purple-900 dark:text-purple-200">
-                      {sop.action_type}
+                      {formatOcapAction(sop.action_type)}
                     </span>
                   )}
                 </div>
@@ -894,6 +965,8 @@ export default function ArbitrationSwimlane({
   stageMessage,
   errorMsg,
   isDark,
+  scenarios,
+  onQuickDemoLaunch,
 }) {
   const bottomRef = useRef(null);
   const events = Array.isArray(swimlaneEvents) ? swimlaneEvents : [];
@@ -933,31 +1006,44 @@ export default function ArbitrationSwimlane({
         )}
 
         {cardEvents.length === 0 && !arbitration && !streaming && !errorMsg && (
-          <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3 text-slate-500 dark:text-slate-400">
+          <div className="h-full flex flex-col items-center justify-center text-center p-4 sm:p-5 space-y-3 text-slate-500 dark:text-slate-400">
             <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
               <Scale className="w-5 h-5" />
             </div>
-            <div className="space-y-1 max-w-xs">
+            <div className="space-y-1 max-w-sm">
               <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                等待发起多智能体协同仲裁会诊
+                多智能体协同仲裁与运筹止损 · 快速演示导览
               </div>
               <p className="text-[11px] leading-relaxed">
-                从左栏选择冲突案例并点击「启动多 Agent 联合会诊」，实时观摩 YMS 晶圆统计归因与 FDC 72 维物理波形的多轮交叉反查与证伪保护。
+                点击下方任一典型工业冲突案例即可一键发起会诊，完整体验「① 跨 Agent 证据反查证伪 → ② OR-Tools 6 腔室重排 → ③ 自然语言追改与 HITL 签批」闭环。
               </p>
             </div>
-            <div className="grid grid-cols-3 gap-1.5 w-full max-w-sm text-[10px] pt-2">
-              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <div className="font-bold text-amber-700 dark:text-amber-300">冲突 A</div>
-                <div className="mt-0.5">路由混杂证伪免停好腔室</div>
-              </div>
-              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <div className="font-bold text-orange-700 dark:text-orange-300">冲突 B</div>
-                <div className="mt-0.5">无状态降阈捕获早期漂移</div>
-              </div>
-              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <div className="font-bold text-purple-700 dark:text-purple-300">冲突 C</div>
-                <div className="mt-0.5">跨工序双源复合缺陷拆解</div>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-md text-left pt-1">
+              {DEMO_QUICK_CARDS.map((card) => {
+                const matched = (Array.isArray(scenarios) ? scenarios : []).find(
+                  (s) => s.scenario_id === card.scenarioId || s.category === card.category
+                );
+                const launchId = matched?.scenario_id || card.scenarioId;
+                return (
+                  <button
+                    key={card.scenarioId}
+                    type="button"
+                    disabled={!onQuickDemoLaunch || streaming}
+                    onClick={() => onQuickDemoLaunch && onQuickDemoLaunch(launchId)}
+                    className="p-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50/70 dark:bg-slate-950 dark:hover:bg-indigo-500/10 border border-slate-200 hover:border-indigo-400 dark:border-slate-800 dark:hover:border-indigo-500/50 transition text-left space-y-1 disabled:opacity-50"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`text-[11px] font-bold ${card.tagCls}`}>{card.tag}</span>
+                      <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-indigo-100/80 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-semibold shrink-0">
+                        {launchId} ▸
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {card.desc}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

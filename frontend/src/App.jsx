@@ -149,6 +149,11 @@ export default function App() {
 
   const streamAbortRef = useRef(null);
   const timerRef = useRef(null);
+  const transportModeRef = useRef(transportMode);
+
+  useEffect(() => {
+    transportModeRef.current = transportMode;
+  }, [transportMode]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -157,13 +162,21 @@ export default function App() {
     localStorage.setItem("fab-supervisor-theme", theme);
   }, [theme, isDark]);
 
-  const fetchTelemetryAndLists = useCallback(async () => {
+  const fetchTelemetryAndLists = useCallback(async (modeOverride, forceProbe = false) => {
+    const effectiveMode =
+      modeOverride === "live" || modeOverride === "snapshot"
+        ? modeOverride
+        : transportModeRef.current;
+    const meshQuery = `?transport_mode=${encodeURIComponent(effectiveMode)}${
+      forceProbe || effectiveMode === "live" ? "&probe=true" : ""
+    }`;
+
     setRefreshingTelemetry(true);
     try {
       const [hRes, cardRes, meshRes, incRes, obsRes] = await Promise.all([
         fetch(apiUrl("/health")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/.well-known/agent.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl("/api/supervisor/mesh")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl(`/api/supervisor/mesh${meshQuery}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/api/supervisor/incidents")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/api/observability")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
@@ -177,8 +190,18 @@ export default function App() {
     }
   }, []);
 
+  const handleTransportModeChange = useCallback(
+    (nextMode) => {
+      if (nextMode !== "live" && nextMode !== "snapshot") return;
+      transportModeRef.current = nextMode;
+      setTransportMode(nextMode);
+      fetchTelemetryAndLists(nextMode, nextMode === "live");
+    },
+    [fetchTelemetryAndLists]
+  );
+
   useEffect(() => {
-    fetchTelemetryAndLists();
+    fetchTelemetryAndLists("snapshot", false);
 
     setScenariosLoading(true);
     fetch(apiUrl("/api/supervisor/scenarios"))
@@ -187,7 +210,11 @@ export default function App() {
         const list = Array.isArray(data?.scenarios) ? data.scenarios : [];
         setScenarios(list);
         if (data?.transport_mode === "live" || data?.transport_mode === "snapshot") {
+          transportModeRef.current = data.transport_mode;
           setTransportMode(data.transport_mode);
+          if (data.transport_mode === "live") {
+            fetchTelemetryAndLists("live", true);
+          }
         }
         if (list.length > 0) {
           const firstFeatured =
@@ -305,8 +332,15 @@ export default function App() {
     setErrorMsg("已手动中止当前多 Agent 会诊事件流。");
   };
 
-  const handleStartConsultation = async () => {
-    if (!selectedScenarioId || streaming) return;
+  const handleStartConsultation = async (overrideScenarioId) => {
+    const targetScenarioId =
+      typeof overrideScenarioId === "string" && overrideScenarioId.trim()
+        ? overrideScenarioId.trim()
+        : selectedScenarioId;
+    if (!targetScenarioId || streaming) return;
+    if (targetScenarioId !== selectedScenarioId) {
+      setSelectedScenarioId(targetScenarioId);
+    }
     setActiveTab("workbench");
 
     if (streamAbortRef.current) streamAbortRef.current.abort();
@@ -327,8 +361,8 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          scenario_id: selectedScenarioId,
-          transport_mode: transportMode,
+          scenario_id: targetScenarioId,
+          transport_mode: transportModeRef.current,
           question: "",
           force_deep: forceDeep,
         }),
@@ -628,12 +662,12 @@ export default function App() {
             <div className="lg:col-span-3 min-w-0 lg:h-full">
               <IncidentSidebar
                 transportMode={transportMode}
-                onTransportModeChange={setTransportMode}
+                onTransportModeChange={handleTransportModeChange}
                 scenarios={scenarios}
                 scenariosLoading={scenariosLoading}
                 selectedScenarioId={selectedScenarioId}
                 onSelectScenario={setSelectedScenarioId}
-                onStartConsultation={handleStartConsultation}
+                onStartConsultation={() => handleStartConsultation()}
                 onCancelStream={handleCancelStream}
                 streaming={streaming}
                 forceDeep={forceDeep}
@@ -643,7 +677,7 @@ export default function App() {
                 incidents={incidents}
                 activeIncidentId={incidentId}
                 onSelectIncident={handleSelectHistoricalIncident}
-                onRefreshMesh={fetchTelemetryAndLists}
+                onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
               />
             </div>
 
@@ -656,6 +690,8 @@ export default function App() {
                 stageMessage={stageMessage}
                 errorMsg={errorMsg}
                 isDark={isDark}
+                scenarios={scenarios}
+                onQuickDemoLaunch={(sid) => handleStartConsultation(sid)}
               />
             </div>
 
@@ -691,7 +727,7 @@ export default function App() {
             mesh={mesh}
             observability={observability}
             health={health}
-            onRefreshAll={fetchTelemetryAndLists}
+            onRefreshAll={() => fetchTelemetryAndLists(transportModeRef.current, true)}
             refreshing={refreshingTelemetry}
           />
         </main>

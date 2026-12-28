@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import importlib
 import importlib.util
@@ -169,18 +170,35 @@ async def get_agent_mesh(
         except Exception:
             mesh_cfg = {}
 
-    agents_out = []
-    for ag in mesh_cfg.get("agents") or []:
+    raw_agents = list(mesh_cfg.get("agents") or [])
+
+    async def _resolve_agent_entry(ag: Dict[str, Any]) -> Dict[str, Any]:
         entry = dict(ag)
         aid = str(entry.get("agent_id") or "")
         if aid == "dispatch-agent":
             entry["status"] = "online_inprocess"
-        elif transport.mode == "live" or probe:
+            return entry
+        if transport.mode == "live" or probe:
             card = await transport.get_agent_card(aid, trace_id=trace_id)
-            entry["status"] = card.get("status", "unreachable")
-        else:
-            entry["status"] = "ready_snapshot"
-        agents_out.append(entry)
+            status = str(card.get("status") or "unreachable")
+            entry["status"] = status
+            if status == "online":
+                entry["online"] = True
+                entry["agent_card"] = card
+            elif status == "ready_snapshot":
+                entry["online"] = False
+            else:
+                entry["online"] = False
+                if card.get("error"):
+                    entry["probe_error"] = str(card["error"])
+                elif card.get("http_status") is not None:
+                    entry["probe_error"] = f"HTTP {card['http_status']}"
+            return entry
+        entry["status"] = "ready_snapshot"
+        entry["online"] = False
+        return entry
+
+    agents_out = list(await asyncio.gather(*(_resolve_agent_entry(ag) for ag in raw_agents)))
 
     return {
         "platform_name": mesh_cfg.get("platform_name", "Semiconductor Fab Multi-Agent Supervisor"),

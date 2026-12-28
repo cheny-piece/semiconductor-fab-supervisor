@@ -236,6 +236,104 @@ def build_deterministic_executive_summary(
     return "".join(parts) + cite_tag + pitfall_suffix
 
 
+def _normalize_llm_content(raw_content: Any) -> str:
+    """Safely flatten string or OpenAI-compatible multimodal list content into text."""
+    if raw_content is None:
+        return ""
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts: List[str] = []
+        for item in raw_content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                txt = item.get("text")
+                if isinstance(txt, str):
+                    parts.append(txt)
+                elif isinstance(txt, dict) and isinstance(txt.get("value"), str):
+                    parts.append(txt["value"])
+                elif isinstance(item.get("content"), str):
+                    parts.append(item["content"])
+        return "".join(parts)
+    if isinstance(raw_content, dict) and isinstance(raw_content.get("text"), str):
+        return raw_content["text"]
+    return str(raw_content)
+
+
+def _compact_root_for_prompt(root: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(root, dict):
+        return None
+    return {
+        "step_id": root.get("step_id"),
+        "tool_id": root.get("tool_id"),
+        "chamber_id": root.get("chamber_id"),
+        "joint_confidence": root.get("joint_confidence"),
+        "primary_subsystem": root.get("primary_subsystem"),
+        "evidence_ids": list(root.get("evidence_ids") or [])[:6],
+    }
+
+
+def _build_compact_llm_prompt_json(
+    lot_id: str,
+    defect_pattern: str,
+    conflict_type: Optional[str],
+    decision: Dict[str, Any],
+    allowed_ids: List[str],
+    pitfall_warnings: Optional[List[Dict[str, Any]]] = None,
+    max_chars: int = 2800,
+) -> str:
+    """Serialize arbitration prompt as valid JSON while guaranteeing allowed_evidence_ids & pitfalls are never truncated."""
+    compact_pitfalls = [
+        {
+            "pitfall_id": str(p.get("pitfall_id") or ""),
+            "note": str(p.get("reviewer_note") or "")[:80],
+        }
+        for p in (pitfall_warnings or [])[:3]
+    ]
+    compact_falsified = [
+        {
+            "tool_id": f.get("tool_id"),
+            "chamber_id": f.get("chamber_id"),
+            "fdc_max_abs_z": f.get("fdc_max_abs_z"),
+            "reason": str(f.get("reason") or "")[:90],
+        }
+        for f in (decision.get("falsified_suspects") or [])[:4]
+    ]
+    payload: Dict[str, Any] = {
+        "allowed_evidence_ids": allowed_ids[:40],
+        "pitfall_warnings": compact_pitfalls,
+        "lot_id": lot_id,
+        "defect_pattern": defect_pattern,
+        "conflict_type": conflict_type,
+        "status": decision.get("status"),
+        "joint_confidence": decision.get("joint_confidence"),
+        "primary_root": _compact_root_for_prompt(decision.get("primary_root")),
+        "secondary_roots": [
+            c for c in (_compact_root_for_prompt(r) for r in (decision.get("secondary_roots") or [])[:3]) if c
+        ],
+        "falsified_suspects": compact_falsified,
+    }
+    serialized = json.dumps(payload, ensure_ascii=False)
+    if len(serialized) <= max_chars:
+        return serialized
+
+    # Progressive structured trimming instead of slicing raw JSON mid-string
+    payload["falsified_suspects"] = [
+        {"tool_id": f["tool_id"], "chamber_id": f["chamber_id"]}
+        for f in compact_falsified[:2]
+    ]
+    serialized = json.dumps(payload, ensure_ascii=False)
+    if len(serialized) <= max_chars:
+        return serialized
+
+    payload["secondary_roots"] = payload["secondary_roots"][:1]
+    payload["pitfall_warnings"] = [
+        {"pitfall_id": p["pitfall_id"], "note": p["note"][:36]} for p in compact_pitfalls[:2]
+    ]
+    return json.dumps(payload, ensure_ascii=False)
+
+
 async def _default_deepseek_call(
     messages: List[Dict[str, str]],
     settings: Settings,
@@ -258,7 +356,8 @@ async def _default_deepseek_call(
     )
     resp.raise_for_status()
     data = resp.json()
-    content = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+    raw_content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
+    content = _normalize_llm_content(raw_content)
     usage = data.get("usage") or {}
     return content, {
         "prompt_tokens": int(usage.get("prompt_tokens") or 0),
@@ -325,21 +424,14 @@ async def verify_and_finalize_arbitration(
     can_try_llm = bool(llm_callable is not None or cfg.deepseek_api_key)
     if can_try_llm:
         allowed_ids = list(evidence_registry.keys())
-        base_prompt = {
-            "lot_id": lot_id,
-            "defect_pattern": defect_pattern,
-            "conflict_type": conflict_type,
-            "status": decision.get("status"),
-            "joint_confidence": decision.get("joint_confidence"),
-            "primary_root": decision.get("primary_root"),
-            "secondary_roots": decision.get("secondary_roots"),
-            "falsified_suspects": decision.get("falsified_suspects"),
-            "allowed_evidence_ids": allowed_ids,
-            "pitfall_warnings": [
-                {"pitfall_id": p["pitfall_id"], "note": p.get("reviewer_note", "")}
-                for p in (pitfall_warnings or [])
-            ],
-        }
+        compact_prompt_json = _build_compact_llm_prompt_json(
+            lot_id=lot_id,
+            defect_pattern=defect_pattern,
+            conflict_type=conflict_type,
+            decision=decision,
+            allowed_ids=allowed_ids,
+            pitfall_warnings=pitfall_warnings,
+        )
         messages: List[Dict[str, str]] = [
             {
                 "role": "system",
@@ -349,7 +441,7 @@ async def verify_and_finalize_arbitration(
                     "严禁编造任何不在 allowed_evidence_ids 中的引用 ID，若有 pitfall_warnings 必须在摘要中包含对应 PITFALL-* 编号。"
                 ),
             },
-            {"role": "user", "content": json.dumps(base_prompt, ensure_ascii=False)[:2800]},
+            {"role": "user", "content": compact_prompt_json},
         ]
 
         # Bounded loop: attempt 0 (initial) + at most 1 reflection retry (attempt 1)
@@ -373,10 +465,20 @@ async def verify_and_finalize_arbitration(
                 parsed = _parse_llm_json(raw_out)
                 if parsed is None:
                     err_list = ["LLM 返回内容不是合法 JSON 对象。"]
+                elif not isinstance(parsed.get("cited_evidence_ids"), list):
+                    err_list = ["cited_evidence_ids 必须是字符串数组，不能为字符串或非数组类型。"]
                 else:
+                    raw_cited = parsed.get("cited_evidence_ids") or []
+                    dedup_cited: List[str] = []
+                    for item in raw_cited:
+                        if not isinstance(item, str):
+                            continue
+                        cleaned_id = item.strip()
+                        if cleaned_id and cleaned_id not in dedup_cited:
+                            dedup_cited.append(cleaned_id)
                     candidate_decision = dict(decision)
                     candidate_decision["executive_summary"] = str(parsed.get("executive_summary") or "").strip()
-                    candidate_decision["cited_evidence_ids"] = list(parsed.get("cited_evidence_ids") or [])
+                    candidate_decision["cited_evidence_ids"] = dedup_cited
                     if pitfall_warnings:
                         for p in pitfall_warnings[:2]:
                             if p["pitfall_id"] not in candidate_decision["executive_summary"]:

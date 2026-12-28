@@ -78,7 +78,7 @@ function checkAgentOnline(agent) {
   if (!agent) return false;
   if (agent.online === true || agent.healthy === true || agent.reachable === true) return true;
   const st = String(agent.status || agent.live_status || agent.state || "").toLowerCase();
-  return ["online", "ok", "healthy", "ready", "live", "connected"].includes(st);
+  return ["online", "online_inprocess", "ok", "healthy", "ready", "live", "connected"].includes(st);
 }
 
 export default function IncidentSidebar({

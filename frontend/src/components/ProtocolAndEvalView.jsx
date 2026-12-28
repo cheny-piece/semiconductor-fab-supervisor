@@ -300,6 +300,23 @@ function summarizeMeasuredMetrics(sectionObj, level = "") {
   };
 }
 
+const TELEMETRY_KEY_LABELS = {
+  awaiting_hitl: "待人工签批",
+  resolved: "仲裁锁定",
+  approved: "已批准签发",
+  rejected: "已驳回登记",
+  fast_pass_normal: "0-Token 快路径",
+  escalated_human_council: "弃权升级会诊",
+  CONFLICT_A_CONFOUNDER: "冲突A·混杂证伪",
+  CONFLICT_B_SUBTHRESHOLD: "冲突B·亚阈值漂移",
+  CONFLICT_C_COMPOSITE: "冲突C·复合双源",
+  none: "无冲突直通",
+};
+
+function formatTelemetryKey(k) {
+  return TELEMETRY_KEY_LABELS[k] || k;
+}
+
 function buildAgentCardDisplayList(supervisorCard, mesh) {
   const cards = [];
   if (supervisorCard) {
@@ -307,6 +324,8 @@ function buildAgentCardDisplayList(supervisorCard, mesh) {
       key: "supervisor",
       portLabel: ":8003 (总控网关)",
       online: true,
+      statusLabel: "实时在线",
+      rawStatus: "online",
       card: supervisorCard,
     });
   } else {
@@ -314,6 +333,8 @@ function buildAgentCardDisplayList(supervisorCard, mesh) {
       key: "supervisor",
       portLabel: ":8003 (总控网关)",
       online: true,
+      statusLabel: "实时在线",
+      rawStatus: "online",
       card: {
         agent_id: "fab-supervisor",
         name: "Semiconductor Fab Multi-Agent Supervisor",
@@ -353,16 +374,27 @@ function buildAgentCardDisplayList(supervisorCard, mesh) {
     const idStr = String(rawCard.agent_id || "").toLowerCase();
     if (idStr.includes("supervisor") && cards.length > 0) return;
 
+    const rawStatus = String(ag.status || ag.live_status || "").toLowerCase();
     const online =
       ag.online === true ||
       ag.healthy === true ||
       ag.reachable === true ||
-      ["online", "ok", "healthy", "ready", "live"].includes(String(ag.status || ag.live_status || "").toLowerCase());
+      ["online", "online_inprocess", "ok", "healthy", "ready", "live"].includes(rawStatus);
+    const statusLabel =
+      rawStatus === "online_inprocess"
+        ? "进程内在线"
+        : online
+        ? "实时在线"
+        : rawStatus === "ready_snapshot"
+        ? "快照就绪"
+        : "离线不可达";
 
     cards.push({
       key: rawCard.agent_id || `mesh-${i}`,
-      portLabel: ag.base_url || ag.url || (idStr.includes("fdc") ? ":8001" : idStr.includes("yms") ? ":8002" : "A2A Node"),
+      portLabel: ag.base_url || ag.url || ag.default_base_url || (idStr.includes("fdc") ? ":8001" : idStr.includes("yms") ? ":8002" : "A2A Node"),
       online,
+      statusLabel,
+      rawStatus,
       card: rawCard,
     });
   });
@@ -623,13 +655,21 @@ export default function ProtocolAndEvalView({
                       {entry.card.agent_id}
                     </span>
                     <span
+                      title={entry.statusLabel || (entry.online ? "在线" : "快照就绪")}
                       className={`w-2 h-2 rounded-full shrink-0 ${
-                        entry.online ? "bg-emerald-500" : "bg-sky-500"
+                        entry.online
+                          ? "bg-emerald-500"
+                          : entry.rawStatus === "unreachable"
+                          ? "bg-amber-500"
+                          : "bg-sky-500"
                       }`}
                     />
                   </div>
-                  <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                    {entry.portLabel}
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                    <span className="truncate">{entry.portLabel}</span>
+                    {entry.statusLabel && (
+                      <span className="shrink-0 text-[9px] font-sans">{entry.statusLabel}</span>
+                    )}
                   </div>
                 </button>
               );
@@ -884,7 +924,7 @@ export default function ProtocolAndEvalView({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1 pt-0.5 text-[10px] font-mono">
+          <div className="flex flex-wrap gap-1 pt-0.5 text-[10px]">
             {Object.entries({ ...routingBreakdown, ...conflictStats })
               .slice(0, 6)
               .map(([k, v]) => (
@@ -892,7 +932,7 @@ export default function ProtocolAndEvalView({
                   key={k}
                   className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
                 >
-                  {k}: <strong>{String(v)}</strong>
+                  {formatTelemetryKey(k)}：<strong className="font-mono">{String(v)}</strong>
                 </span>
               ))}
           </div>

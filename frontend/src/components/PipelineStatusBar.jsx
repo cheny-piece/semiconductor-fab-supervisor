@@ -1,6 +1,8 @@
 import React from "react";
+import { getApiBase } from "../utils/apiBase.js";
 import {
   Activity,
+  ArrowLeft,
   CheckCircle2,
   Clock,
   Cpu,
@@ -234,11 +236,23 @@ export default function PipelineStatusBar({
       ? tokenUsage
       : tokenUsage?.total_tokens ?? tokenUsage?.total ?? null;
 
+  const isMountedUnderFab = getApiBase() === "/fab";
+
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur">
       {/* Row 1: Brand Title + Telemetry Metrics + View Switcher + Theme Button */}
       <div className="px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800/80">
         <div className="flex items-center gap-2.5 min-w-0">
+          {isMountedUnderFab && (
+            <a
+              href="/"
+              title="返回 AI Agent 作品集门户首页"
+              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition"
+            >
+              <ArrowLeft className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">作品集</span>
+            </a>
+          )}
           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-cyan-600 text-white flex items-center justify-center shadow-sm shrink-0">
             <Cpu className="w-4 h-4" />
           </div>
