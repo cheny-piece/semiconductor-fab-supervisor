@@ -100,6 +100,7 @@ export default function IncidentSidebar({
   onStartConsultation,
   onCancelStream,
   streaming,
+  isAwaitingHitl = false,
   forceDeep,
   onToggleForceDeep,
   mesh,
@@ -380,10 +381,14 @@ export default function IncidentSidebar({
             type="button"
             disabled={!selectedScenarioId}
             onClick={onStartConsultation}
-            className="w-full py-2.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 transition"
+            className={`w-full py-2.5 px-3 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold flex items-center justify-center gap-2 transition ${
+              isAwaitingHitl
+                ? "border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50/70 hover:bg-indigo-100 dark:bg-indigo-500/10 dark:hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200"
+                : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
+            }`}
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            <span>启动多 Agent 联合会诊</span>
+            <span>{isAwaitingHitl ? "重新发起多 Agent 会诊" : "启动多 Agent 联合会诊"}</span>
           </button>
         )}
       </div>

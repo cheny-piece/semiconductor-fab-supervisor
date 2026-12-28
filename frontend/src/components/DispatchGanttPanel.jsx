@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../utils/apiBase.js";
 import {
   AlertOctagon,
@@ -402,6 +402,7 @@ export default function DispatchGanttPanel({
   streaming = false,
   onPreviewWipScenario,
   hitlStatus,
+  hitlSpotlightTick = 0,
   approvalReceipt,
   onApplyConstraint,
   constraintBusy,
@@ -419,12 +420,24 @@ export default function DispatchGanttPanel({
   const [showRejectPanel, setShowRejectPanel] = useState(false);
   const [rejectCategory, setRejectCategory] = useState("wrong_arbitration");
   const [blastSourceFilter, setBlastSourceFilter] = useState("all");
+  const [spotlightActive, setSpotlightActive] = useState(false);
+  const hitlPanelRef = useRef(null);
 
   useEffect(() => {
     setHoveredItem(null);
     setShowRejectPanel(false);
     setBlastSourceFilter("all");
   }, [incidentId]);
+
+  useEffect(() => {
+    if (!hitlSpotlightTick) return;
+    if (hitlPanelRef.current) {
+      hitlPanelRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    setSpotlightActive(true);
+    const timer = setTimeout(() => setSpotlightActive(false), 1800);
+    return () => clearTimeout(timer);
+  }, [hitlSpotlightTick]);
 
   const holdLots = Array.isArray(blastRadius?.hold_lots)
     ? blastRadius.hold_lots
@@ -571,14 +584,9 @@ export default function DispatchGanttPanel({
           </h2>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {blastRadius?.evidence_id && (
-            <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
-              {blastRadius.evidence_id}
-            </span>
-          )}
-          {schedule?.evidence_id && (
-            <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300">
-              {schedule.evidence_id}
+          {canInteractHitl && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+              待人工签批
             </span>
           )}
         </div>
@@ -1079,20 +1087,34 @@ export default function DispatchGanttPanel({
       </div>
 
       {/* 3. Bottom HITL Natural Language Constraint & Optimistic Lock Approval Console */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/75 space-y-2.5 shrink-0">
+      <div
+        ref={hitlPanelRef}
+        id="hitl-action-panel"
+        className={`p-3 border-t space-y-2.5 shrink-0 transition-all ${
+          spotlightActive
+            ? "border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-inset ring-emerald-400"
+            : canInteractHitl
+            ? "border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/35 dark:bg-slate-950/85"
+            : "border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/75"
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
             <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            HITL 现场自然语言追改与乐观锁门禁签批
+            HITL 现场追改与签批落地
+            {canInteractHitl && (
+              <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                下一步
+              </span>
+            )}
           </span>
-          <div className="flex items-center gap-1.5 text-[10px] font-mono">
-            <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-              X-Role: approver
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-bold">
-              expected_version: v{version ?? 0}
-            </span>
-          </div>
+          <span
+            title={`当前审批权限：X-Role: approver · 乐观锁版本 expected_version=v${version ?? 0}`}
+            className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-mono text-[10px] font-bold inline-flex items-center gap-1"
+          >
+            <Lock className="w-2.5 h-2.5" />
+            审批锁 v{version ?? 0}
+          </span>
         </div>
 
         {/* 3 Preset Constraint Bubbles (2 Legal + 1 Red-Line Adversarial) */}

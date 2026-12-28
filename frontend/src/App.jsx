@@ -180,6 +180,7 @@ export default function App() {
   const [constraintSuccessMsg, setConstraintSuccessMsg] = useState("");
   const [approveBusy, setApproveBusy] = useState(false);
   const [approveError, setApproveError] = useState("");
+  const [hitlSpotlightTick, setHitlSpotlightTick] = useState(0);
 
   const streamAbortRef = useRef(null);
   const timerRef = useRef(null);
@@ -920,6 +921,107 @@ export default function App() {
   const currentRssMb =
     health?.rss_mb ?? observability?.rss_mb ?? observability?.memory?.rss_mb ?? null;
 
+  const isAwaitingHitl = Boolean(
+    incidentId &&
+      arbitration?.status === "resolved" &&
+      hitlStatus !== "approved" &&
+      hitlStatus !== "rejected"
+  );
+
+  // Dynamic "What happened + What to do next" guidance bar (UX-First Redline #2)
+  const nextActionGuide = useMemo(() => {
+    if (streaming) {
+      return {
+        tone: "bg-sky-50/90 dark:bg-sky-950/35 border-sky-200 dark:border-sky-500/40 text-sky-950 dark:text-sky-100",
+        stepTag: "执行中",
+        stepTagCls: "bg-sky-600 text-white",
+        text: `多 Agent 正在并发查证与冲突反查：${stageMessage || "请稍候，裁决与排程即将就绪..."}`,
+        ctaLabel: null,
+        onCta: null,
+      };
+    }
+    if (!arbitration && !incidentId) {
+      const targetScen = selectedScenarioId || "SCEN-10";
+      return {
+        tone: "bg-indigo-50/85 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-500/40 text-indigo-950 dark:text-indigo-100",
+        stepTag: "第 1 步 · 发起会诊",
+        stepTagCls: "bg-indigo-600 text-white",
+        text: `下一步：在左栏 ① 选择一个工业场景（已选 ${targetScen}），点击「启动多 Agent 联合会诊」查看跨源仲裁与 6 腔室重排。`,
+        ctaLabel: `一键运行 ${targetScen} ▸`,
+        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        onCta: () => handleStartConsultation(targetScen),
+      };
+    }
+    if (arbitration?.status === "fast_pass_normal") {
+      return {
+        tone: "bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100",
+        stepTag: "已完成 · 0-Token 放行",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: "该批次良率正常，系统已 0-Token 自动放行且免停腔。下一步：可切换冲突场景体验多 Agent 反查证伪与 OR-Tools 重排。",
+        ctaLabel: "体验冲突 A (SCEN-10) ▸",
+        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        onCta: () => handleStartConsultation("SCEN-10"),
+      };
+    }
+    if (arbitration?.status === "escalated_human_council") {
+      return {
+        tone: "bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-500/45 text-amber-950 dark:text-amber-100",
+        stepTag: "待人工专家复核",
+        stepTagCls: "bg-amber-600 text-white",
+        text: "证据置信度低于 0.65，系统已诚实弃权并禁止自动停腔。下一步：可钻入 YMS 良率台核验原始晶圆图，或切换下一场景。",
+        ctaLabel: "进入 YMS 核验 ↗",
+        ctaCls: "bg-amber-600 hover:bg-amber-500 text-white",
+        onCta: () => handleJumpToYms({ lotId: activeContext.lotId, waferId: activeContext.waferId }),
+      };
+    }
+    if (hitlStatus === "approved") {
+      return {
+        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+        stepTag: "已签发 · 闭环完成",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: "围堵与改派单已正式签发并沉淀入长期案例库。下一步：可前往「知识与案例」核对沉淀记录，或在左栏 ① 发起新场景。",
+        ctaLabel: "查看入库案例 ↗",
+        ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
+        onCta: () => handleOpenKnowledge("supervisor"),
+      };
+    }
+    if (hitlStatus === "rejected") {
+      return {
+        tone: "bg-rose-50/90 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/45 text-rose-950 dark:text-rose-100",
+        stepTag: "已驳回 · 写入避坑飞轮",
+        stepTagCls: "bg-rose-600 text-white",
+        text: "本次驳回已登记为避坑警示，将在同类会诊自动提醒。下一步：前往「知识与案例」查看避坑记录，或重跑同场景验证注入。",
+        ctaLabel: "查看避坑飞轮 ↗",
+        ctaCls: "bg-rose-600 hover:bg-rose-500 text-white",
+        onCta: () => handleOpenKnowledge("supervisor"),
+      };
+    }
+    const priRoot = arbitration?.primary_root
+      ? `${arbitration.primary_root.tool_id}:${arbitration.primary_root.chamber_id}`
+      : "目标腔室";
+    const secCount = Array.isArray(arbitration?.secondary_roots) ? arbitration.secondary_roots.length : 0;
+    return {
+      tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+      stepTag: "下一步 · 右栏 ③ 人工签批",
+      stepTagCls: "bg-emerald-600 text-white",
+      text: `已完成仲裁（锁定 ${priRoot}${secCount > 0 ? ` 等 ${1 + secCount} 处故障源` : ""}）与排程优化。请核对右栏 ③ 围堵与甘特图，确认后点击底部「批准签发」（或先追改排产约束）。`,
+      ctaLabel: "定位签批区 ↓",
+      ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      onCta: () => setHitlSpotlightTick((t) => t + 1),
+    };
+  }, [
+    streaming,
+    stageMessage,
+    arbitration,
+    incidentId,
+    selectedScenarioId,
+    hitlStatus,
+    activeContext.lotId,
+    activeContext.waferId,
+    handleJumpToYms,
+    handleOpenKnowledge,
+  ]);
+
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-hidden transition-colors">
       <PipelineStatusBar
@@ -997,6 +1099,31 @@ export default function App() {
             </div>
           </div>
         )}
+        {/* Dynamic Next-Action Guidance Strip (Always tells the user what happened and what to click next) */}
+        <div
+          aria-live="polite"
+          className={`px-3 py-1.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 transition-colors ${nextActionGuide.tone}`}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${nextActionGuide.stepTagCls}`}>
+              {nextActionGuide.stepTag}
+            </span>
+            <span className="text-[11px] sm:text-xs font-medium leading-snug truncate">
+              {nextActionGuide.text}
+            </span>
+          </div>
+          {nextActionGuide.ctaLabel && nextActionGuide.onCta && (
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={nextActionGuide.onCta}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold shadow-sm transition shrink-0 disabled:opacity-50 ${nextActionGuide.ctaCls}`}
+            >
+              {nextActionGuide.ctaLabel}
+            </button>
+          )}
+        </div>
+
         <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3">
           {/* Left Column (3/12): Scenario Selector & Heartbeat LEDs */}
           <div className="lg:col-span-3 min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
@@ -1010,6 +1137,7 @@ export default function App() {
               onStartConsultation={() => handleStartConsultation()}
               onCancelStream={handleCancelStream}
               streaming={streaming}
+              isAwaitingHitl={isAwaitingHitl}
               forceDeep={forceDeep}
               onToggleForceDeep={setForceDeep}
               mesh={mesh}
@@ -1052,6 +1180,7 @@ export default function App() {
               streaming={streaming}
               onPreviewWipScenario={handlePreviewWipScenario}
               hitlStatus={hitlStatus}
+              hitlSpotlightTick={hitlSpotlightTick}
               approvalReceipt={approvalReceipt}
               onApplyConstraint={handleApplyConstraint}
               constraintBusy={constraintBusy}

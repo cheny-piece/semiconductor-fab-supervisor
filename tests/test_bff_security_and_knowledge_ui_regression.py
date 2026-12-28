@@ -325,6 +325,7 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     assert {r["chamber_key"] for r in persisted_blast["source_roots"]} == root_keys
 
     # Frontend 3-column linkage contract (① Scenario Pool -> ② Arbitration -> ③ Blast Radius & Dispatch)
+    app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
     sidebar_src = (REPO_ROOT / "frontend" / "src" / "components" / "IncidentSidebar.jsx").read_text(encoding="utf-8")
     swimlane_src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
     gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
@@ -333,5 +334,12 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     assert "承接 ② 锁定故障源" in gantt_src
     assert "来源故障腔" in gantt_src
     assert "跨工段联合处置说明" in gantt_src
+
+    # UX-First Redlines (FAB-12): Next-Action guide bar, single primary CTA focus, and progressive disclosure defaults
+    assert "nextActionGuide" in app_src and "下一步 · 右栏 ③ 人工签批" in app_src and "定位签批区" in app_src
+    assert "isAwaitingHitl" in sidebar_src and "重新发起多 Agent 会诊" in sidebar_src
+    assert "useState(false)" in swimlane_src and "showCitedIds" in swimlane_src
+    assert "hitlSpotlightTick" in gantt_src and "id=\"hitl-action-panel\"" in gantt_src
+
 
 

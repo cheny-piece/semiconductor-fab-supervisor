@@ -762,7 +762,8 @@ function ArbitrationDecisionCard({
   onJumpToFdc,
 }) {
   const [expandedSopIds, setExpandedSopIds] = useState({});
-  const [showScoreDetail, setShowScoreDetail] = useState(true);
+  const [showScoreDetail, setShowScoreDetail] = useState(false);
+  const [showCitedIds, setShowCitedIds] = useState(false);
 
   if (!decision) return null;
 
@@ -1183,24 +1184,34 @@ function ArbitrationDecisionCard({
           </div>
         )}
 
-        {/* Namespaced Cited Evidence IDs */}
+        {/* Namespaced Cited Evidence IDs (Collapsible to keep first screen clean) */}
         {citedIds.length > 0 && (
-          <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1">
-            <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-              全命名空间强校验引用标签 (cited_evidence_ids · 零幻觉核验通过)
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {citedIds.map((eid) => (
-                <span
-                  key={eid}
-                  className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold ${getEvidenceChipClass(
-                    eid
-                  )}`}
-                >
-                  {eid}
-                </span>
-              ))}
-            </div>
+          <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setShowCitedIds((v) => !v)}
+              aria-expanded={showCitedIds}
+              className="w-full flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition"
+            >
+              <span className="inline-flex items-center gap-1">
+                {showCitedIds ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                零幻觉强校验引用证据链（{citedIds.length} 项已核验 · 点击查看标签）
+              </span>
+            </button>
+            {showCitedIds && (
+              <div className="flex flex-wrap gap-1">
+                {citedIds.map((eid) => (
+                  <span
+                    key={eid}
+                    className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold ${getEvidenceChipClass(
+                      eid
+                    )}`}
+                  >
+                    {eid}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
