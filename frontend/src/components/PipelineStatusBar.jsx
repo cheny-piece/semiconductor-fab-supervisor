@@ -145,13 +145,34 @@ export default function PipelineStatusBar({
   const lotLabel = activeContext?.lotId || selectedScenario?.lot_id || "选择异常场景";
   const scenTag = activeContext?.scenarioId || selectedScenario?.scenario_id || "";
 
+  const pastPart = `扣留 ${affectedLots} 批(${affectedWafers}片)${blastRadius?.is_multi_root_merged ? "·双源" : ""}`;
+  const futurePart = !hasQuarantineSchedule
+    ? "零误停免停腔"
+    : rescuedLots > 0
+    ? `救回 ${rescuedWafers}片 · 洗腔 ${baseClean}→${optClean}`
+    : `延误 -${Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(0)}% · 洗腔 ${baseClean}→${optClean}`;
+  const hitlPart =
+    hitlStatus === "approved"
+      ? "已签发"
+      : hitlStatus === "rejected"
+      ? "已驳回"
+      : "待签批";
+
+  const actionStepValue = !arbitration
+    ? "过去账止血 · 未来账改派 · 人工签批"
+    : isFastPass
+    ? "良率正常 · 6 腔免停 · 自动放行"
+    : isEscalated
+    ? `预防性抽检 ${affectedLots} 批 · 免停腔 · 转人工会诊`
+    : `${pastPart} · ${futurePart} · ${hitlPart}`;
+
+  // 3-Step Live Causal Rail (strict 1:1 mapping with welcome / verdict / action focus stages; strictly 1 active step)
   const causalSteps = [
     {
       id: "trigger",
       num: "①",
       title: "异常触发",
       stageTarget: "welcome",
-      focusTarget: null,
       value: scenTag ? `${scenTag} · ${lotLabel}` : lotLabel,
       tone: hasActiveCase
         ? "bg-white dark:bg-slate-900 border-indigo-200 dark:border-indigo-500/40 text-slate-900 dark:text-slate-100"
@@ -165,7 +186,6 @@ export default function PipelineStatusBar({
       num: "②",
       title: hasConflict ? "冲突反查·锁定" : "破案锁定",
       stageTarget: "verdict",
-      focusTarget: null,
       value: streaming && !arbitration
         ? "YMS + FDC 并发查证..."
         : isFastPass
@@ -197,72 +217,11 @@ export default function PipelineStatusBar({
       disabled: !hasActiveCase,
     },
     {
-      id: "past",
+      id: "action",
       num: "③",
-      title: "过去账·止血",
+      title: "止损方案与签批",
       stageTarget: "action",
-      focusTarget: "past",
-      value: !arbitration
-        ? "回溯已流出批次"
-        : isFastPass
-        ? "良率正常 · 免扣留"
-        : isEscalated
-        ? `预防性抽检 ${affectedLots} 批`
-        : `扣留 ${affectedLots} 批 (${affectedWafers}片)${blastRadius?.is_multi_root_merged ? " · 双源" : ""}`,
-      tone:
-        !arbitration
-          ? "bg-slate-50/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400"
-          : isFastPass
-          ? "bg-slate-50/60 dark:bg-slate-900/30 border-dashed border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500"
-          : "bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-500/40 text-slate-900 dark:text-slate-100",
-      dotCls: !arbitration || isFastPass ? "bg-slate-300 dark:bg-slate-700" : "bg-amber-500",
-      activeRing: activeStage === "action",
-      disabled: !arbitration,
-    },
-    {
-      id: "future",
-      num: "④",
-      title: "未来账·改派",
-      stageTarget: "action",
-      focusTarget: "future",
-      value: !arbitration
-        ? "6 腔改前 vs 改后"
-        : isFastPass
-        ? "刻蚀 6 腔免停"
-        : isEscalated || !hasQuarantineSchedule
-        ? "零误停保护 · 免停腔"
-        : rescuedLots > 0
-        ? `救回 ${rescuedWafers}片 · 洗腔 ${baseClean}→${optClean}`
-        : `延误 -${Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(0)}% · 洗腔 ${baseClean}→${optClean}`,
-      tone:
-        !arbitration
-          ? "bg-slate-50/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400"
-          : isFastPass
-          ? "bg-slate-50/60 dark:bg-slate-900/30 border-dashed border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500"
-          : isEscalated || !hasQuarantineSchedule
-          ? "bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200"
-          : "bg-emerald-50/85 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100",
-      dotCls: !arbitration || isFastPass ? "bg-slate-300 dark:bg-slate-700" : "bg-emerald-500",
-      activeRing: activeStage === "action",
-      disabled: !arbitration,
-    },
-    {
-      id: "hitl",
-      num: "⑤",
-      title: "人工签批",
-      stageTarget: "action",
-      focusTarget: "hitl",
-      value: !arbitration
-        ? "乐观锁审批门禁"
-        : isFastPass
-        ? "自动放行 · 免签批"
-        : isEscalated
-        ? "转人工专家会诊"
-        : hitlStatus === "approved"
-        ? "已签发 · 沉淀入库"
-        : hitlStatus === "rejected"
-        ? "已驳回 · 写入避坑"
-        : "待你核对签批",
+      value: actionStepValue,
       tone:
         !arbitration
           ? "bg-slate-50/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400"
@@ -478,20 +437,20 @@ export default function PipelineStatusBar({
         </div>
       </div>
 
-      {/* Row 2 (Workbench): 5-Step Branch-Aware Live Causal Rail */}
+      {/* Row 2 (Workbench): 3-Step 1:1 Live Causal Rail */}
       {activeTab === "workbench" && (
         <div
-          aria-label="5 步活体因果主轴"
+          aria-label="3 步活体因果主轴"
           className="px-3 sm:px-4 py-1.5 bg-slate-50/90 dark:bg-slate-950/70"
         >
-          <div className="flex items-stretch gap-1 overflow-x-auto pb-0.5 sm:pb-0">
+          <div className="flex items-stretch gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
             {causalSteps.map((step, idx) => (
               <React.Fragment key={step.id}>
                 <button
                   type="button"
                   disabled={step.disabled}
-                  onClick={() => onStageSelect?.(step.stageTarget, step.focusTarget)}
-                  className={`flex-1 min-w-[148px] sm:min-w-0 px-2.5 py-1.5 rounded-lg border text-left transition flex flex-col justify-between gap-0.5 disabled:opacity-55 disabled:cursor-not-allowed ${
+                  onClick={() => onStageSelect?.(step.stageTarget)}
+                  className={`flex-1 min-w-[180px] sm:min-w-0 px-3 py-1.5 rounded-lg border text-left transition flex flex-col justify-between gap-0.5 disabled:opacity-55 disabled:cursor-not-allowed ${
                     step.tone
                   } ${
                     step.activeRing

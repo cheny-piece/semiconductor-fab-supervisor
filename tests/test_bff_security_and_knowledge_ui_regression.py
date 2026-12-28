@@ -341,10 +341,15 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     # 1. Single Plan A stage layout + zero-write first-visit auto-hydration
     assert "workbenchStage" in app_src and "sidebarCollapsed" in app_src
     assert "pickFeaturedIncidentForAutoHydrate" in app_src and "autoHydratedRef" in app_src
-    # 2. Top 5-Step Branch-Aware Live Causal Rail + Lightweight Glossary Popover + YMS/FDC Return Ribbon
+    # 2. Top 3-Step 1:1 Live Causal Rail (strictly 1 active step per stage) + Lightweight Glossary Popover + YMS/FDC Return Ribbon
     assert "术语与数据说明" in bar_src and "GLOSSARY_ITEMS" in bar_src
-    for step_label in ("异常触发", "破案锁定", "过去账·止血", "未来账·改派", "人工签批"):
-        assert step_label in bar_src, f"PipelineStatusBar missing Plan A causal step '{step_label}'"
+    for step_label in ("异常触发", "破案锁定", "止损方案与签批"):
+        assert step_label in bar_src, f"PipelineStatusBar missing Plan A 3-step causal item '{step_label}'"
+    assert bar_src.count('activeRing: activeStage === "action"') == 1, (
+        "Only 1 causal step may bind activeRing to activeStage === 'action' (prevent duplicate '当前' badges)"
+    )
+    assert bar_src.count('activeRing: activeStage === "verdict"') == 1
+    assert bar_src.count('activeRing: activeStage === "welcome"') == 1
     assert "回到破案结论" in bar_src and "直达止损签批" in bar_src
     # 3. Collapsible Slim Left Rail with tucked engineering drawer
     assert "onToggleCollapse" in sidebar_src and "联调与节点状态" in sidebar_src
