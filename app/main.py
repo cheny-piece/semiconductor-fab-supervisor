@@ -1222,24 +1222,29 @@ async def list_sim_fault_templates() -> Dict[str, Any]:
 async def list_active_sim_scenarios() -> Dict[str, Any]:
     store = get_sqlite_store()
     rows = store.list_sim_scenarios()
-    return {
-        "count": len(rows),
-        "scenarios": [
+    scenarios_out = []
+    for r in rows:
+        prov = r.get("provenance") or {}
+        is_sealed = bool(prov.get("blind_sealed"))
+        scenarios_out.append(
             {
                 "sim_id": r["sim_id"],
                 "lot_id": r["lot_id"],
                 "wafer_id": r["wafer_id"],
-                "template_id": r["template_id"],
-                "category": r["category"],
+                "blind_sealed": is_sealed,
+                "template_id": "blind_sealed" if is_sealed else r["template_id"],
+                "category": "blind_sealed" if is_sealed else r["category"],
                 "title": r["title"],
                 "description": r["description"],
-                "fdc_wafer_map": r["fdc_wafer_map"],
-                "provenance": r["provenance"],
+                "fdc_wafer_map": {} if is_sealed else dict(r.get("fdc_wafer_map") or {}),
+                "provenance": {"blind_sealed": True, "seed": prov.get("seed")} if is_sealed else prov,
                 "created_at": r["created_at"],
                 "bundle_url": f"/api/sim/scenarios/{r['sim_id']}/bundle.zip",
             }
-            for r in rows
-        ],
+        )
+    return {
+        "count": len(scenarios_out),
+        "scenarios": scenarios_out,
     }
 
 
@@ -1298,6 +1303,19 @@ async def grade_sim_scenario_incident(sim_id: str, incident_id: str) -> Dict[str
     inc_rec = store.get_incident(incident_id)
     if inc_rec is None:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+    inc_scen = str(inc_rec.get("scenario_id") or "").strip().upper()
+    target_sim = str(sim_rec.get("sim_id") or "").strip().upper()
+    if inc_scen != target_sim:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "sim_incident_mismatch",
+                "sim_id": sim_rec["sim_id"],
+                "incident_id": incident_id,
+                "incident_scenario_id": inc_rec.get("scenario_id"),
+                "reason": f"工单 {incident_id} 属于场景 {inc_rec.get('scenario_id') or '未知'}，不可用于拆封对账仿真场景 {sim_rec['sim_id']}。",
+            },
+        )
     return grade_sim_incident(sim_rec, inc_rec)
 
 
@@ -1309,6 +1327,16 @@ async def download_sim_raw_bundle(sim_id: str) -> Response:
     sim_rec = store.get_sim_scenario(sim_id)
     if sim_rec is None:
         raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
+    is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
+    if is_sealed and store.count_incidents(scenario_id=sim_rec["sim_id"]) == 0:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "blind_box_sealed",
+                "sim_id": sim_rec["sim_id"],
+                "reason": f"盲盒场景 {sim_rec['sim_id']} 尚未完成 Live 联合仲裁，真值与原始 CSV 验算包已封存以防剧透。",
+            },
+        )
     zip_bytes = await asyncio.to_thread(build_sim_bundle_zip, sim_rec)
     return Response(
         content=zip_bytes,
@@ -1361,11 +1389,12 @@ async def serve_spa_or_404(full_path: str) -> Response:
 
     dist_dir: Path = get_settings().frontend_dist_dir
     if dist_dir.is_dir():
+        dist_root = dist_dir.resolve()
         if normalized:
-            candidate = (dist_dir / normalized).resolve()
-            if str(candidate).startswith(str(dist_dir.resolve())) and candidate.is_file():
+            candidate = (dist_root / normalized).resolve()
+            if candidate.is_relative_to(dist_root) and candidate.is_file():
                 return FileResponse(str(candidate))
-        index_html = dist_dir / "index.html"
+        index_html = dist_root / "index.html"
         if index_html.is_file():
             return FileResponse(str(index_html))
 

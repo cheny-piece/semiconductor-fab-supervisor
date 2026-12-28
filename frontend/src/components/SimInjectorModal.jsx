@@ -598,15 +598,22 @@ export default function SimInjectorModal({
                     已同步落盘至三套服务沙箱：{result.sim_id}（{result.lot_id}）
                   </span>
                 </div>
-                <a
-                  href={apiUrl(result.bundle_url)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-emerald-50"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>下载原始 CSV 验算包 (.zip)</span>
-                </a>
+                {result.blind_sealed ? (
+                  <span className="px-2 py-1 rounded-md border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 text-[11px] font-semibold inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    <span>仲裁后自动解锁 CSV 验算包</span>
+                  </span>
+                ) : (
+                  <a
+                    href={apiUrl(result.bundle_url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-emerald-50"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>下载原始 CSV 验算包 (.zip)</span>
+                  </a>
+                )}
               </div>
 
               {result.blind_sealed ? (

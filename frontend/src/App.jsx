@@ -141,12 +141,14 @@ function normalizeHistoricalEvents(rec) {
 
 function pickFeaturedIncidentForAutoHydrate(incList) {
   if (!Array.isArray(incList) || incList.length === 0) return null;
+  const isPendingHitl = (i) =>
+    (i.status === "awaiting_hitl" || i.status === "resolved") &&
+    i.hitl_status !== "approved" &&
+    i.hitl_status !== "rejected";
   const preferredScenarios = ["SCEN-19", "SCEN-10", "SCEN-15"];
   for (const sid of preferredScenarios) {
     const awaiting = incList.find(
-      (i) =>
-        String(i.scenario_id || "").toUpperCase() === sid &&
-        i.hitl_status === "awaiting_hitl"
+      (i) => String(i.scenario_id || "").toUpperCase() === sid && isPendingHitl(i)
     );
     if (awaiting?.incident_id) return awaiting.incident_id;
     const resolved = incList.find(
@@ -157,7 +159,7 @@ function pickFeaturedIncidentForAutoHydrate(incList) {
     if (resolved?.incident_id) return resolved.incident_id;
   }
   const anyConflict = incList.find(
-    (i) => i.status === "resolved" || i.hitl_status === "awaiting_hitl" || i.hitl_status === "approved"
+    (i) => isPendingHitl(i) || i.hitl_status === "approved"
   );
   return anyConflict?.incident_id || incList[0]?.incident_id || null;
 }
@@ -205,6 +207,7 @@ export default function App() {
   const [stageMessage, setStageMessage] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [incidentId, setIncidentId] = useState(null);
+  const [activeIncidentScenarioId, setActiveIncidentScenarioId] = useState("");
   const [version, setVersion] = useState(0);
   const [latencyMs, setLatencyMs] = useState(null);
   const [tokenUsage, setTokenUsage] = useState(null);
@@ -441,8 +444,8 @@ export default function App() {
 
   useEffect(() => {
     if (streaming || !incidentId || !arbitration) return;
-    if (String(selectedScenarioId || "").toUpperCase().startsWith("SIM-")) {
-      fetchSimGradeForIncident(selectedScenarioId, incidentId);
+    if (String(activeIncidentScenarioId || "").toUpperCase().startsWith("SIM-")) {
+      fetchSimGradeForIncident(activeIncidentScenarioId, incidentId);
     } else {
       if (simGradeAbortRef.current) {
         simGradeAbortRef.current.abort();
@@ -453,7 +456,7 @@ export default function App() {
       setSimGradeError("");
       setSimGradeLoading(false);
     }
-  }, [streaming, incidentId, arbitration, selectedScenarioId, fetchSimGradeForIncident]);
+  }, [streaming, incidentId, arbitration, activeIncidentScenarioId, fetchSimGradeForIncident]);
 
   const handleTransportModeChange = useCallback(
     (nextMode) => {
@@ -605,6 +608,7 @@ export default function App() {
     setErrorMsg("");
     setStageMessage("正在初始化多 Agent 会诊状态机...");
     setIncidentId(null);
+    setActiveIncidentScenarioId("");
     setVersion(0);
     setLatencyMs(0);
     setTokenUsage(null);
@@ -631,6 +635,7 @@ export default function App() {
     if (!rec) return;
     const incId = rec.incident_id || rec.id || null;
     if (incId) setIncidentId(incId);
+    setActiveIncidentScenarioId(String(rec.scenario_id || "").trim());
     if (rec.version != null) setVersion(rec.version);
     if (rec.latency_ms != null) setLatencyMs(rec.latency_ms);
     if (rec.token_usage !== undefined) setTokenUsage(rec.token_usage);
@@ -1462,8 +1467,8 @@ export default function App() {
                 simGradeError={simGradeError}
                 simGradeLoading={simGradeLoading}
                 onRetrySimGrade={
-                  incidentId && String(selectedScenarioId || "").toUpperCase().startsWith("SIM-")
-                    ? () => fetchSimGradeForIncident(selectedScenarioId, incidentId)
+                  incidentId && String(activeIncidentScenarioId || "").toUpperCase().startsWith("SIM-")
+                    ? () => fetchSimGradeForIncident(activeIncidentScenarioId, incidentId)
                     : null
                 }
                 streaming={streaming}

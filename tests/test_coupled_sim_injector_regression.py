@@ -691,3 +691,133 @@ def test_sim_frontend_resilience_and_downstream_step_zh_contract() -> None:
 
     missing_steps = sorted(expected_steps - mapped_keys)
     assert not missing_steps, f"Unmapped downstream_step enums in DispatchGanttPanel.jsx: {missing_steps}"
+
+
+# ---------------- Round 23 Regressions: FAB-27 & FAB-28 ----------------
+
+
+def test_blind_box_seal_enforcement_mismatch_guard_and_unlock_closure(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAB-27: Seal /api/sim/scenarios & bundle.zip before arbitration, block mismatched grading (422), unlock after run."""
+    mock_http = _MockThreeServiceHttpClient()
+    monkeypatch.setattr(coupled_injector.httpx, "AsyncClient", lambda *a, **kw: mock_http)
+
+    r_inj = api_client.post(
+        "/api/sim/inject",
+        headers={"X-Role": "approver"},
+        json={"template_id": "random_blind", "affected_lot_count": 3, "seed": 730001},
+    )
+    assert r_inj.status_code == 200, r_inj.text
+    inj = r_inj.json()
+    sim_id = inj["sim_id"]
+    lot_id = inj["lot_id"]
+
+    # 1. /api/sim/scenarios must NOT leak sealed template_id, category, fdc_wafer_map, or full provenance
+    sim_list = api_client.get("/api/sim/scenarios").json()["scenarios"]
+    entry = next((s for s in sim_list if s["sim_id"] == sim_id), None)
+    assert entry is not None
+    assert entry["blind_sealed"] is True
+    assert entry["template_id"] == "blind_sealed"
+    assert entry["category"] == "blind_sealed"
+    assert entry["fdc_wafer_map"] == {}
+    assert entry["provenance"].get("blind_sealed") is True
+    assert "template_label" not in entry["provenance"]
+    assert "fdc_provenance" not in entry["provenance"]
+
+    # 2. Before any consultation incident exists for this blind sim, bundle.zip MUST be blocked (403 blind_box_sealed)
+    r_zip_sealed = api_client.get(f"/api/sim/scenarios/{sim_id}/bundle.zip")
+    assert r_zip_sealed.status_code == 403
+    assert r_zip_sealed.json()["detail"]["code"] == "blind_box_sealed"
+
+    # 3. Attempting to grade this blind sim using an unrelated incident (e.g. SCEN-19) MUST fail with 422 & zero leak
+    store = get_sqlite_store()
+    store.create_or_replace_incident(
+        {
+            "incident_id": "INC-UNRELATED-SCEN19",
+            "scenario_id": "SCEN-19",
+            "lot_id": "LOT-202612-19",
+            "wafer_id": "W-LOT19-01",
+            "defect_pattern": "Edge-Ring+Scratch",
+            "transport_mode": "snapshot",
+            "version": 1,
+            "status": "awaiting_hitl",
+            "hitl_status": "pending",
+            "joint_confidence": 0.94,
+        }
+    )
+    r_mismatch = api_client.get(f"/api/sim/scenarios/{sim_id}/grade/INC-UNRELATED-SCEN19")
+    assert r_mismatch.status_code == 422
+    mismatch_detail = r_mismatch.json()["detail"]
+    assert mismatch_detail["code"] == "sim_incident_mismatch"
+    assert "sealed_ground_truth" not in r_mismatch.text
+
+    # 4. Write -> Read-Back closure: once an incident for sim_id is persisted, grading succeeds AND bundle.zip unlocks
+    store.create_or_replace_incident(
+        {
+            "incident_id": "INC-MATCHED-BLIND-01",
+            "scenario_id": sim_id,
+            "lot_id": lot_id,
+            "wafer_id": inj["wafer_id"],
+            "defect_pattern": "Edge-Ring",
+            "transport_mode": "live",
+            "version": 1,
+            "status": "awaiting_hitl",
+            "hitl_status": "pending",
+            "joint_confidence": 0.92,
+            "is_simulated": True,
+            "arbitration": {
+                "status": "resolved",
+                "primary_root": {"step_id": "ETCH_MAIN", "tool_id": "ETCH-03", "chamber_id": "CH-B"},
+                "joint_confidence": 0.92,
+            },
+        }
+    )
+    r_grade = api_client.get(f"/api/sim/scenarios/{sim_id}/grade/INC-MATCHED-BLIND-01")
+    assert r_grade.status_code == 200
+    assert r_grade.json()["sim_id"] == sim_id
+    assert "sealed_ground_truth" in r_grade.json()
+
+    r_zip_unlocked = api_client.get(f"/api/sim/scenarios/{sim_id}/bundle.zip")
+    assert r_zip_unlocked.status_code == 200
+    assert r_zip_unlocked.headers["content-type"] == "application/zip"
+
+
+def test_spa_static_sibling_prefix_guard_and_frontend_blind_hydration_contracts(
+    api_client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAB-27 & FAB-28: Prevent sibling-prefix SPA traversal, bind simGrade to activeIncidentScenarioId, fix autoHydrate."""
+    import asyncio
+    from app.main import serve_spa_or_404
+
+    dist_dir = tmp_path / "dist"
+    sibling_dir = tmp_path / "dist_secret"
+    dist_dir.mkdir()
+    sibling_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html><body>SPA_INDEX_OK</body></html>", encoding="utf-8")
+    (sibling_dir / "leak.txt").write_text("TOP_SECRET_SIBLING_FILE", encoding="utf-8")
+
+    monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist_dir))
+
+    # Direct invocation targeting sibling-prefix directory must NEVER return leak.txt (must fall back to index.html)
+    resp = asyncio.run(serve_spa_or_404("../dist_secret/leak.txt"))
+    assert Path(resp.path).resolve() == (dist_dir / "index.html").resolve()
+
+    # HTTP-level encoded traversal attempt also never returns sibling file
+    r_trav = api_client.get("/..%2Fdist_secret/leak.txt")
+    assert "TOP_SECRET_SIBLING_FILE" not in r_trav.text
+
+    # Source contract checks for FAB-27 & FAB-28
+    main_src = (REPO_ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+    modal_src = (REPO_ROOT / "frontend" / "src" / "components" / "SimInjectorModal.jsx").read_text(encoding="utf-8")
+
+    assert "candidate.is_relative_to(dist_root)" in main_src
+    assert "activeIncidentScenarioId" in app_src
+    assert "fetchSimGradeForIncident(activeIncidentScenarioId, incidentId)" in app_src
+    assert 'i.hitl_status === "awaiting_hitl"' not in app_src
+    assert 'i.status === "awaiting_hitl"' in app_src
+    assert "仲裁后自动解锁 CSV 验算包" in modal_src
