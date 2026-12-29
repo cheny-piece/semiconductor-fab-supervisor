@@ -41,14 +41,18 @@ def detect_cross_agent_conflict(
 ) -> Dict[str, Any]:
     """Deterministically classify cross-agent conflict (A/B/C) and synthesize bounded Round-2 follow-ups."""
     norm_fdc = {str(k).upper(): v for k, v in (fdc_artifacts or {}).items()}
-    fdc_degraded = any(str(v.get("status") or "") == "fdc_unreachable" for v in norm_fdc.values())
+    unreachable_keys = {
+        k for k, v in norm_fdc.items() if str(v.get("status") or "") == "fdc_unreachable"
+    }
+    any_fdc_degraded = bool(unreachable_keys)
+    all_fdc_degraded = bool(norm_fdc) and len(unreachable_keys) == len(norm_fdc)
 
     # Boundedness iron law: at most 1 reverify round (never trigger round >= 3)
     if round_completed > MAX_REVERIFY_ROUNDS:
         return {
             "has_conflict": False,
             "conflict_type": None,
-            "fdc_degraded": fdc_degraded,
+            "fdc_degraded": any_fdc_degraded,
             "summary": "有界二轮追问已完成（达到 max_reverify_rounds=1 上限），进入物理加权裁决。",
             "followup_actions": [],
             "yms_followup_params": None,
@@ -59,14 +63,14 @@ def detect_cross_agent_conflict(
         return {
             "has_conflict": False,
             "conflict_type": None,
-            "fdc_degraded": fdc_degraded,
+            "fdc_degraded": any_fdc_degraded,
             "summary": "无跨系统证据冲突。",
             "followup_actions": [],
             "yms_followup_params": None,
             "fdc_followup_targets": [],
         }
 
-    if fdc_degraded:
+    if all_fdc_degraded:
         return {
             "has_conflict": False,
             "conflict_type": None,
@@ -91,6 +95,9 @@ def detect_cross_agent_conflict(
             if is_etch_entity(s.get("step_id"), s.get("tool_id")):
                 ch_key = f"{s.get('tool_id')}:{s.get('chamber_id')}".upper()
                 f_art = norm_fdc.get(ch_key)
+                if ch_key in unreachable_keys:
+                    # Never falsely exclude an unreachable chamber or redundantly stall Round 2 on it
+                    continue
                 if f_art and not bool(f_art.get("is_anomaly")) and float(f_art.get("max_abs_z") or 0.0) < 3.2:
                     falsified_chambers.append(ch_key)
                 else:
@@ -104,9 +111,13 @@ def detect_cross_agent_conflict(
                     )
 
         for mapped_ch in (fdc_wafer_map or {}).keys():
-            parts = str(mapped_ch).upper().split(":", 1)
-            if len(parts) == 2 and not any(
-                f"{t['tool_id']}:{t['chamber_id']}" == str(mapped_ch).upper() for t in fdc_targets
+            mk = str(mapped_ch).upper()
+            parts = mk.split(":", 1)
+            if (
+                len(parts) == 2
+                and mk not in unreachable_keys
+                and mk not in falsified_chambers
+                and not any(f"{t['tool_id']}:{t['chamber_id']}" == mk for t in fdc_targets)
             ):
                 fdc_targets.append(
                     {
@@ -124,7 +135,7 @@ def detect_cross_agent_conflict(
         return {
             "has_conflict": True,
             "conflict_type": CONFLICT_C_COMPOSITE,
-            "fdc_degraded": False,
+            "fdc_degraded": any_fdc_degraded,
             "summary": (
                 f"检测到复合双源叠加冲突：晶圆呈现叠加图案 {defect_pat}，"
                 "单一刻蚀工序无法解释机械/跨工序次生缺陷分量，需拆分多源联合根因。"
@@ -142,7 +153,7 @@ def detect_cross_agent_conflict(
         return {
             "has_conflict": False,
             "conflict_type": None,
-            "fdc_degraded": False,
+            "fdc_degraded": any_fdc_degraded,
             "summary": "YMS 未返回候选嫌疑机台。",
             "followup_actions": [],
             "yms_followup_params": None,
@@ -157,6 +168,16 @@ def detect_cross_agent_conflict(
 
     if is_etch_entity(top_step, top_tool):
         fdc_top = norm_fdc.get(top_key)
+        if top_key in unreachable_keys or (fdc_top is None and any_fdc_degraded):
+            return {
+                "has_conflict": False,
+                "conflict_type": None,
+                "fdc_degraded": True,
+                "summary": f"头号刻蚀嫌疑腔室 {top_key} 的 FDC 物理探针不可达，跳过二轮追问并进入安全降级仲裁。",
+                "followup_actions": [],
+                "yms_followup_params": None,
+                "fdc_followup_targets": [],
+            }
         if fdc_top is not None and not bool(fdc_top.get("is_anomaly")):
             max_z = float(fdc_top.get("max_abs_z") or 0.0)
 
@@ -170,7 +191,7 @@ def detect_cross_agent_conflict(
                 return {
                     "has_conflict": True,
                     "conflict_type": CONFLICT_B_SUBTHRESHOLD,
-                    "fdc_degraded": False,
+                    "fdc_degraded": any_fdc_degraded,
                     "summary": (
                         f"检测到亚阈值漂移漏报冲突：YMS 空间缺陷指向 {top_key}，"
                         f"FDC 在默认高门槛 Z=5.5 下未报硬告警但存在潜伏物理漂移迹象（max|Z|={max_z:.2f}），发起降阈 Z=3.5 复核。"
@@ -209,6 +230,8 @@ def detect_cross_agent_conflict(
 
             fdc_targets = []
             for ck in candidate_fdc_keys:
+                if ck in unreachable_keys:
+                    continue
                 parts = ck.split(":", 1)
                 if len(parts) == 2:
                     fdc_targets.append(
@@ -230,7 +253,7 @@ def detect_cross_agent_conflict(
             return {
                 "has_conflict": True,
                 "conflict_type": CONFLICT_A_CONFOUNDER,
-                "fdc_degraded": False,
+                "fdc_degraded": any_fdc_degraded,
                 "summary": (
                     f"检测到路由混杂假阳性冲突：YMS 首轮统计怀疑 {top_key}，"
                     f"但 FDC 72 维传感器平稳正常（max|Z|={max_z:.2f}），高度疑似批次共线混杂，启动排除反查。"
@@ -246,7 +269,7 @@ def detect_cross_agent_conflict(
     return {
         "has_conflict": False,
         "conflict_type": None,
-        "fdc_degraded": False,
+        "fdc_degraded": any_fdc_degraded,
         "summary": "YMS 统计归因与 FDC 物理探针证据一致，无需二轮反查。",
         "followup_actions": [],
         "yms_followup_params": None,

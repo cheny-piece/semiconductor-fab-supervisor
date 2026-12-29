@@ -1017,13 +1017,19 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
         )
 
     # Merge FDC targets from conflict detector + any newly surfaced Etch suspects from YMS Round 2
+    # (skipping chambers already unreachable in Round 1 so partial FDC degradation does not stall Round 2)
+    fdc_r1_unreachable = {
+        str(k).upper()
+        for k, v in (state.get("fdc_round1") or {}).items()
+        if isinstance(v, dict) and str(v.get("status") or "") == "fdc_unreachable"
+    }
     fdc_targets: List[Dict[str, Any]] = list(c_info.get("fdc_followup_targets") or [])
     existing_keys = {f"{t['tool_id']}:{t['chamber_id']}".upper() for t in fdc_targets}
     if yms_r2:
         for s in yms_r2.get("suspects") or []:
             if is_etch_entity(s.get("step_id"), s.get("tool_id")):
                 ck = f"{s.get('tool_id')}:{s.get('chamber_id')}".upper()
-                if ck not in existing_keys:
+                if ck not in existing_keys and ck not in fdc_r1_unreachable:
                     existing_keys.add(ck)
                     fdc_targets.append(
                         {
