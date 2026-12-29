@@ -121,6 +121,7 @@ export default function SimInjectorModal({
     }
     setErrMsg("");
     setResetInfo("");
+    setApproverKeyInput(readApproverApiKey());
     if (templates.length > 0) return;
     loadTemplates();
   }, [open, templates.length, loadTemplates]);

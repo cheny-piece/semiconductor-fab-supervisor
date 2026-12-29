@@ -17,7 +17,7 @@ import {
   ShieldCheck,
   Waves,
 } from "lucide-react";
-import { apiUrl, fdcApiUrl, ymsApiUrl } from "../utils/apiBase.js";
+import { apiUrl, buildApproverHeaders, fdcApiUrl, ymsApiUrl } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 
 const OCAP_QUICK_TAGS = [
@@ -172,6 +172,9 @@ export default function UnifiedKnowledgeCenter({
   const ymsGovAbortRef = useRef(null);
   const fdcKbAbortRef = useRef(null);
   const fdcGovAbortRef = useRef(null);
+  const ymsActAbortRef = useRef(null);
+  const fdcActAbortRef = useRef(null);
+  const replayAbortRef = useRef(null);
 
   useEffect(() => {
     return () => {
@@ -180,6 +183,9 @@ export default function UnifiedKnowledgeCenter({
       if (ymsGovAbortRef.current) ymsGovAbortRef.current.abort();
       if (fdcKbAbortRef.current) fdcKbAbortRef.current.abort();
       if (fdcGovAbortRef.current) fdcGovAbortRef.current.abort();
+      if (ymsActAbortRef.current) ymsActAbortRef.current.abort();
+      if (fdcActAbortRef.current) fdcActAbortRef.current.abort();
+      if (replayAbortRef.current) replayAbortRef.current.abort();
     };
   }, []);
 
@@ -384,50 +390,73 @@ export default function UnifiedKnowledgeCenter({
   }, [active, subTab, supLoaded, ymsLoaded, fdcLoaded]);
 
   const handleYmsCaseAction = async (caseId, action) => {
+    if (ymsActAbortRef.current) ymsActAbortRef.current.abort();
+    const ctrl = new AbortController();
+    ymsActAbortRef.current = ctrl;
     setYmsBusy(true);
     setYmsMsg({ text: "", isError: false });
     try {
       const r = await fetch(ymsApiUrl(`api/yms/cases/${encodeURIComponent(caseId)}/${action}`), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         body: action === "revoke" ? JSON.stringify({ reason: "工程复核下线或工艺变更" }) : undefined,
+        signal: ctrl.signal,
       });
+      if (ymsActAbortRef.current !== ctrl) return;
       if (!r.ok) throw new Error(await readHttpError(r));
+      if (ymsActAbortRef.current !== ctrl) return;
       setYmsMsg({
         text: action === "revoke" ? `已作废 YMS 案例 ${caseId} 并移出召回索引。` : `已恢复 YMS 案例 ${caseId} 生效。`,
         isError: false,
       });
       await loadYmsGovernance();
     } catch (e) {
+      if (e?.name === "AbortError" || ymsActAbortRef.current !== ctrl) return;
       setYmsMsg({ text: `操作失败：${e.message}`, isError: true });
     } finally {
-      setYmsBusy(false);
+      if (ymsActAbortRef.current === ctrl) {
+        ymsActAbortRef.current = null;
+        setYmsBusy(false);
+      }
     }
   };
 
   const handleFdcCaseAction = async (chunkId, action) => {
+    if (fdcActAbortRef.current) fdcActAbortRef.current.abort();
+    const ctrl = new AbortController();
+    fdcActAbortRef.current = ctrl;
     setFdcBusy(true);
     setFdcMsg({ text: "", isError: false });
     try {
       const r = await fetch(ymsApiUrl(`api/hub/fdc/cases/${encodeURIComponent(chunkId)}/${action}`), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         body: action === "revoke" ? JSON.stringify({ reason: "工程复核下线或结论已过时" }) : undefined,
+        signal: ctrl.signal,
       });
+      if (fdcActAbortRef.current !== ctrl) return;
       if (!r.ok) throw new Error(await readHttpError(r));
+      if (fdcActAbortRef.current !== ctrl) return;
       setFdcMsg({
         text: action === "revoke" ? `已作废 FDC 案例 ${chunkId} 并从索引热摘除。` : `已恢复 FDC 案例 ${chunkId} 生效。`,
         isError: false,
       });
       await loadFdcGovernance();
     } catch (e) {
+      if (e?.name === "AbortError" || fdcActAbortRef.current !== ctrl) return;
       setFdcMsg({ text: `操作失败：${e.message}`, isError: true });
     } finally {
-      setFdcBusy(false);
+      if (fdcActAbortRef.current === ctrl) {
+        fdcActAbortRef.current = null;
+        setFdcBusy(false);
+      }
     }
   };
 
   const applyFdcPreset = async (mode) => {
+    if (fdcActAbortRef.current) fdcActAbortRef.current.abort();
+    const ctrl = new AbortController();
+    fdcActAbortRef.current = ctrl;
     setFdcBusy(true);
     setFdcMsg({ text: "", isError: false });
     const body =
@@ -437,38 +466,56 @@ export default function UnifiedKnowledgeCenter({
     try {
       const r = await fetch(fdcApiUrl("api/settings"), {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body),
+        signal: ctrl.signal,
       });
+      if (fdcActAbortRef.current !== ctrl) return;
       if (!r.ok) throw new Error(await readHttpError(r));
-      setFdcSettings(await r.json());
+      const data = await r.json();
+      if (fdcActAbortRef.current !== ctrl) return;
+      setFdcSettings(data);
       setFdcMsg({
         text: mode === "conservative" ? "已切换 FDC 检测阈值为「保守低误报 6.5σ」" : "已切换 FDC 检测阈值为「标准均衡 5.5σ」",
         isError: false,
       });
     } catch (e) {
+      if (e?.name === "AbortError" || fdcActAbortRef.current !== ctrl) return;
       setFdcMsg({ text: `阈值保存失败：${e.message}`, isError: true });
     } finally {
-      setFdcBusy(false);
+      if (fdcActAbortRef.current === ctrl) {
+        fdcActAbortRef.current = null;
+        setFdcBusy(false);
+      }
     }
   };
 
   const runFlywheelSelfCheck = async () => {
+    if (replayAbortRef.current) replayAbortRef.current.abort();
+    const ctrl = new AbortController();
+    replayAbortRef.current = ctrl;
     setReplayBusy(true);
     setReplayErr("");
     try {
       const r = await fetch(apiUrl("/api/evals/flywheel-verify"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
+        signal: ctrl.signal,
       });
+      if (replayAbortRef.current !== ctrl) return;
       if (!r.ok) throw new Error(await readHttpError(r));
       const data = await r.json();
+      if (replayAbortRef.current !== ctrl) return;
       setReplayResult(data);
       setSupCases((prev) => ({ ...prev, last_replay_check: data }));
     } catch (e) {
+      if (e?.name === "AbortError" || replayAbortRef.current !== ctrl) return;
       setReplayErr(`飞轮自检执行失败：${e?.message || "网络异常"}`);
     } finally {
-      setReplayBusy(false);
+      if (replayAbortRef.current === ctrl) {
+        replayAbortRef.current = null;
+        setReplayBusy(false);
+      }
     }
   };
 

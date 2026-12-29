@@ -19,7 +19,7 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
-import { fdcApiUrl } from "../utils/apiBase.js";
+import { buildApproverHeaders, fdcApiUrl } from "../utils/apiBase.js";
 import { InlineBoldText } from "../utils/formatText.jsx";
 import { readHttpError } from "../utils/httpError.js";
 
@@ -711,7 +711,7 @@ export default function FdcWorkbenchView({
     try {
       const resp = await fetch(fdcApiUrl(`api/analyses/${encodeURIComponent(aid)}/review`), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ decision, note: reviewNote || "EE 复核确认" }),
         signal: ctrl.signal,
       });
@@ -746,6 +746,7 @@ export default function FdcWorkbenchView({
     try {
       const resp = await fetch(fdcApiUrl(`api/analyses/${encodeURIComponent(aid)}/promote-case`), {
         method: "POST",
+        headers: buildApproverHeaders(),
         signal: ctrl.signal,
       });
       if (promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;

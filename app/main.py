@@ -32,6 +32,7 @@ from app.config import (
 )
 from app.db.sqlite_store import (
     IncidentAlreadyFinalizedError,
+    IncidentStateNotAllowedError,
     OptimisticLockError,
     VALID_INCIDENT_STATUS_FILTERS,
     get_sqlite_store,
@@ -783,6 +784,15 @@ async def update_incident_nl_constraints(
                 "reason": "该工单已完成签批或驳回，禁止继续修改排产约束。",
             },
         ) from exc
+    except IncidentStateNotAllowedError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "constraint_edit_not_allowed",
+                "status": exc.status,
+                "reason": "弃权升级人工会诊或 0-Token 正常快路径工单不存在待签批自动停腔排程提案，禁止追改排产约束。",
+            },
+        ) from exc
 
     return {
         "ok": True,
@@ -931,10 +941,30 @@ async def approve_or_reject_incident(
                             "reason": "该工单已完成最终签批/驳回，不可重复提交。",
                         },
                     ) from exc
+                except IncidentStateNotAllowedError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "code": "auto_disposition_not_allowed",
+                            "status": exc.status,
+                            "reason": "弃权会诊或正常快路径工单不存在待签批自动停腔/改派提案。",
+                        },
+                    ) from exc
 
         return await asyncio.to_thread(_execute_serialized_approval)
 
-    # Rejected branch -> mandatory reject_category -> PITFALL-* bad-case flywheel (never pollutes verified memory)
+    # Rejected branch -> forbid fast_pass_normal (0-Token normal wafer has no fault proposal to reject),
+    # while preserving escalated_human_council rejection to feed the M2 bad-case flywheel.
+    if rec.get("status") == "fast_pass_normal":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "rejection_not_allowed",
+                "status": rec.get("status"),
+                "reason": "0-Token 正常快路径放行工单无故障仲裁提案，不允许驳回或写入避坑案例库。",
+            },
+        )
+
     rej_cat = (body.reject_category or "").strip()
     if rej_cat not in VALID_REJECT_CATEGORIES:
         raise HTTPException(
@@ -978,6 +1008,15 @@ async def approve_or_reject_incident(
                 "code": "incident_already_finalized",
                 "hitl_status": exc.hitl_status,
                 "reason": "该工单已完成最终签批/驳回，不可重复提交。",
+            },
+        ) from exc
+    except IncidentStateNotAllowedError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "rejection_not_allowed",
+                "status": exc.status,
+                "reason": "0-Token 正常快路径放行工单无故障仲裁提案，不允许驳回或写入避坑案例库。",
             },
         ) from exc
 

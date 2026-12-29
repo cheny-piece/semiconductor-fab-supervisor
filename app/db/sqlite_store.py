@@ -63,6 +63,18 @@ class IncidentAlreadyFinalizedError(Exception):
         self.hitl_status = hitl_status
 
 
+class IncidentStateNotAllowedError(Exception):
+    """Raised inside a write transaction when an incident's status forbids the requested transition."""
+
+    def __init__(self, incident_id: str, status: str, action: str = "mutate") -> None:
+        super().__init__(
+            f"Incident {incident_id} in status '{status}' does not allow '{action}'."
+        )
+        self.incident_id = incident_id
+        self.status = status
+        self.action = action
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -735,7 +747,7 @@ class SQLiteSupervisorStore:
             try:
                 conn.execute("BEGIN IMMEDIATE;")
                 row = conn.execute(
-                    "SELECT version, hitl_status, constraint_edit_count, wip_scenario_id FROM incidents WHERE incident_id = ?;",
+                    "SELECT version, status, hitl_status, constraint_edit_count, wip_scenario_id FROM incidents WHERE incident_id = ?;",
                     (incident_id,),
                 ).fetchone()
                 if row is None:
@@ -749,6 +761,10 @@ class SQLiteSupervisorStore:
                 if cur_hitl in FINALIZED_HITL_STATUSES:
                     conn.execute("ROLLBACK;")
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
+                cur_status = str(row["status"] or "").strip().lower()
+                if cur_status in {"escalated_human_council", "fast_pass_normal"}:
+                    conn.execute("ROLLBACK;")
+                    raise IncidentStateNotAllowedError(incident_id, cur_status, "update_constraints")
 
                 new_ver = cur_ver + 1
                 new_edit_count = int(row["constraint_edit_count"]) + 1
@@ -927,6 +943,10 @@ class SQLiteSupervisorStore:
                 if cur_hitl in FINALIZED_HITL_STATUSES:
                     conn.execute("ROLLBACK;")
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
+                cur_status = str(row["status"] or "").strip().lower()
+                if cur_status in {"escalated_human_council", "fast_pass_normal"}:
+                    conn.execute("ROLLBACK;")
+                    raise IncidentStateNotAllowedError(incident_id, cur_status, "approve")
 
                 arb = json.loads(row["arbitration_json"] or "{}")
                 new_ver = cur_ver + 1
@@ -1048,6 +1068,10 @@ class SQLiteSupervisorStore:
                 if cur_hitl in FINALIZED_HITL_STATUSES:
                     conn.execute("ROLLBACK;")
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
+                cur_status = str(row["status"] or "").strip().lower()
+                if cur_status == "fast_pass_normal":
+                    conn.execute("ROLLBACK;")
+                    raise IncidentStateNotAllowedError(incident_id, cur_status, "reject")
 
                 new_ver = cur_ver + 1
                 cur = conn.execute(

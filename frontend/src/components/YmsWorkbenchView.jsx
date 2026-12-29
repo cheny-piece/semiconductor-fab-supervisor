@@ -21,7 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import WaferMapCanvas from "./WaferMapCanvas.jsx";
-import { ymsApiUrl } from "../utils/apiBase.js";
+import { buildApproverHeaders, ymsApiUrl } from "../utils/apiBase.js";
 import { parseWaferCsvLocal } from "../utils/waferCsv.js";
 import { InlineBoldText } from "../utils/formatText.jsx";
 import { extractReplayFromTrace, extractWaferMapFromTrace } from "../utils/traceReplay.js";
@@ -794,7 +794,7 @@ export default function YmsWorkbenchView({
     try {
       const resp = await fetch(ymsApiUrl(`api/yms/analyses/${encodeURIComponent(targetAnalysisId)}/review`), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           decision,
           rejection_reason: decision === "rejected" ? rejectReason : null,

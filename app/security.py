@@ -167,7 +167,7 @@ def get_auth_mode_info(settings: Optional[Settings] = None) -> Dict[str, Any]:
     """Return non-secret RBAC auth mode metadata for health/observability & frontend contract alignment."""
     cfg = settings or get_settings()
     approver_key_required = bool(cfg.supervisor_approver_key)
-    admin_key_required = bool(cfg.supervisor_admin_key)
+    admin_key_required = bool(cfg.supervisor_admin_key or cfg.supervisor_approver_key)
     return {
         "mode": "approver_key_required" if approver_key_required else "open_demo",
         "approver_key_required": approver_key_required,
@@ -237,6 +237,15 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
                     detail={
                         "code": "admin_api_key_invalid",
                         "reason": "Valid X-API-Key is required for admin operations when SUPERVISOR_ADMIN_KEY is configured.",
+                    },
+                )
+        elif cfg.supervisor_approver_key:
+            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_approver_key):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "approver_api_key_invalid",
+                        "reason": "受控密钥模式已开启（SUPERVISOR_APPROVER_KEY），管理操作需提供有效的 X-API-Key（或单独配置 SUPERVISOR_ADMIN_KEY）。",
                     },
                 )
         return "admin"
