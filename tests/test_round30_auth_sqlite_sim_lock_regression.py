@@ -120,6 +120,7 @@ def test_round30_happy_path_dual_auth_modes_and_single_conn_observability(
         "mode": "open_demo",
         "approver_key_required": False,
         "admin_key_required": True,
+        "distinct_admin_key_required": True,
         "default_role_when_omitted": "approver",
     }
     assert api_client.post("/api/evals/flywheel-verify").status_code == 200
@@ -132,6 +133,7 @@ def test_round30_happy_path_dual_auth_modes_and_single_conn_observability(
         "mode": "approver_key_required",
         "approver_key_required": True,
         "admin_key_required": True,
+        "distinct_admin_key_required": True,
         "default_role_when_omitted": "viewer",
     }
     obs_strict = api_client.get("/api/observability").json()

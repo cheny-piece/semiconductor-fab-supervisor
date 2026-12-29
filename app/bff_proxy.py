@@ -205,8 +205,7 @@ def _enforce_bff_mutation_rbac(
 ) -> Optional[str]:
     """Enforce Supervisor RBAC on mutating/admin BFF proxy routes before forwarding upstream."""
     if service == "fdc" and (method, normalized) in _FDC_ADMIN_KEY_ROUTES:
-        min_role = "admin" if cfg.supervisor_admin_key else "approver"
-        return require_min_role(request, min_role=min_role, settings=cfg)
+        return require_min_role(request, min_role="admin", settings=cfg)
     if method == "POST" and normalized.endswith(_MUTATING_GOVERNANCE_SUFFIXES):
         return require_min_role(request, min_role="approver", settings=cfg)
     return None
@@ -433,7 +432,11 @@ async def proxy_fdc_service(request: Request, subpath: str = "") -> Response:
     extra_headers: Dict[str, str] = {}
     fdc_admin_key = os.getenv("FDC_ADMIN_API_KEY", "").strip()
     normalized = subpath.strip("/")
-    if fdc_admin_key and (request.method.upper(), normalized) in _FDC_ADMIN_KEY_ROUTES:
+    if (
+        fdc_admin_key
+        and (request.method.upper(), normalized) in _FDC_ADMIN_KEY_ROUTES
+        and (cfg.supervisor_admin_key or cfg.supervisor_approver_key)
+    ):
         extra_headers["X-API-Key"] = fdc_admin_key
     return await _proxy_request(
         request=request,

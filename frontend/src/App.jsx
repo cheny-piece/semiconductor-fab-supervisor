@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl, buildApproverHeaders, readSharedTheme, writeSharedTheme } from "./utils/apiBase.js";
+import { extractErrorMessage } from "./utils/httpError.js";
 import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
 import IncidentSidebar from "./components/IncidentSidebar.jsx";
 import ArbitrationSwimlane from "./components/ArbitrationSwimlane.jsx";
@@ -91,29 +92,7 @@ function parseSseChunks(rawBuffer, onParsedEvent) {
 }
 
 function extractReadableError(payload, httpStatus) {
-  const fallback = httpStatus ? `HTTP ${httpStatus}` : "请求失败";
-  if (!payload) return fallback;
-  if (typeof payload === "string") {
-    try {
-      const obj = JSON.parse(payload);
-      return extractReadableError(obj, httpStatus);
-    } catch {
-      return payload;
-    }
-  }
-  if (typeof payload === "object") {
-    if (typeof payload.detail === "string") return payload.detail;
-    if (payload.detail && typeof payload.detail === "object") {
-      return (
-        payload.detail.reason ||
-        payload.detail.message ||
-        payload.detail.error ||
-        JSON.stringify(payload.detail)
-      );
-    }
-    return payload.reason || payload.message || payload.error || fallback;
-  }
-  return fallback;
+  return extractErrorMessage(payload, httpStatus);
 }
 
 function normalizeHistoricalEvents(rec) {
@@ -1061,20 +1040,24 @@ export default function App() {
       }
 
       if (resp.status === 422) {
+        const isValidationArray = Array.isArray(body?.detail);
         const detail =
-          body?.detail && typeof body.detail === "object"
+          body?.detail && typeof body.detail === "object" && !isValidationArray
             ? body.detail
             : body;
-        const errCode = detail?.code || "constraint_violation";
+        const errCode =
+          detail?.code || (isValidationArray ? "validation_error" : "constraint_violation");
         setConstraintViolation({
           status: 422,
           code: errCode,
           violated_rule:
             detail?.violated_rule ||
-            (errCode === "constraint_violation" ? "qualification_hard_matrix" : ""),
+            (isValidationArray
+              ? "request_schema"
+              : (errCode === "constraint_violation" ? "qualification_hard_matrix" : "")),
           reason:
             detail?.reason ||
-            (typeof body?.detail === "string" ? body.detail : null) ||
+            extractReadableError(body, 422) ||
             "该排产指令违反物理工艺资质矩阵或 HITL 安全红线，已被确定性护栏拒绝！",
         });
         return;

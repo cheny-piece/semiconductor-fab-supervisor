@@ -209,10 +209,18 @@ def get_auth_mode_info(settings: Optional[Settings] = None) -> Dict[str, Any]:
     cfg = settings or get_settings()
     approver_key_required = bool(cfg.supervisor_approver_key)
     admin_key_required = bool(cfg.supervisor_admin_key or cfg.supervisor_approver_key)
+    distinct_admin_key_required = bool(
+        cfg.supervisor_admin_key
+        and (
+            not cfg.supervisor_approver_key
+            or not hmac.compare_digest(cfg.supervisor_admin_key, cfg.supervisor_approver_key)
+        )
+    )
     return {
         "mode": "approver_key_required" if approver_key_required else "open_demo",
         "approver_key_required": approver_key_required,
         "admin_key_required": admin_key_required,
+        "distinct_admin_key_required": distinct_admin_key_required,
         "default_role_when_omitted": "viewer" if approver_key_required else "approver",
     }
 

@@ -135,14 +135,18 @@ export default function UnifiedKnowledgeCenter({
   onNavigateTab,
 }) {
   const [subTab, setSubTab] = useState(initialSubTab || "supervisor");
-  const [hasAdminOrApproverKey, setHasAdminOrApproverKey] = useState(() =>
-    Boolean(readAdminApiKey() || readApproverApiKey())
-  );
+  const [adminKeyVal, setAdminKeyVal] = useState(() => readAdminApiKey());
+  const [approverKeyVal, setApproverKeyVal] = useState(() => readApproverApiKey());
   const adminKeyRequired = Boolean(authMode?.admin_key_required);
+  const distinctAdminKeyRequired = Boolean(authMode?.distinct_admin_key_required);
+  const hasAdminKeyReady = distinctAdminKeyRequired
+    ? Boolean(adminKeyVal)
+    : Boolean(adminKeyVal || approverKeyVal);
 
   useEffect(() => {
     const syncKeyPresence = () => {
-      setHasAdminOrApproverKey(Boolean(readAdminApiKey() || readApproverApiKey()));
+      setAdminKeyVal(readAdminApiKey());
+      setApproverKeyVal(readApproverApiKey());
     };
     window.addEventListener(AUTH_KEYS_CHANGED_EVENT, syncKeyPresence);
     return () => window.removeEventListener(AUTH_KEYS_CHANGED_EVENT, syncKeyPresence);
@@ -518,9 +522,10 @@ export default function UnifiedKnowledgeCenter({
         ? { ref_window: 12, z_threshold: 6.5, l2_threshold: 3.5, top3_threshold: 3.8 }
         : { ref_window: 12, z_threshold: 5.5, l2_threshold: 3.0, top3_threshold: 3.2 };
     try {
-      const fdcSettingsHeaders = adminKeyRequired
-        ? buildAdminHeaders({ "Content-Type": "application/json" })
-        : buildApproverHeaders({ "Content-Type": "application/json" });
+      const fdcSettingsHeaders = buildAdminHeaders(
+        { "Content-Type": "application/json" },
+        { allowApproverFallback: !distinctAdminKeyRequired }
+      );
       const r = await fetch(fdcApiUrl("api/settings"), {
         method: "PUT",
         headers: fdcSettingsHeaders,
@@ -1327,8 +1332,10 @@ export default function UnifiedKnowledgeCenter({
               {adminKeyRequired && (
                 <div className="p-2 rounded-lg border border-amber-300/80 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    {hasAdminOrApproverKey
+                    {hasAdminKeyReady
                       ? "受控模式：将携带管理员会话密钥保存 FDC 阈值。"
+                      : distinctAdminKeyRequired && approverKeyVal
+                      ? "受控模式：当前已独立配置管理员密钥，保存 FDC 阈值需单独录入管理员会话密钥（不可复用审批密钥）。"
                       : "受控模式：保存 FDC 阈值需先录入管理员会话密钥（X-API-Key）。"}
                   </span>
                   {onOpenAuthKeyPopover && (
@@ -1337,7 +1344,11 @@ export default function UnifiedKnowledgeCenter({
                       onClick={onOpenAuthKeyPopover}
                       className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold shrink-0 transition"
                     >
-                      {hasAdminOrApproverKey ? "切换密钥" : "录入会话密钥"}
+                      {hasAdminKeyReady
+                        ? "切换密钥"
+                        : distinctAdminKeyRequired && approverKeyVal
+                        ? "录入管理员密钥"
+                        : "录入会话密钥"}
                     </button>
                   )}
                 </div>

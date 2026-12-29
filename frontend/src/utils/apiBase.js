@@ -71,12 +71,13 @@ export function buildApproverHeaders(extraHeaders = {}) {
   return headers;
 }
 
-export function buildAdminHeaders(extraHeaders = {}) {
+export function buildAdminHeaders(extraHeaders = {}, { allowApproverFallback = true } = {}) {
   const headers = { ...extraHeaders };
   if (!headers["X-Role"] && !headers["x-role"]) {
     headers["X-Role"] = "admin";
   }
-  const effectiveKey = readAdminApiKey() || readApproverApiKey();
+  const adminKey = readAdminApiKey();
+  const effectiveKey = adminKey || (allowApproverFallback ? readApproverApiKey() : "");
   if (effectiveKey && !headers["X-API-Key"] && !headers["x-api-key"]) {
     headers["X-API-Key"] = effectiveKey;
   }

@@ -131,6 +131,11 @@ const CONSTRAINT_CODE_META = {
     subtitle: "结构校验拦截",
     tone: "red",
   },
+  validation_error: {
+    title: "输入参数校验未通过",
+    subtitle: "字段格式校验",
+    tone: "amber",
+  },
   infeasible_schedule_approval_forbidden: {
     title: "无可行解排程禁止签发",
     subtitle: "CP-SAT 可行性红线",
@@ -176,6 +181,7 @@ const VIOLATED_RULE_LABELS = {
   rbac_or_input_guard: { label: "权限与输入校验", tech: "接口门禁" },
   dispatch_preview: { label: "负载预览试算", tech: "CP-SAT 预览" },
   dispatch_preview_schema: { label: "预览约束结构校验", tech: "Schema 校验" },
+  request_schema: { label: "输入参数格式校验", tech: "Schema 校验" },
   transport: { label: "网络通信异常", tech: "请求中断" },
 };
 

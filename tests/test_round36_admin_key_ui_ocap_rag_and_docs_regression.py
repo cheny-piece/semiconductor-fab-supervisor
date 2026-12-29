@@ -278,7 +278,8 @@ def test_round36_frontend_five_domain_session_key_and_fdc_admin_headers_contract
         "fdcSettingsHeaders",
     ):
         assert sym in ukc_src, f"UnifiedKnowledgeCenter.jsx missing '{sym}'"
-    assert ukc_src.count("buildApproverHeaders(") >= 4
+    assert ukc_src.count("buildApproverHeaders(") >= 3
+    assert ukc_src.count("buildAdminHeaders(") >= 1
 
     app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
     assert "authMode={health?.auth_mode || null}" in app_src

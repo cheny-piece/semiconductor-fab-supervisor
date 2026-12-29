@@ -655,11 +655,19 @@ export default function ProtocolAndEvalView({
         signal: controller.signal,
       });
       if (controller.signal.aborted || !mountedRef.current || seq !== rpcSeqRef.current) return;
-      const elapsed = Math.round(performance.now() - t0);
-      const body = await resp.json().catch(async () => ({
-        raw_text: await resp.text().catch(() => ""),
-      }));
+      const rawText = await resp.text();
       if (controller.signal.aborted || !mountedRef.current || seq !== rpcSeqRef.current) return;
+      const elapsed = Math.round(performance.now() - t0);
+      let body;
+      if (!rawText.trim()) {
+        body = { raw_text: "" };
+      } else {
+        try {
+          body = JSON.parse(rawText);
+        } catch {
+          body = { raw_text: rawText.slice(0, 4000) };
+        }
+      }
       setRpcMeta({ status: resp.status, ok: resp.ok, latencyMs: elapsed });
       setRpcResponse(body);
     } catch (err) {

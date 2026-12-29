@@ -78,10 +78,13 @@ export default function PipelineStatusBar({
 
   const approverKeyRequired = Boolean(authMode?.approver_key_required);
   const adminKeyRequired = Boolean(authMode?.admin_key_required);
+  const distinctAdminKeyRequired = Boolean(authMode?.distinct_admin_key_required);
   const controlledAuthActive = approverKeyRequired || adminKeyRequired;
-  const sessionKeyReady =
-    (!approverKeyRequired || Boolean(approverKeyVal || adminKeyVal)) &&
-    (!adminKeyRequired || Boolean(adminKeyVal || approverKeyVal));
+  const approverKeyReady = !approverKeyRequired || Boolean(approverKeyVal || adminKeyVal);
+  const adminKeyReady =
+    !adminKeyRequired ||
+    (distinctAdminKeyRequired ? Boolean(adminKeyVal) : Boolean(adminKeyVal || approverKeyVal));
+  const sessionKeyReady = approverKeyReady && adminKeyReady;
 
   useEffect(() => {
     const syncKeys = () => {
@@ -508,7 +511,9 @@ export default function PipelineStatusBar({
                       writeAdminApiKey(e.target.value);
                     }}
                     placeholder={
-                      approverKeyRequired
+                      distinctAdminKeyRequired
+                        ? "当前已独立配置管理员密钥，FDC 阈值保存等管理写操作须单独录入（不可复用审批密钥）"
+                        : approverKeyRequired
                         ? "用于 FDC 阈值保存等管理写操作（未单配时自动复用审批密钥）"
                         : "用于 FDC 阈值保存等受控管理写操作"
                     }
@@ -518,7 +523,11 @@ export default function PipelineStatusBar({
               )}
               <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
                 <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                  {sessionKeyReady ? "当前会话密钥已就绪，可直接执行五域写操作" : "尚未录入必填会话密钥，写请求将返回 403"}
+                  {sessionKeyReady
+                    ? "当前会话密钥已就绪，可直接执行五域写操作"
+                    : approverKeyReady && !adminKeyReady
+                    ? "审批密钥已就绪；管理写操作（如 FDC 阈值保存）仍需单独录入管理员密钥"
+                    : "尚未录入必填会话密钥，写请求将返回 403"}
                 </span>
                 {(approverKeyVal || adminKeyVal) && (
                   <button

@@ -54,6 +54,7 @@ def test_round32_happy_path_approver_only_mode_secures_admin_and_reports_auth_mo
         "mode": "approver_key_required",
         "approver_key_required": True,
         "admin_key_required": True,
+        "distinct_admin_key_required": False,
         "default_role_when_omitted": "viewer",
     }
 
@@ -92,6 +93,7 @@ def test_round32_boundaries_sqlite_state_machine_guards_and_open_demo_compat(
         "mode": "open_demo",
         "approver_key_required": False,
         "admin_key_required": False,
+        "distinct_admin_key_required": False,
         "default_role_when_omitted": "approver",
     }
     assert api_client.post("/api/admin/quota/reset", headers={"X-Role": "admin"}).status_code == 200
@@ -251,9 +253,10 @@ def test_round32_frontend_five_domain_approver_headers_and_bff_rbac_contract(
     fdc_src = (REPO_ROOT / "frontend" / "src" / "components" / "FdcWorkbenchView.jsx").read_text(encoding="utf-8")
     sim_src = (REPO_ROOT / "frontend" / "src" / "components" / "SimInjectorModal.jsx").read_text(encoding="utf-8")
 
-    # UnifiedKnowledgeCenter: all 4 mutating actions carry buildApproverHeaders & unmount AbortControllers
+    # UnifiedKnowledgeCenter: all 4 mutating actions carry approver/admin headers & unmount AbortControllers
     assert "buildApproverHeaders" in ukc_src
-    assert ukc_src.count("buildApproverHeaders(") >= 4
+    assert ukc_src.count("buildApproverHeaders(") >= 3
+    assert ukc_src.count("buildAdminHeaders(") >= 1
     for ref_sym in ("ymsActAbortRef", "fdcActAbortRef", "replayAbortRef"):
         assert ref_sym in ukc_src
 
@@ -276,7 +279,6 @@ def test_round32_frontend_five_domain_approver_headers_and_bff_rbac_contract(
         ("POST", "/api/yms/api/yms/analyses/YMS-01/review", {"decision": "confirmed"}),
         ("POST", "/api/fdc/api/analyses/FDC-01/review", {"decision": "confirmed"}),
         ("POST", "/api/fdc/api/analyses/FDC-01/promote-case", None),
-        ("PUT", "/api/fdc/api/settings", {"z_threshold": 5.5}),
     ]
     for method, path, payload in bff_mutations:
         r_anon = api_client.request(method, path, json=payload)
@@ -286,6 +288,25 @@ def test_round32_frontend_five_domain_approver_headers_and_bff_rbac_contract(
         r_nokey = api_client.request(method, path, headers={"X-Role": "approver"}, json=payload)
         assert r_nokey.status_code == 403, (path, r_nokey.status_code, r_nokey.text)
         assert r_nokey.json()["detail"]["code"] == "approver_api_key_invalid"
+
+    # PUT /api/fdc/api/settings strictly requires admin role (even when SUPERVISOR_ADMIN_KEY is empty)
+    r_fdc_anon = api_client.put("/api/fdc/api/settings", json={"z_threshold": 5.5})
+    assert r_fdc_anon.status_code == 403
+    assert r_fdc_anon.json()["detail"]["code"] == "rbac_forbidden"
+    r_fdc_appr = api_client.put(
+        "/api/fdc/api/settings",
+        headers={"X-Role": "approver", "X-API-Key": "appr-bff-secret-32"},
+        json={"z_threshold": 5.5},
+    )
+    assert r_fdc_appr.status_code == 403
+    assert r_fdc_appr.json()["detail"]["code"] == "rbac_forbidden"
+    r_fdc_admin_nokey = api_client.put(
+        "/api/fdc/api/settings",
+        headers={"X-Role": "admin"},
+        json={"z_threshold": 5.5},
+    )
+    assert r_fdc_admin_nokey.status_code == 403
+    assert r_fdc_admin_nokey.json()["detail"]["code"] == "approver_api_key_invalid"
 
 
 # ---------------- Category 5: Write -> Read-Back Closure — Fast-Pass Guard + Escalated Flywheel ----------------
