@@ -226,6 +226,8 @@ export default function App() {
   const [simGradeLoading, setSimGradeLoading] = useState(false);
 
   const streamAbortRef = useRef(null);
+  const telemetryAbortRef = useRef(null);
+  const telemetrySeqRef = useRef(0);
   const historyAbortRef = useRef(null);
   const historyLoadSeqRef = useRef(0);
   const historyListAbortRef = useRef(null);
@@ -349,15 +351,25 @@ export default function App() {
       forceProbe || effectiveMode === "live" ? "&probe=true" : ""
     }`;
 
+    if (telemetryAbortRef.current) {
+      telemetryAbortRef.current.abort();
+      telemetryAbortRef.current = null;
+    }
+    const ctrl = new AbortController();
+    telemetryAbortRef.current = ctrl;
+    const seq = ++telemetrySeqRef.current;
+    const fetchOpts = { signal: ctrl.signal };
+
     setRefreshingTelemetry(true);
     try {
       const [hRes, cardRes, meshRes, incRes, obsRes] = await Promise.all([
-        fetch(apiUrl("/health")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl("/.well-known/agent.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl(`/api/supervisor/mesh${meshQuery}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl("/api/supervisor/incidents?summary=true&limit=20")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl("/api/observability")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/health"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/.well-known/agent.json"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl(`/api/supervisor/mesh${meshQuery}`), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/supervisor/incidents?summary=true&limit=20"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/observability"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
+      if (telemetrySeqRef.current !== seq || ctrl.signal.aborted) return [];
       if (hRes) setHealth(hRes);
       if (cardRes) setSupervisorCard(cardRes);
       if (meshRes) setMesh(meshRes);
@@ -370,7 +382,12 @@ export default function App() {
       }
       return incList;
     } finally {
-      setRefreshingTelemetry(false);
+      if (telemetryAbortRef.current === ctrl) {
+        telemetryAbortRef.current = null;
+      }
+      if (telemetrySeqRef.current === seq) {
+        setRefreshingTelemetry(false);
+      }
     }
   }, [fetchFilteredHistoryIncidents]);
 
@@ -595,11 +612,13 @@ export default function App() {
   useEffect(() => {
     return () => {
       stopElapsedTimer();
+      telemetrySeqRef.current += 1;
       actionSeqRef.current += 1;
       constraintSeqRef.current += 1;
       approveSeqRef.current += 1;
       wipPreviewSeqRef.current += 1;
       if (streamAbortRef.current) streamAbortRef.current.abort();
+      if (telemetryAbortRef.current) telemetryAbortRef.current.abort();
       if (historyAbortRef.current) historyAbortRef.current.abort();
       if (historyListAbortRef.current) historyListAbortRef.current.abort();
       if (simGradeAbortRef.current) simGradeAbortRef.current.abort();
@@ -1388,16 +1407,26 @@ export default function App() {
       !contextOverride.lotId ||
       !scen.lot_id ||
       String(contextOverride.lotId).toUpperCase() === String(scen.lot_id).toUpperCase();
+    const knownFdcWafers = Object.values(fdcMap)
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean);
+    const fdcWaferMatchesScenario =
+      !contextOverride.fdcWaferId ||
+      contextOverride.syncSource !== "fdc" ||
+      knownFdcWafers.length === 0 ||
+      knownFdcWafers.includes(String(contextOverride.fdcWaferId).trim().toLowerCase());
+    const matchesIncident = Boolean(lotMatchesScenario && fdcWaferMatchesScenario);
     const resolvedWaferId =
       contextOverride.waferId || (lotMatchesScenario ? scen.wafer_id || "" : "");
 
     return {
-      incidentId: incidentId || "",
-      scenarioId: selectedScenarioId || "",
+      incidentId: matchesIncident ? incidentId || "" : "",
+      scenarioId: matchesIncident ? selectedScenarioId || "" : "",
+      matchesIncident,
       lotId: resolvedLotId,
       waferId: resolvedWaferId,
-      fdcWaferId: contextOverride.fdcWaferId || defaultFdcWafer,
-      chamber: contextOverride.chamber || targetChamber,
+      fdcWaferId: contextOverride.fdcWaferId || (lotMatchesScenario ? defaultFdcWafer : ""),
+      chamber: contextOverride.chamber || (matchesIncident ? targetChamber : ""),
       pattern: contextOverride.pattern || "",
       syncToken: contextOverride.syncToken || 0,
       syncSource: contextOverride.syncSource || "supervisor",

@@ -329,7 +329,7 @@ async def get_health() -> Dict[str, Any]:
         "status": "ok",
         "transport_mode": cfg.transport_mode,
         "auth_mode": get_auth_mode_info(cfg),
-        "sqlite_ready": store.ping(),
+        "sqlite_ready": await asyncio.to_thread(store.ping),
         "cpsat_ready": _check_cpsat_ready(),
         "ocap_kb_ready": _check_ocap_kb_ready(),
         "rss_mb": mem["rss_mb"],
@@ -359,7 +359,7 @@ async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) ->
     store = get_sqlite_store(cfg.supervisor_db_path)
     norm_transport_mode = _normalize_optional_transport_mode(transport_mode)
     transport = resolve_transport(transport_mode=norm_transport_mode, settings=cfg)
-    sim_rows = store.list_sim_scenarios()
+    sim_rows = await asyncio.to_thread(store.list_sim_scenarios)
     sim_summaries = []
     for s in sim_rows:
         prov = s.get("provenance") or {}
@@ -527,7 +527,8 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
         audit_role = (request.headers.get("X-Role") or "").strip().lower() or (
             "viewer" if cfg.supervisor_approver_key else "approver"
         )
-        store.record_audit_event(
+        await asyncio.to_thread(
+            store.record_audit_event,
             actor_role=audit_role,
             action="blocked_unsafe_triage_question",
             detail={"question": safety["sanitized"], "code": safety["code"], "reason": safety["reason"]},
@@ -548,7 +549,8 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
         fixture_role = require_min_role(request, min_role="approver", settings=cfg)
         fixture_safety = evaluate_custom_fixtures_safety(body.custom_fixtures)
         if not fixture_safety["safe"]:
-            store.record_audit_event(
+            await asyncio.to_thread(
+                store.record_audit_event,
                 actor_role=fixture_role,
                 action="blocked_unsafe_custom_fixtures",
                 detail={
@@ -573,7 +575,7 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
     is_sim_scenario = raw_scenario_id.upper().startswith("SIM-")
     normalized_scenario_id = raw_scenario_id.upper() if is_sim_scenario else raw_scenario_id
     if is_sim_scenario:
-        sim_rec = store.get_sim_scenario(normalized_scenario_id)
+        sim_rec = await asyncio.to_thread(store.get_sim_scenario, normalized_scenario_id)
         if sim_rec is None:
             raise HTTPException(
                 status_code=404,
@@ -716,7 +718,7 @@ async def list_incidents(
 @app.get("/api/supervisor/incidents/{incident_id}")
 async def get_incident_detail(incident_id: str) -> Dict[str, Any]:
     store = get_sqlite_store()
-    rec = store.get_incident(incident_id)
+    rec = await asyncio.to_thread(store.get_incident, incident_id)
     if rec is None:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
     return rec
@@ -728,11 +730,18 @@ async def get_incident_events_since(
     after_seq: int = Query(default=0, ge=0),
 ) -> Dict[str, Any]:
     store = get_sqlite_store()
-    if store.get_incident(incident_id) is None:
+
+    def _load_events() -> Optional[list[Dict[str, Any]]]:
+        if store.get_incident(incident_id) is None:
+            return None
+        return store.list_incident_events(incident_id, after_seq=after_seq)
+
+    events = await asyncio.to_thread(_load_events)
+    if events is None:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
     return {
         "incident_id": incident_id,
-        "events": store.list_incident_events(incident_id, after_seq=after_seq),
+        "events": events,
     }
 
 
@@ -747,7 +756,7 @@ async def update_incident_nl_constraints(
     trace_id = _trace_id_from_request(request)
     store = get_sqlite_store(cfg.supervisor_db_path)
 
-    rec = store.get_incident(incident_id)
+    rec = await asyncio.to_thread(store.get_incident, incident_id)
     if rec is None:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
 
@@ -796,7 +805,8 @@ async def update_incident_nl_constraints(
         existing_constraints=rec.get("active_constraints"),
     )
     if not compiled.get("ok"):
-        store.record_audit_event(
+        await asyncio.to_thread(
+            store.record_audit_event,
             actor_role=role,
             action="blocked_constraint_violation",
             incident_id=incident_id,
@@ -834,7 +844,8 @@ async def update_incident_nl_constraints(
     reclaim_cold_working_set(60.0)
 
     try:
-        updated = store.update_incident_constraints_atomic(
+        updated = await asyncio.to_thread(
+            store.update_incident_constraints_atomic,
             incident_id=incident_id,
             expected_version=body.expected_version,
             new_constraints=new_constraints,
@@ -905,7 +916,7 @@ async def approve_or_reject_incident(
             detail={"code": "invalid_decision", "reason": "decision must be 'approved' or 'rejected'."},
         )
 
-    rec = store.get_incident(incident_id)
+    rec = await asyncio.to_thread(store.get_incident, incident_id)
     if rec is None:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
 
@@ -1134,7 +1145,7 @@ async def delete_incident_admin(incident_id: str, request: Request) -> Dict[str,
     trace_id = _trace_id_from_request(request)
     store = get_sqlite_store(cfg.supervisor_db_path)
 
-    deleted = store.delete_incident(incident_id, actor_role=role, trace_id=trace_id)
+    deleted = await asyncio.to_thread(store.delete_incident, incident_id, actor_role=role, trace_id=trace_id)
     if not deleted:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
     return {"ok": True, "deleted_incident_id": incident_id}
@@ -1145,7 +1156,7 @@ async def reset_quota_admin(request: Request) -> Dict[str, Any]:
     cfg = get_settings()
     role = require_min_role(request, min_role="admin", settings=cfg)
     store = get_sqlite_store(cfg.supervisor_db_path)
-    quota = store.reset_daily_quota(actor_role=role)
+    quota = await asyncio.to_thread(store.reset_daily_quota, actor_role=role)
     return {"ok": True, "quota": quota}
 
 
@@ -1453,7 +1464,7 @@ async def verify_bad_case_flywheel(request: Request) -> Dict[str, Any]:
 @app.get("/api/evals/bad-cases.jsonl")
 async def export_bad_cases_ndjson() -> Response:
     store = get_sqlite_store()
-    bad_cases = store.export_bad_cases()
+    bad_cases = await asyncio.to_thread(store.export_bad_cases)
     lines = [json.dumps(item, ensure_ascii=False) for item in bad_cases]
     body = ("\n".join(lines) + ("\n" if lines else ""))
     return Response(content=body, media_type="application/x-ndjson")
@@ -1539,7 +1550,7 @@ async def list_sim_fault_templates() -> Dict[str, Any]:
 @app.get("/api/sim/scenarios")
 async def list_active_sim_scenarios() -> Dict[str, Any]:
     store = get_sqlite_store()
-    rows = store.list_sim_scenarios()
+    rows = await asyncio.to_thread(store.list_sim_scenarios)
     scenarios_out = []
     for r in rows:
         prov = r.get("provenance") or {}
@@ -1596,7 +1607,8 @@ async def inject_sim_scenario_endpoint(body: SimInjectRequest, request: Request)
             detail={"code": "sim_upstream_unavailable", "reason": str(exc)},
         ) from exc
 
-    store.record_audit_event(
+    await asyncio.to_thread(
+        store.record_audit_event,
         actor_role=role,
         action="sim_fault_injected",
         detail={
@@ -1615,10 +1627,11 @@ async def grade_sim_scenario_incident(sim_id: str, incident_id: str) -> Dict[str
     from app.sim.coupled_injector import grade_sim_incident
 
     store = get_sqlite_store()
-    sim_rec = store.get_sim_scenario(sim_id)
+    sim_rec, inc_rec = await asyncio.to_thread(
+        lambda: (store.get_sim_scenario(sim_id), store.get_incident(incident_id))
+    )
     if sim_rec is None:
         raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
-    inc_rec = store.get_incident(incident_id)
     if inc_rec is None:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
     inc_scen = str(inc_rec.get("scenario_id") or "").strip().upper()
@@ -1654,11 +1667,13 @@ async def download_sim_raw_bundle(sim_id: str) -> Response:
     from app.sim.coupled_injector import build_sim_bundle_zip
 
     store = get_sqlite_store()
-    sim_rec = store.get_sim_scenario(sim_id)
+    sim_rec = await asyncio.to_thread(store.get_sim_scenario, sim_id)
     if sim_rec is None:
         raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
     is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
-    if is_sealed and store.count_incidents(scenario_id=sim_rec["sim_id"], transport_mode="live") == 0:
+    if is_sealed and await asyncio.to_thread(
+        store.count_incidents, scenario_id=sim_rec["sim_id"], transport_mode="live"
+    ) == 0:
         raise HTTPException(
             status_code=403,
             detail={
@@ -1690,7 +1705,8 @@ async def reset_sim_sandbox_endpoint(request: Request) -> Dict[str, Any]:
     store = get_sqlite_store(cfg.supervisor_db_path)
     res = await reset_all_sim_sandboxes(settings=cfg, store=store)
     res["demo_delete_guard_preserved_production"] = bool(cfg.demo_protect_delete)
-    store.record_audit_event(
+    await asyncio.to_thread(
+        store.record_audit_event,
         actor_role=role,
         action="sim_sandbox_reset",
         detail=res,

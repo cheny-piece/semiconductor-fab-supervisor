@@ -754,7 +754,7 @@ async def _node_ingest(state: SupervisorGraphState) -> Dict[str, Any]:
     scenario_id = state["scenario_id"]
     sc = ctx.transport.get_scenario(scenario_id) or {}
     if not sc and str(scenario_id).upper().startswith("SIM-"):
-        sc = ctx.store.get_sim_scenario(scenario_id) or {}
+        sc = await asyncio.to_thread(ctx.store.get_sim_scenario, scenario_id) or {}
     lot_id = str(state.get("lot_id") or sc.get("lot_id") or f"LOT-{scenario_id}")
     wafer_id = str(state.get("wafer_id") or sc.get("wafer_id") or f"W-{scenario_id}-01")
     fdc_wafer_map = {str(k).upper(): str(v) for k, v in (sc.get("fdc_wafer_map") or {}).items()}
@@ -1197,7 +1197,8 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
     # Retrieve OCAP SOPs based on arbitration status, conflict type, root subsystem / step, and defect pattern
     ocap_sops = _retrieve_contextual_ocap_sops(scored, defect_pattern=defect_pattern, conflict_type=c_type, top_k=3)
 
-    pitfalls = ctx.store.get_matching_pitfalls(
+    pitfalls = await asyncio.to_thread(
+        ctx.store.get_matching_pitfalls,
         scenario_id=state.get("scenario_id"),
         defect_pattern=defect_pattern,
         conflict_type=c_type,
@@ -1351,13 +1352,22 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
     quarantined_chamber = _select_etch_quarantine_chamber(arb)
     wip_scenario_id = str(state.get("wip_scenario_id") or "default")
     detection_source = str(state.get("detection_source") or "auto")
+    blocking_fdc_degraded = bool(arb.get("fdc_degraded")) or not bool(arb.get("allow_auto_quarantine", True))
+    degraded_chambers = [str(c) for c in (arb.get("degraded_chambers") or []) if str(c).strip()]
+    if quarantined_chamber:
+        quarantine_stage_desc = quarantined_chamber
+    elif blocking_fdc_degraded:
+        deg_str = "、".join(degraded_chambers) if degraded_chambers else "竞争刻蚀腔室"
+        quarantine_stage_desc = f"无，竞争刻蚀腔 FDC 探针降级（{deg_str}）触发安全门禁暂缓自动停腔"
+    else:
+        quarantine_stage_desc = "无，非刻蚀工序根因免停好腔"
 
     ctx.emit(
         "stage",
         {
             "node": "dispatch_mcp",
             "message": (
-                f"调用 FastMCP 计算污染爆炸半径与 OR-Tools CP-SAT 6 腔室重排（隔离刻蚀腔室：{quarantined_chamber or '无，非刻蚀工序根因免停好腔'}）..."
+                f"调用 FastMCP 计算污染爆炸半径与 OR-Tools CP-SAT 6 腔室重排（隔离刻蚀腔室：{quarantine_stage_desc}）..."
             ),
         },
     )
@@ -1693,7 +1703,11 @@ async def stream_supervisor_incident(
                 "created_at": created_at,
                 "updated_at": _utc_now_iso(),
             }
-            saved = active_store.create_or_replace_incident(record, events=ctx.persisted_events)
+            saved = await asyncio.to_thread(
+                active_store.create_or_replace_incident,
+                record,
+                events=ctx.persisted_events,
+            )
             ctx.emit("done", {"record": saved})
         except asyncio.CancelledError:
             raise
@@ -1701,7 +1715,8 @@ async def stream_supervisor_incident(
             err_name = type(exc).__name__
             err_msg = f"多 Agent 会诊流执行异常（{err_name}）：{exc}"
             try:
-                active_store.record_audit_event(
+                await asyncio.to_thread(
+                    active_store.record_audit_event,
                     actor_role="system",
                     action="stream_consultation_error",
                     incident_id=incident_id,

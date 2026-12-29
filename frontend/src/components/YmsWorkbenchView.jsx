@@ -1040,12 +1040,24 @@ export default function YmsWorkbenchView({
             onChange={(e) => handleWaferChange(e.target.value)}
             className="max-w-[205px] sm:max-w-[220px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           >
-            {wafers.map((w) => (
-              <option key={w.wafer_id} value={w.wafer_id}>
-                {w.wafer_id} · {w.yield_pct}% · {w.true_pattern}
-                {w.is_composite ? " [复合]" : ""}
-              </option>
-            ))}
+            {wafers.map((w) => {
+              const lotUpper = String(selectedLot || w.lot_id || "").toUpperCase();
+              const patRaw = String(w.true_pattern || "").trim();
+              const patLower = patRaw.toLowerCase();
+              const isBlindSimWafer =
+                lotUpper.startsWith("LOT-SIM-") ||
+                lotUpper.startsWith("SIM-") ||
+                patLower === "blind_sealed" ||
+                patLower === "hidden";
+              const patternDisplay = isBlindSimWafer
+                ? "待识别（盲测封口）"
+                : `${patRaw || "待识别"}${w.is_composite ? " [复合]" : ""}`;
+              return (
+                <option key={w.wafer_id} value={w.wafer_id}>
+                  {w.wafer_id} · {w.yield_pct}% · {patternDisplay}
+                </option>
+              );
+            })}
           </select>
         </div>
 

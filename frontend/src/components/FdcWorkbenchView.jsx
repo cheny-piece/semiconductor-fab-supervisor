@@ -199,6 +199,7 @@ export default function FdcWorkbenchView({
   const [followups, setFollowups] = useState([]);
   const [reviewNote, setReviewNote] = useState("已核对波形与因果链，结论准确。");
   const [reviewMsg, setReviewMsg] = useState("");
+  const [reviewMsgTone, setReviewMsgTone] = useState("success");
   const [reviewStatus, setReviewStatus] = useState("pending");
   const [reviewBusy, setReviewBusy] = useState(false);
   const [promoteBusy, setPromoteBusy] = useState(false);
@@ -394,6 +395,7 @@ export default function FdcWorkbenchView({
         setToolTrace([]);
         setFollowups([]);
         setReviewMsg("");
+        setReviewMsgTone("success");
         setReviewStatus("pending");
         setShowToolTrace(false);
       }
@@ -473,6 +475,7 @@ export default function FdcWorkbenchView({
     setAnalysisResult(null);
     setFollowups([]);
     setReviewMsg("");
+    setReviewMsgTone("success");
     setReviewStatus("pending");
     setShowToolTrace(false);
     setStageMsg("正在连接 FDC SSE 推理流...");
@@ -607,6 +610,7 @@ export default function FdcWorkbenchView({
       setAnalysisResult(null);
       setFollowups([]);
       setReviewMsg("");
+      setReviewMsgTone("success");
       setReviewStatus("pending");
       setShowToolTrace(false);
       setStageMsg(`已实时渲染 ${file.name} 曲线，正在流式执行 FDC 检测与排障...`);
@@ -754,14 +758,17 @@ export default function FdcWorkbenchView({
       if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       if (resp.ok) {
         setReviewStatus(decision === "confirmed" ? "confirmed" : "rejected");
+        setReviewMsgTone("success");
         setReviewMsg(decision === "confirmed" ? "已提交 EE 确认复核，可继续一键沉淀为长期案例。" : "已提交驳回标注。");
       } else {
         const msg = await readHttpError(resp);
         if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
+        setReviewMsgTone("error");
         setReviewMsg(`复核失败: ${msg}`);
       }
     } catch (e) {
       if (e?.name === "AbortError" || reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
+      setReviewMsgTone("error");
       setReviewMsg(`复核请求异常：${e.message}`);
     } finally {
       if (reviewAbortRef.current === ctrl) reviewAbortRef.current = null;
@@ -778,6 +785,7 @@ export default function FdcWorkbenchView({
     promoteAbortRef.current = ctrl;
     const seq = ++promoteSeqRef.current;
     setPromoteBusy(true);
+    setReviewMsgTone("info");
     setReviewMsg("正在写入 FDC Case Memory 并热更新索引...");
     try {
       const resp = await fetch(fdcApiUrl(`api/analyses/${encodeURIComponent(aid)}/promote-case`), {
@@ -790,14 +798,17 @@ export default function FdcWorkbenchView({
         const data = await resp.json().catch(() => ({}));
         if (promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
         setReviewStatus("promoted");
+        setReviewMsgTone("success");
         setReviewMsg(`已成功沉淀至 FDC 案例记忆（${data.chunk_id || data.title || "OK"}），可在「知识与案例」中心管理。`);
       } else {
         const msg = await readHttpError(resp);
         if (promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
+        setReviewMsgTone("error");
         setReviewMsg(`沉淀未通过：${msg}`);
       }
     } catch (e) {
       if (e?.name === "AbortError" || promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
+      setReviewMsgTone("error");
       setReviewMsg(`沉淀请求异常：${e.message}`);
     } finally {
       if (promoteAbortRef.current === ctrl) promoteAbortRef.current = null;
@@ -1572,7 +1583,20 @@ export default function FdcWorkbenchView({
                       {promoteBusy ? "沉淀中..." : "沉淀案例"}
                     </button>
                   </div>
-                  {reviewMsg && <div className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">{reviewMsg}</div>}
+                  {reviewMsg && (
+                    <div
+                      role={reviewMsgTone === "error" ? "alert" : "status"}
+                      className={`text-xs font-medium ${
+                        reviewMsgTone === "error"
+                          ? "text-rose-600 dark:text-rose-300"
+                          : reviewMsgTone === "info"
+                          ? "text-indigo-700 dark:text-indigo-300"
+                          : "text-emerald-700 dark:text-emerald-300"
+                      }`}
+                    >
+                      {reviewMsg}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

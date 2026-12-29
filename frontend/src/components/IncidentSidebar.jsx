@@ -200,6 +200,12 @@ export default function IncidentSidebar({
     });
   }, [scenarios, blindMode]);
 
+  useEffect(() => {
+    if (!visibleTabs.some((t) => t.id === categoryFilter)) {
+      setCategoryFilter("featured");
+    }
+  }, [visibleTabs, categoryFilter]);
+
   const filteredScenarios = useMemo(() => {
     const list = Array.isArray(scenarios) ? scenarios : [];
     if (categoryFilter === "all") return list;

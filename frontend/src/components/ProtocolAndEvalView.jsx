@@ -1003,7 +1003,13 @@ export default function ProtocolAndEvalView({
           </div>
 
           {activeReplayCheck && (
-            <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-medium">
+            <div
+              className={`text-[10px] font-medium ${
+                activeReplayCheck.ok
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-rose-600 dark:text-rose-300"
+              }`}
+            >
               {activeReplayCheck.ok
                 ? `最近沙箱回放 4/4 通过（${activeReplayCheck.duration_ms} ms · ${formatShortIso(activeReplayCheck.checked_at)}）`
                 : "最近一次沙箱回放校验异常"}

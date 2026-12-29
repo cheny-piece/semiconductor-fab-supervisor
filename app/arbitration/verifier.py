@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
@@ -299,6 +300,12 @@ def build_deterministic_executive_summary(
     p_desc = f"{primary.get('step_id')}/{primary.get('tool_id')}/{primary.get('chamber_id')}"
     secondaries = decision.get("secondary_roots") or []
     falsified = decision.get("falsified_suspects") or []
+    blocking_fdc_degraded = bool(decision.get("fdc_degraded")) or not bool(
+        decision.get("allow_auto_quarantine", True)
+    )
+    partial_fdc_degraded = bool(decision.get("partial_fdc_degraded")) and not blocking_fdc_degraded
+    degraded_chambers = [str(c) for c in (decision.get("degraded_chambers") or []) if str(c).strip()]
+    deg_label = "、".join(degraded_chambers) if degraded_chambers else "竞争刻蚀腔室"
 
     parts: List[str] = [f"批次 {lot_id}（图案：{defect_pattern}）跨 Agent 物理加权仲裁完成（C_joint={c_joint:.2f}）："]
     if conflict_type == "CONFLICT_A_CONFOUNDER" and falsified:
@@ -307,13 +314,35 @@ def build_deterministic_executive_summary(
             f"首轮统计嫌疑 {f0.get('tool_id')}/{f0.get('chamber_id')} 经 FDC 传感器证实平稳正常（max|Z|={f0.get('fdc_max_abs_z')}），"
             f"已施加 P_contradict=0.35 物理证伪排除，避免误停好腔室；二轮下钻锁定真实根因 {p_desc}。"
         )
+        if blocking_fdc_degraded:
+            parts.append(
+                f"但强竞争刻蚀腔室（{deg_label}）FDC 物理探针不可达，已触发安全门禁暂缓自动停腔，仅保留扣留围堵并待人工复核。"
+            )
     elif conflict_type == "CONFLICT_B_SUBTHRESHOLD":
         parts.append(
             f"针对默认阈值漏检冲突，二轮启用无状态降阈（Z=3.5）与波形斜率/PCA 复核，成功捕获 {p_desc} 早期亚阈值物理漂移。"
         )
+        if blocking_fdc_degraded:
+            parts.append(
+                f"但强竞争刻蚀腔室（{deg_label}）FDC 物理探针不可达，已触发安全门禁暂缓自动停腔，仅保留扣留围堵并待人工复核。"
+            )
     elif conflict_type == "CONFLICT_C_COMPOSITE" and secondaries:
         sec_str = "、".join(f"{s.get('step_id')}/{s.get('tool_id')}/{s.get('chamber_id')}" for s in secondaries)
         parts.append(f"复合叠加缺陷已拆分为主根因 {p_desc} 与跨工序次生根因 {sec_str}，执行多源联合围堵。")
+        if blocking_fdc_degraded:
+            parts.append(
+                f"但强竞争刻蚀腔室（{deg_label}）FDC 物理探针不可达，已触发安全门禁暂缓自动停腔并待人工复核。"
+            )
+    elif blocking_fdc_degraded:
+        parts.append(
+            f"YMS 统计与已采集证据指向根因实体 {p_desc}，但强竞争刻蚀腔室（{deg_label}）FDC 物理探针不可达，"
+            f"已触发安全门禁暂缓自动停腔，仅建议先执行扣留围堵并由人工复核确认。"
+        )
+    elif partial_fdc_degraded:
+        parts.append(
+            f"YMS 统计共性与已采集 FDC 物理证据锁定根因实体 {p_desc}"
+            f"（其余非竞争腔室 {deg_label} 探针瞬断，已按局部降级保留主根因保护）。"
+        )
     else:
         parts.append(f"YMS 统计共性与 FDC 物理因果证据高度一致，锁定根因实体 {p_desc}。")
 
@@ -398,6 +427,8 @@ def _build_compact_llm_prompt_json(
         "joint_confidence": decision.get("joint_confidence"),
         "yms_degraded": bool(decision.get("yms_degraded")),
         "fdc_degraded": bool(decision.get("fdc_degraded")),
+        "allow_auto_quarantine": bool(decision.get("allow_auto_quarantine", True)),
+        "degraded_chambers": [str(c) for c in (decision.get("degraded_chambers") or [])[:4]],
         "primary_root": _compact_root_for_prompt(decision.get("primary_root")),
         "secondary_roots": [
             c for c in (_compact_root_for_prompt(r) for r in (decision.get("secondary_roots") or [])[:3]) if c
@@ -539,7 +570,9 @@ async def verify_and_finalize_arbitration(
 
         # Bounded loop: attempt 0 (initial) + at most 1 reflection retry (attempt 1)
         for attempt in range(2):
-            if sqlite_store is not None and not sqlite_store.try_consume_llm_quota(cfg.daily_llm_quota):
+            if sqlite_store is not None and not await asyncio.to_thread(
+                sqlite_store.try_consume_llm_quota, cfg.daily_llm_quota
+            ):
                 break
             try:
                 if llm_callable is not None:
@@ -553,7 +586,7 @@ async def verify_and_finalize_arbitration(
                 token_usage["total_tokens"] = token_usage["prompt_tokens"] + token_usage["completion_tokens"]
                 token_usage["llm_calls"] += 1
                 if sqlite_store is not None and (p_tok or c_tok):
-                    sqlite_store.record_llm_tokens(p_tok, c_tok)
+                    await asyncio.to_thread(sqlite_store.record_llm_tokens, p_tok, c_tok)
 
                 parsed = _parse_llm_json(raw_out)
                 if parsed is None:

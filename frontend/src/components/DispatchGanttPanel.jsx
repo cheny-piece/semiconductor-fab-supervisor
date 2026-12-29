@@ -767,6 +767,20 @@ export default function DispatchGanttPanel({
   const isFinalized = hitlStatus === "approved" || hitlStatus === "rejected";
   const isEscalated = arbStatus === "escalated_human_council";
   const isFastPass = arbStatus === "fast_pass_normal";
+  const isBlockingFdcDegraded =
+    arbStatus === "resolved" &&
+    (Boolean(arbitration?.fdc_degraded) || arbitration?.allow_auto_quarantine === false);
+  const ymsDegraded = Boolean(arbitration?.yms_degraded);
+  const fdcDegraded = Boolean(arbitration?.fdc_degraded);
+  const degradedChambersLabel =
+    Array.isArray(arbitration?.degraded_chambers) && arbitration.degraded_chambers.length > 0
+      ? arbitration.degraded_chambers.join("、")
+      : "竞争刻蚀腔室";
+  const quarantinedChambersList = [
+    displaySchedule?.quarantined_chamber,
+    displaySchedule?.secondary_quarantined_chamber,
+  ].filter(Boolean);
+  const healthyChamberCount = Math.max(1, chambers.length - quarantinedChambersList.length);
   const isScheduleInfeasible = Boolean(
     schedule &&
       (schedule.ok === false || String(schedule.solver_status || "").toUpperCase() === "INFEASIBLE")
@@ -1432,21 +1446,64 @@ export default function DispatchGanttPanel({
 
           {/* RIGHT COLUMN (7/12): B. Future Account (OR-Tools CP-SAT vs Greedy EDD Wide Gantt Comparison) */}
           <div className="xl:col-span-7 flex flex-col gap-2.5 min-w-0 xl:min-h-0 xl:overflow-y-auto pr-0.5">
-            {showZeroFalseStopCard && (
-              <div className="rounded-xl border-2 border-emerald-400 dark:border-emerald-500/60 bg-emerald-50/90 dark:bg-emerald-950/35 p-4 space-y-2 shadow-sm">
-                <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-950 dark:text-emerald-100">
-                  <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>B. 未来账 · 无需停用刻蚀腔室（零误停保护生效）</span>
+            {showZeroFalseStopCard && (() => {
+              const useAmberDegradedCard =
+                isBlockingFdcDegraded || (isEscalated && (ymsDegraded || fdcDegraded));
+              const cardTitle = isBlockingFdcDegraded
+                ? "B. 未来账 · FDC 探针降级保护（暂缓自动停腔）"
+                : isEscalated && (ymsDegraded || fdcDegraded)
+                ? "B. 未来账 · 下游服务离线降级（严禁自动停腔）"
+                : "B. 未来账 · 无需停用刻蚀腔室（零误停保护生效）";
+              const cardBody =
+                arbStatus === "fast_pass_normal"
+                  ? "该批次经 ONNX 0-Token 快路径判定为良率正常且无活跃 FDC 物理告警，直接归档放行，刻蚀集群 6 个腔室维持 100% 正常排产。"
+                  : isBlockingFdcDegraded
+                  ? `虽然统计与已采集证据已锁定主根因，但强竞争刻蚀腔室（${degradedChambersLabel}）的 FDC 物理探针不可达，已触发安全门禁暂缓自动停腔；请先依据左侧 A 区执行扣留围堵，待现场人工核验探针后决定是否停腔。`
+                  : arbStatus === "escalated_human_council"
+                  ? ymsDegraded && fdcDegraded
+                    ? "会诊期间下游 YMS 良率诊断与 FDC 物理探针服务均不可达，已触发安全降级：仅建议执行预防性抽检 Hold，严禁盲目自动停腔，待服务恢复后复核。"
+                    : ymsDegraded
+                    ? "会诊期间下游 YMS 良率诊断服务不可达，已触发安全降级：仅建议执行预防性抽检 Hold，严禁盲目自动停腔，待 YMS 恢复后复核。"
+                    : fdcDegraded
+                    ? "会诊期间下游 FDC 物理探针服务不可达，已触发安全降级：仅建议执行预防性抽检 Hold，严禁盲目自动停腔，待 FDC 恢复后复核。"
+                    : "二轮核查后联合置信度低于 0.65（物理与统计证据不足以唯一定位），触发诚实弃权门禁：仅执行预防性抽检 Hold，严禁自动下发停腔指令，彻底避免盲目停机损失！"
+                  : "多轮交叉仲裁已将真凶锁定于非刻蚀工序（并对刻蚀混杂嫌疑腔室完成 FDC 物理证伪），刻蚀工段 6 腔室无需停机重排，成功挽回关键机台有效产能！";
+              return (
+                <div
+                  className={`rounded-xl border-2 p-4 space-y-2 shadow-sm ${
+                    useAmberDegradedCard
+                      ? "border-amber-400 dark:border-amber-500/60 bg-amber-50/90 dark:bg-amber-950/35"
+                      : "border-emerald-400 dark:border-emerald-500/60 bg-emerald-50/90 dark:bg-emerald-950/35"
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2 text-sm font-extrabold ${
+                      useAmberDegradedCard
+                        ? "text-amber-950 dark:text-amber-100"
+                        : "text-emerald-950 dark:text-emerald-100"
+                    }`}
+                  >
+                    <ShieldCheck
+                      className={`w-5 h-5 shrink-0 ${
+                        useAmberDegradedCard
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-emerald-600 dark:text-emerald-400"
+                      }`}
+                    />
+                    <span>{cardTitle}</span>
+                  </div>
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      useAmberDegradedCard
+                        ? "text-amber-900/90 dark:text-amber-200/90"
+                        : "text-emerald-900/90 dark:text-emerald-200/90"
+                    }`}
+                  >
+                    {cardBody}
+                  </p>
                 </div>
-                <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
-                  {arbStatus === "fast_pass_normal"
-                    ? "该批次经 ONNX 0-Token 快路径判定为良率正常且无活跃 FDC 物理告警，直接归档放行，刻蚀集群 6 个腔室维持 100% 正常排产。"
-                    : arbStatus === "escalated_human_council"
-                    ? "二轮核查后联合置信度低于 0.65（物理与统计证据不足以唯一定位），触发诚实弃权门禁：仅执行预防性抽检 Hold，严禁自动下发停腔指令，彻底避免盲目停机损失！"
-                    : "多轮交叉仲裁已将真凶锁定于非刻蚀工序（并对刻蚀混杂嫌疑腔室完成 FDC 物理证伪），刻蚀工段 6 腔室无需停机重排，成功挽回关键机台有效产能！"}
-                </p>
-              </div>
-            )}
+              );
+            })()}
 
             {needsEtchQuarantine && displaySchedule && (
               <div className="space-y-2.5">
@@ -1534,7 +1591,10 @@ export default function DispatchGanttPanel({
                   <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <div>
                     <strong className="font-extrabold">为什么要改排班？</strong>
-                    坏腔 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{displaySchedule.quarantined_chamber}</span>{" "}
+                    坏腔{" "}
+                    <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                      {quarantinedChambersList.join(" + ")}
+                    </span>{" "}
                     停修 {downHours} 小时期间：
                     {baseQViol > 0 ? (
                       <>
@@ -1546,7 +1606,7 @@ export default function DispatchGanttPanel({
                         ) : (
                           `${baseQViol} 批货`
                         )}
-                        将因等待超时（超 Q-Time）报废；AI 重排将其调度至其余认证好腔，
+                        将因等待超时（超 Q-Time）报废；AI 重排将其调度至其余 {healthyChamberCount} 个认证好腔，
                         <strong className="text-emerald-700 dark:text-emerald-300">
                           抢救回 {rescuedLots} 批（{rescuedWafers} 片）
                         </strong>
@@ -1554,7 +1614,7 @@ export default function DispatchGanttPanel({
                       </>
                     ) : (
                       <>
-                        AI 全局重排将排队批次重新分配到其余 5 个健康认证腔室，加急货少等{" "}
+                        AI 全局重排将排队批次重新分配到其余 {healthyChamberCount} 个健康认证腔室，加急货少等{" "}
                         <strong className="text-emerald-700 dark:text-emerald-300">{hotSavedHours.toFixed(1)}h</strong>
                         ，总加权延误减少{" "}
                         <strong className="text-emerald-700 dark:text-emerald-300">{savedTardinessH.toFixed(1)}h</strong>

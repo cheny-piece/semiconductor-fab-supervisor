@@ -116,16 +116,16 @@ export default function WaferMapCanvas({ waferMap, title, isDark }) {
         </div>
       </div>
 
-      <div className="flex justify-center items-center overflow-auto max-h-[340px] bg-slate-100 dark:bg-slate-950 rounded-lg p-2 border border-slate-200 dark:border-slate-800/80">
+      <div className="flex overflow-auto max-h-[340px] bg-slate-100 dark:bg-slate-950 rounded-lg p-2 border border-slate-200 dark:border-slate-800/80">
         {waferMap && waferMap.length ? (
           <canvas
             ref={canvasRef}
             onMouseMove={handleMouseMove}
             onMouseLeave={() => setHoverInfo(null)}
-            className="cursor-crosshair rounded"
+            className="cursor-crosshair rounded m-auto shrink-0"
           />
         ) : (
-          <div className="h-64 flex items-center justify-center text-xs text-slate-500">
+          <div className="h-64 m-auto flex items-center justify-center text-xs text-slate-500">
             请选择晶圆或上传 CSV 晶圆坐标
           </div>
         )}

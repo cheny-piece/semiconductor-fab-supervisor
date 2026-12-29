@@ -383,7 +383,8 @@ async def _proxy_request(
 
     if actor_role and 200 <= upstream.status_code < 300:
         try:
-            get_sqlite_store(cfg.supervisor_db_path).record_audit_event(
+            await asyncio.to_thread(
+                get_sqlite_store(cfg.supervisor_db_path).record_audit_event,
                 actor_role=actor_role,
                 action=f"bff_{service}_mutation",
                 detail={"method": method, "subpath": normalized, "status_code": upstream.status_code},

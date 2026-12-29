@@ -832,6 +832,8 @@ function ArbitrationDecisionCard({
 
   const ymsDegraded = Boolean(decision.yms_degraded);
   const fdcDegraded = Boolean(decision.fdc_degraded);
+  const isBlockingFdcDegraded =
+    status === "resolved" && (fdcDegraded || decision.allow_auto_quarantine === false);
   const escalatedBadgeLabel =
     ymsDegraded && fdcDegraded
       ? "YMS/FDC 离线降级 · 人工会诊"
@@ -855,6 +857,14 @@ function ArbitrationDecisionCard({
           label: escalatedBadgeLabel,
           borderCls: "border-amber-400 dark:border-amber-500/60",
           headerBg: "bg-amber-50 dark:bg-amber-500/15",
+          badgeCls: "bg-amber-600 text-white",
+          barCls: "bg-amber-500",
+        }
+      : isBlockingFdcDegraded
+      ? {
+          label: "锁定主因 · 探针降级暂缓停腔",
+          borderCls: "border-amber-400 dark:border-amber-500/60",
+          headerBg: "bg-amber-50/90 dark:bg-amber-500/15",
           badgeCls: "bg-amber-600 text-white",
           barCls: "bg-amber-500",
         }
@@ -1022,6 +1032,8 @@ function ArbitrationDecisionCard({
                   ? "高良率无空间缺陷，0-Token 直接放行"
                   : status === "escalated_human_council"
                   ? "低于自动停腔置信度门禁，转人工专家会诊"
+                  : isBlockingFdcDegraded
+                  ? "竞争刻蚀腔 FDC 探针不可达，暂缓自动停腔待人工复核"
                   : "统计、物理与 WAT/PM 多源证据交叉确认"}
               </div>
             </div>
@@ -1699,9 +1711,9 @@ export default function ArbitrationSwimlane({
             <button
               type="button"
               onClick={onGoToActionStage}
-              className="min-h-[34px] sm:min-h-0 px-2.5 py-1.5 sm:py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm transition"
+              className="min-h-[34px] sm:min-h-0 px-2.5 py-1.5 sm:py-0.5 rounded-md border border-emerald-300 dark:border-emerald-500/45 bg-emerald-50/80 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 transition"
             >
-              <span>{hitlStatus === "approved" ? "查看签发回执" : "下一步：止损与签批"}</span>
+              <span>{hitlStatus === "approved" ? "查看签发回执" : "直达止损签批"}</span>
               <ArrowRight className="w-3 h-3" />
             </button>
           )}

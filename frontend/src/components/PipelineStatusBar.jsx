@@ -221,9 +221,24 @@ export default function PipelineStatusBar({
   const lotLabel = activeContext?.lotId || selectedScenario?.lot_id || "选择异常场景";
   const scenTag = activeContext?.scenarioId || selectedScenario?.scenario_id || "";
 
+  const isBlockingFdcDegraded =
+    isResolved && (Boolean(arbitration?.fdc_degraded) || arbitration?.allow_auto_quarantine === false);
+  const ymsDegraded = Boolean(arbitration?.yms_degraded);
+  const fdcDegraded = Boolean(arbitration?.fdc_degraded);
+  const escalatedVerdictShort =
+    ymsDegraded && fdcDegraded
+      ? "YMS/FDC 离线 · 安全降级"
+      : ymsDegraded
+      ? "YMS 离线 · 安全降级"
+      : fdcDegraded
+      ? "FDC 离线 · 安全降级"
+      : "置信度<0.65 · 诚实弃权";
+
   const pastPart = `扣留 ${affectedLots} 批(${affectedWafers}片)${blastRadius?.is_multi_root_merged ? "·双源" : ""}`;
   const futurePart = !hasQuarantineSchedule
-    ? "零误停免停腔"
+    ? isBlockingFdcDegraded
+      ? "探针降级暂缓停腔"
+      : "零误停免停腔"
     : rescuedLots > 0
     ? `救回 ${rescuedWafers}片 · 洗腔 ${baseClean}→${optClean}`
     : `延误 -${Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(0)}% · 洗腔 ${baseClean}→${optClean}`;
@@ -267,7 +282,7 @@ export default function PipelineStatusBar({
         : isFastPass
         ? "0-Token 判定正常"
         : isEscalated
-        ? "置信度<0.65 · 诚实弃权"
+        ? escalatedVerdictShort
         : rootSummaryShort || "等待会诊锁定真凶",
       tone:
         streaming && !arbitration
@@ -692,7 +707,11 @@ export default function PipelineStatusBar({
             <span className="font-mono text-[11px] break-words sm:truncate max-w-full">
               {activeContext?.scenarioId ? `正在核验 ${activeContext.scenarioId}` : "自由探索模式"}
               {activeContext?.lotId ? ` · 批次 ${activeContext.lotId}` : ""}
-              {rootSummaryShort ? ` · 真凶 ${rootSummaryShort}` : activeContext?.chamber ? ` · 腔室 ${activeContext.chamber}` : ""}
+              {activeContext?.matchesIncident !== false && rootSummaryShort
+                ? ` · 真凶 ${rootSummaryShort}`
+                : activeContext?.chamber
+                ? ` · 腔室 ${activeContext.chamber}`
+                : ""}
               {activeContext?.fdcWaferId ? ` · FDC ${activeContext.fdcWaferId}` : ""}
             </span>
           </div>
