@@ -66,6 +66,7 @@ export default function PipelineStatusBar({
   version,
   incidentId,
   approvalReceipt = null,
+  ledgerSummary = null,
   stageMessage,
   streaming,
   authMode = null,
@@ -273,7 +274,18 @@ export default function PipelineStatusBar({
     ? `预防性抽检 ${affectedLots} 批 · 免停腔 · 转人工会诊`
     : `${pastPart} · ${futurePart} · ${hitlPart}`;
 
-  // 3-Step Live Causal Rail (strict 1:1 mapping with welcome / verdict / action focus stages; strictly 1 active step)
+  const ledgerApprovedCount = Number(ledgerSummary?.approved_count ?? 0);
+  const ledgerPendingCount = Number(ledgerSummary?.awaiting_hitl_count ?? 0);
+  const ledgerRescuedWafers = Number(ledgerSummary?.approved_rescued_wafers ?? 0);
+  const ledgerStepValue = isApproved
+    ? `已入账 ${committedOrderId} · 累计签发 ${ledgerApprovedCount} 单 / 救回 ${ledgerRescuedWafers}片`
+    : isRejected
+    ? `已入避坑库 ${pitfallReceiptId} · 累计签发 ${ledgerApprovedCount} 单`
+    : ledgerSummary
+    ? `已签发 ${ledgerApprovedCount} · 待签批 ${ledgerPendingCount} · 累计救回 ${ledgerRescuedWafers}片`
+    : "查看历史处置汇总与复盘台账";
+
+  // 4-Step Live Causal Rail (1:1 mapping with welcome / verdict / action / ledger focus stages)
   const causalSteps = [
     {
       id: "trigger",
@@ -377,6 +389,34 @@ export default function PipelineStatusBar({
           : "bg-indigo-500 animate-pulse",
       activeRing: activeStage === "action",
       disabled: !arbitration,
+    },
+    {
+      id: "ledger",
+      num: "④",
+      title: "闭环台账与复盘",
+      stageTarget: "ledger",
+      completed: isClosed,
+      completedBadge: isApproved ? "已入账" : isRejected ? "已归档" : "",
+      value: ledgerStepValue,
+      tone:
+        activeStage === "ledger"
+          ? isApproved
+            ? "bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 dark:border-emerald-400/70 text-emerald-950 dark:text-emerald-100"
+            : isRejected
+            ? "bg-rose-50 dark:bg-rose-500/20 border-rose-500 dark:border-rose-400/70 text-rose-950 dark:text-rose-100"
+            : "bg-indigo-50/90 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-400 text-indigo-950 dark:text-indigo-100"
+          : isApproved
+          ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100"
+          : isRejected
+          ? "bg-rose-50/60 dark:bg-rose-950/25 border-rose-300 dark:border-rose-500/45 text-rose-950 dark:text-rose-100"
+          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200",
+      dotCls: isApproved
+        ? "bg-emerald-500"
+        : isRejected
+        ? "bg-rose-500"
+        : "bg-indigo-500",
+      activeRing: activeStage === "ledger",
+      disabled: false,
     },
   ];
 
@@ -700,7 +740,7 @@ export default function PipelineStatusBar({
                   type="button"
                   disabled={step.disabled}
                   onClick={() => onStageSelect?.(step.stageTarget)}
-                  className={`flex-1 min-w-[180px] sm:min-w-0 px-3 py-1.5 rounded-lg border text-left transition flex flex-col justify-between gap-0.5 disabled:opacity-55 disabled:cursor-not-allowed ${
+                  className={`flex-1 min-w-[165px] sm:min-w-0 px-2.5 py-1.5 rounded-lg border text-left transition flex flex-col justify-between gap-0.5 disabled:opacity-55 disabled:cursor-not-allowed ${
                     step.tone
                   } ${
                     step.activeRing

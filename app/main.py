@@ -677,7 +677,7 @@ async def list_incidents(
 
     store = get_sqlite_store()
 
-    def _query_incidents() -> tuple[int, list[Dict[str, Any]]]:
+    def _query_incidents() -> tuple[int, list[Dict[str, Any]], Dict[str, Any]]:
         total = store.count_incidents(
             status=norm_status,
             scenario_id=norm_scenario,
@@ -700,12 +700,14 @@ async def list_incidents(
                 is_simulated=is_simulated,
                 q=norm_q,
             )
-        return total, rows
+        ledger = store.get_incidents_ledger_summary()
+        return total, rows, ledger
 
-    total_matched, items = await asyncio.to_thread(_query_incidents)
+    total_matched, items, ledger_summary = await asyncio.to_thread(_query_incidents)
     return {
         "incidents": items,
         "total_matched": total_matched,
+        "ledger_summary": ledger_summary,
         "filters": {
             "status": norm_status,
             "scenario_id": norm_scenario,

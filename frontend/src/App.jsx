@@ -5,6 +5,7 @@ import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
 import IncidentSidebar from "./components/IncidentSidebar.jsx";
 import ArbitrationSwimlane from "./components/ArbitrationSwimlane.jsx";
 import DispatchGanttPanel from "./components/DispatchGanttPanel.jsx";
+import ClosureLedgerPanel from "./components/ClosureLedgerPanel.jsx";
 
 const YmsWorkbenchView = lazy(() => import("./components/YmsWorkbenchView.jsx"));
 const FdcWorkbenchView = lazy(() => import("./components/FdcWorkbenchView.jsx"));
@@ -181,6 +182,8 @@ export default function App() {
   const [historyQuery, setHistoryQuery] = useState("");
   const [filteredIncidents, setFilteredIncidents] = useState(null);
   const [filteredIncidentsTotal, setFilteredIncidentsTotal] = useState(null);
+  const [ledgerSummary, setLedgerSummary] = useState(null);
+  const [justFinalizedIncidentId, setJustFinalizedIncidentId] = useState(null);
   const [historyFilterLoading, setHistoryFilterLoading] = useState(false);
   const [historyFilterError, setHistoryFilterError] = useState("");
   const [refreshingTelemetry, setRefreshingTelemetry] = useState(false);
@@ -325,6 +328,9 @@ export default function App() {
       const list = Array.isArray(data?.incidents) ? data.incidents : [];
       setFilteredIncidents(list);
       setFilteredIncidentsTotal(typeof data?.total_matched === "number" ? data.total_matched : list.length);
+      if (data?.ledger_summary && typeof data.ledger_summary === "object") {
+        setLedgerSummary(data.ledger_summary);
+      }
       setHistoryFilterError("");
     } catch (err) {
       if (err?.name === "AbortError" || historyListSeqRef.current !== seq) return;
@@ -390,6 +396,9 @@ export default function App() {
       if (meshRes) setMesh(meshRes);
       const incList = incRes && Array.isArray(incRes.incidents) ? incRes.incidents : [];
       if (incRes && Array.isArray(incRes.incidents)) setIncidents(incList);
+      if (incRes && incRes.ledger_summary && typeof incRes.ledger_summary === "object") {
+        setLedgerSummary(incRes.ledger_summary);
+      }
       if (obsRes) setObservability(obsRes);
       const { filter: activeFilter, query: activeQuery } = historyFilterStateRef.current;
       if (activeFilter !== "all" || activeQuery) {
@@ -695,6 +704,7 @@ export default function App() {
     clearWipPreview();
     setHitlStatus(null);
     setApprovalReceipt(null);
+    setJustFinalizedIncidentId(null);
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
     setApproveError("");
@@ -973,7 +983,10 @@ export default function App() {
     }
   };
 
-  const handleSelectHistoricalIncident = async (targetIncId, { preserveFeedback = false } = {}) => {
+  const handleSelectHistoricalIncident = async (
+    targetIncId,
+    { preserveFeedback = false, targetStage = "verdict" } = {}
+  ) => {
     if (!targetIncId) return;
     if (streamAbortRef.current) {
       streamAbortRef.current.abort();
@@ -992,7 +1005,8 @@ export default function App() {
 
     setActiveTab("workbench");
     if (!preserveFeedback) {
-      setWorkbenchStage("verdict");
+      setJustFinalizedIncidentId(null);
+      setWorkbenchStage(targetStage || "verdict");
     }
     autoHydratedRef.current = true;
     setErrorMsg("");
@@ -1356,6 +1370,7 @@ export default function App() {
         case_memory_id: body.case_memory_id || null,
         pitfall_id: body.pitfall_id || null,
       });
+      setJustFinalizedIncidentId(targetIncId);
       setPipelineState((prev) => ({
         ...prev,
         currentNode: "hitl_gate",
@@ -1363,6 +1378,9 @@ export default function App() {
         isDone: true,
         hitlStatus: nextStatus,
       }));
+      // Smoothly transition into Stage 4 (Closure Receipt & Operations Ledger) so the operator
+      // sees their finalized order immediately enter the live disposition ledger.
+      setWorkbenchStage("ledger");
       fetchTelemetryAndLists();
     } catch (err) {
       if (
@@ -1607,6 +1625,10 @@ export default function App() {
         setWorkbenchStage("welcome");
         return;
       }
+      if (nextStage === "ledger") {
+        setWorkbenchStage("ledger");
+        return;
+      }
       if (nextStage === "action") {
         if (arbitration || schedule || blastRadius || incidentId) {
           setWorkbenchStage("action");
@@ -1646,6 +1668,7 @@ export default function App() {
         version={version}
         incidentId={incidentId}
         approvalReceipt={approvalReceipt}
+        ledgerSummary={ledgerSummary}
         stageMessage={stageMessage}
         streaming={streaming}
         authMode={health?.auth_mode || null}
@@ -1752,7 +1775,10 @@ export default function App() {
                 )
               }
               activeIncidentId={incidentId}
+              activeStage={workbenchStage}
+              ledgerSummary={ledgerSummary}
               onSelectIncident={handleSelectHistoricalIncident}
+              onOpenLedger={() => handleStageSelect("ledger")}
               onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
               onOpenYms={() => handleSwitchTab("yms")}
               onOpenFdc={() => handleSwitchTab("fdc")}
@@ -1762,9 +1788,47 @@ export default function App() {
             />
           </div>
 
-          {/* Wide Focus Stage: Stage 1 (Welcome) / Stage 2 (Verdict & Proof) / Stage 3 (Action & HITL) */}
+          {/* Wide Focus Stage: Stage 1 (Welcome) / Stage 2 (Verdict & Proof) / Stage 3 (Action & HITL) / Stage 4 (Closure Ledger) */}
           <div className="min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden">
-            {workbenchStage === "action" && (arbitration || schedule || blastRadius) ? (
+            {workbenchStage === "ledger" ? (
+              <ClosureLedgerPanel
+                incidentId={incidentId}
+                version={version}
+                arbitration={arbitration}
+                blastRadius={blastRadius}
+                schedule={schedule}
+                hitlStatus={hitlStatus}
+                approvalReceipt={approvalReceipt}
+                justFinalizedIncidentId={justFinalizedIncidentId}
+                incidents={incidents}
+                filteredIncidents={filteredIncidents}
+                filteredIncidentsTotal={filteredIncidentsTotal}
+                ledgerSummary={ledgerSummary}
+                historyFilter={historyFilter}
+                historyQuery={historyQuery}
+                historyFilterLoading={historyFilterLoading}
+                historyFilterError={historyFilterError}
+                onHistoryFilterChange={handleHistoryFilterChange}
+                onHistoryQueryChange={handleHistoryQueryChange}
+                onRetryHistoryFilter={() =>
+                  fetchFilteredHistoryIncidents(
+                    historyFilterStateRef.current.filter,
+                    historyFilterStateRef.current.query
+                  )
+                }
+                onInspectIncident={(incId, stageTarget) =>
+                  handleSelectHistoricalIncident(incId, { targetStage: stageTarget || "verdict" })
+                }
+                onBackToVerdict={() => setWorkbenchStage(arbitration || incidentId ? "verdict" : "welcome")}
+                onBackToAction={() =>
+                  setWorkbenchStage(arbitration || schedule || blastRadius ? "action" : "verdict")
+                }
+                onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
+                nextScenarioId={nextUnhandledScenarioId}
+                onLaunchNextScenario={handleLaunchNextScenario}
+                streaming={streaming}
+              />
+            ) : workbenchStage === "action" && (arbitration || schedule || blastRadius) ? (
               <DispatchGanttPanel
                 incidentId={incidentId}
                 version={version}
@@ -1794,6 +1858,7 @@ export default function App() {
                 approveError={approveError}
                 approverKeyRequired={Boolean(health?.auth_mode?.approver_key_required)}
                 onBackToVerdict={() => setWorkbenchStage("verdict")}
+                onOpenLedger={() => setWorkbenchStage("ledger")}
                 onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
                 nextScenarioId={nextUnhandledScenarioId}
                 onLaunchNextScenario={handleLaunchNextScenario}

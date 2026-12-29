@@ -560,6 +560,7 @@ export default function DispatchGanttPanel({
   approveError,
   approverKeyRequired = false,
   onBackToVerdict,
+  onOpenLedger = null,
   onOpenKnowledge,
   nextScenarioId = "",
   onLaunchNextScenario = null,
@@ -973,14 +974,28 @@ export default function DispatchGanttPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {onOpenKnowledge && (
+              {onOpenLedger && (
                 <button
                   type="button"
-                  onClick={onOpenKnowledge}
+                  onClick={onOpenLedger}
                   className={`min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm transition ${
                     hitlStatus === "approved"
                       ? "bg-emerald-700 hover:bg-emerald-600 dark:hover:bg-emerald-600"
                       : "bg-rose-700 hover:bg-rose-600 dark:hover:bg-rose-600"
+                  }`}
+                >
+                  <span>进入 ④ 闭环台账复盘</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+              {onOpenKnowledge && (
+                <button
+                  type="button"
+                  onClick={onOpenKnowledge}
+                  className={`min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md border text-[11px] font-bold inline-flex items-center gap-1 transition ${
+                    hitlStatus === "approved"
+                      ? "border-emerald-400 dark:border-emerald-500/60 bg-white hover:bg-emerald-100 dark:bg-slate-900 dark:hover:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100"
+                      : "border-rose-400 dark:border-rose-500/60 bg-white hover:bg-rose-100 dark:bg-slate-900 dark:hover:bg-rose-900/40 text-rose-900 dark:text-rose-100"
                   }`}
                 >
                   <span>{hitlStatus === "approved" ? "前往知识与案例核验" : "前往避坑飞轮库复核"}</span>

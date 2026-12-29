@@ -684,6 +684,46 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
+    def get_incidents_ledger_summary(self) -> Dict[str, Any]:
+        """Compute real-time aggregate disposition KPIs across all persisted incidents."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total_incidents,
+                        SUM(CASE WHEN hitl_status = 'approved' THEN 1 ELSE 0 END) AS approved_count,
+                        SUM(CASE WHEN hitl_status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count,
+                        SUM(CASE WHEN status IN ('awaiting_hitl', 'resolved') AND hitl_status NOT IN ('approved', 'rejected') THEN 1 ELSE 0 END) AS awaiting_hitl_count,
+                        SUM(CASE WHEN status = 'fast_pass_normal' THEN 1 ELSE 0 END) AS fast_pass_count,
+                        SUM(CASE WHEN status = 'escalated_human_council' THEN 1 ELSE 0 END) AS escalated_count,
+                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_lot_count') AS INTEGER), 0) ELSE 0 END) AS approved_hold_lots,
+                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_wafer_count') AS INTEGER), 0) ELSE 0 END) AS approved_hold_wafers,
+                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(schedule_json) THEN COALESCE(CAST(json_extract(schedule_json, '$.kpis.q_time_rescued_wafers') AS INTEGER), 0) ELSE 0 END) AS approved_rescued_wafers,
+                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(schedule_json) THEN COALESCE(CAST(json_extract(schedule_json, '$.kpis.q_time_rescued_lots') AS INTEGER), 0) ELSE 0 END) AS approved_rescued_lots
+                    FROM incidents;
+                    """
+                ).fetchone()
+                v_row = conn.execute("SELECT COUNT(*) AS cnt FROM verified_arbitration_cases;").fetchone()
+                p_row = conn.execute("SELECT COUNT(*) AS cnt FROM pitfall_cases;").fetchone()
+                return {
+                    "total_incidents": int((row["total_incidents"] if row else 0) or 0),
+                    "approved_count": int((row["approved_count"] if row else 0) or 0),
+                    "rejected_count": int((row["rejected_count"] if row else 0) or 0),
+                    "awaiting_hitl_count": int((row["awaiting_hitl_count"] if row else 0) or 0),
+                    "fast_pass_count": int((row["fast_pass_count"] if row else 0) or 0),
+                    "escalated_count": int((row["escalated_count"] if row else 0) or 0),
+                    "approved_hold_lots": int((row["approved_hold_lots"] if row else 0) or 0),
+                    "approved_hold_wafers": int((row["approved_hold_wafers"] if row else 0) or 0),
+                    "approved_rescued_wafers": int((row["approved_rescued_wafers"] if row else 0) or 0),
+                    "approved_rescued_lots": int((row["approved_rescued_lots"] if row else 0) or 0),
+                    "verified_cases_count": int((v_row["cnt"] if v_row else 0) or 0),
+                    "pitfall_cases_count": int((p_row["cnt"] if p_row else 0) or 0),
+                }
+            finally:
+                conn.close()
+
     def list_incidents_summary(
         self,
         limit: int = 50,
@@ -693,7 +733,7 @@ class SQLiteSupervisorStore:
         is_simulated: Optional[bool] = None,
         q: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Lightweight sidebar listing avoiding heavy JSON blob deserialization (swimlane/schedule/arbitration)."""
+        """Lightweight sidebar & ledger listing avoiding heavy JSON blob deserialization."""
         where_sql, params = self._build_incident_filter_clause(
             status=status,
             scenario_id=scenario_id,
@@ -710,7 +750,13 @@ class SQLiteSupervisorStore:
                            transport_mode, version, status, hitl_status, conflict_type,
                            reverify_rounds, joint_confidence, quarantined_chamber,
                            wip_scenario_id, detection_source, is_simulated,
-                           constraint_edit_count, latency_ms, trace_id, created_at, updated_at
+                           constraint_edit_count, latency_ms, trace_id, created_at, updated_at,
+                           CASE WHEN json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_lot_count') AS INTEGER), 0) ELSE 0 END AS affected_lot_count,
+                           CASE WHEN json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_wafer_count') AS INTEGER), 0) ELSE 0 END AS affected_wafer_count,
+                           CASE WHEN json_valid(schedule_json) THEN COALESCE(CAST(json_extract(schedule_json, '$.kpis.q_time_rescued_wafers') AS INTEGER), 0) ELSE 0 END AS rescued_wafers,
+                           CASE WHEN json_valid(committed_order_json) THEN json_extract(committed_order_json, '$.order_id') ELSE NULL END AS committed_order_id,
+                           CASE WHEN json_valid(arbitration_json) THEN json_extract(arbitration_json, '$.primary_root.tool_id') ELSE NULL END AS primary_tool_id,
+                           CASE WHEN json_valid(arbitration_json) THEN json_extract(arbitration_json, '$.primary_root.chamber_id') ELSE NULL END AS primary_chamber_id
                     FROM incidents
                     {where_sql}
                     ORDER BY created_at DESC, rowid DESC
@@ -718,36 +764,51 @@ class SQLiteSupervisorStore:
                     """,
                     (*params, safe_limit),
                 ).fetchall()
-                return [
-                    {
-                        "incident_id": r["incident_id"],
-                        "scenario_id": r["scenario_id"],
-                        "lot_id": r["lot_id"],
-                        "wafer_id": r["wafer_id"],
-                        "defect_pattern": r["defect_pattern"],
-                        "transport_mode": r["transport_mode"],
-                        "version": int(r["version"]),
-                        "status": r["status"],
-                        "hitl_status": r["hitl_status"],
-                        "conflict_type": r["conflict_type"],
-                        "reverify_rounds": int(r["reverify_rounds"]),
-                        "joint_confidence": float(r["joint_confidence"]),
-                        "quarantined_chamber": r["quarantined_chamber"],
-                        "wip_scenario_id": str(r["wip_scenario_id"] or "default"),
-                        "detection_source": str(r["detection_source"] or "auto"),
-                        "is_simulated": (
-                            bool(int(r["is_simulated"]))
-                            if r["is_simulated"] is not None
-                            else str(r["scenario_id"] or "").upper().startswith("SIM-")
-                        ),
-                        "constraint_edit_count": int(r["constraint_edit_count"]),
-                        "latency_ms": float(r["latency_ms"]),
-                        "trace_id": r["trace_id"],
-                        "created_at": r["created_at"],
-                        "updated_at": r["updated_at"],
-                    }
-                    for r in rows
-                ]
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    p_tool = str(r["primary_tool_id"] or "").strip()
+                    p_ch = str(r["primary_chamber_id"] or "").strip()
+                    if p_tool and p_ch:
+                        root_label = f"{p_tool}:{p_ch}"
+                    elif p_tool:
+                        root_label = p_tool
+                    else:
+                        root_label = str(r["quarantined_chamber"] or "")
+                    out.append(
+                        {
+                            "incident_id": r["incident_id"],
+                            "scenario_id": r["scenario_id"],
+                            "lot_id": r["lot_id"],
+                            "wafer_id": r["wafer_id"],
+                            "defect_pattern": r["defect_pattern"],
+                            "transport_mode": r["transport_mode"],
+                            "version": int(r["version"]),
+                            "status": r["status"],
+                            "hitl_status": r["hitl_status"],
+                            "conflict_type": r["conflict_type"],
+                            "reverify_rounds": int(r["reverify_rounds"]),
+                            "joint_confidence": float(r["joint_confidence"]),
+                            "quarantined_chamber": r["quarantined_chamber"],
+                            "primary_root_label": root_label,
+                            "affected_lot_count": int(r["affected_lot_count"] or 0),
+                            "affected_wafer_count": int(r["affected_wafer_count"] or 0),
+                            "rescued_wafers": int(r["rescued_wafers"] or 0),
+                            "committed_order_id": str(r["committed_order_id"] or "") or None,
+                            "wip_scenario_id": str(r["wip_scenario_id"] or "default"),
+                            "detection_source": str(r["detection_source"] or "auto"),
+                            "is_simulated": (
+                                bool(int(r["is_simulated"]))
+                                if r["is_simulated"] is not None
+                                else str(r["scenario_id"] or "").upper().startswith("SIM-")
+                            ),
+                            "constraint_edit_count": int(r["constraint_edit_count"]),
+                            "latency_ms": float(r["latency_ms"]),
+                            "trace_id": r["trace_id"],
+                            "created_at": r["created_at"],
+                            "updated_at": r["updated_at"],
+                        }
+                    )
+                return out
             finally:
                 conn.close()
 
