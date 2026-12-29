@@ -854,7 +854,7 @@ export default function FdcWorkbenchView({
         stepTagCls: "bg-sky-600 text-white",
         text: `FDC 5 工具 Agent 正在结合波形与手册推演根因：${stageMsg || "请稍候..."}`,
         ctaLabel: null,
-        onCta: null,
+        ctaAction: null,
       };
     }
     if (!hasAnalysis) {
@@ -869,7 +869,7 @@ export default function FdcWorkbenchView({
         text: `已加载晶圆 ${selectedWafer || "--"}（${healthTxt}${rootLabel ? ` · 疑似上游 ${rootLabel}` : ""}）。下一步：点击「开始 FDC 排障」生成证据链排障单，或上传自有 CSV。`,
         ctaLabel: selectedWafer ? "开始 FDC 排障 ▸" : null,
         ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: () => runSseAnalysis(),
+        ctaAction: selectedWafer ? "start" : null,
       };
     }
     if (reviewStatus === "promoted" || reviewStatus === "confirmed") {
@@ -880,7 +880,7 @@ export default function FdcWorkbenchView({
         text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 排障结论已完成复核。下一步：一键联动总控计算在制爆炸半径与 6 腔室止损重排。`,
         ctaLabel: "联动总控算爆炸半径 ↗",
         ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: handleEscalateCurrentFdc,
+        ctaAction: "escalate",
       };
     }
     return {
@@ -890,9 +890,25 @@ export default function FdcWorkbenchView({
       text: `已完成晶圆 ${analysisResult?.wafer_id || selectedWafer} 排障结论与维修步骤。下一步：在右栏 ③ 提交 EE 复核沉淀案例，或一键联动总控算爆炸半径。`,
       ctaLabel: analysisId ? "定位复核区 ↓" : "联动总控算爆炸半径 ↗",
       ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
-      onCta: analysisId ? () => setReviewSpotlightTick((t) => t + 1) : handleEscalateCurrentFdc,
+      ctaAction: analysisId ? "spotlight_review" : "escalate",
     };
-  }, [streaming, stageMsg, hasAnalysis, selectedWafer, det.health_index, upstreamRoots, reviewStatus, analysisResult?.wafer_id, analysisId, activeContext?.lotId, activeContext?.chamber]);
+  }, [streaming, stageMsg, hasAnalysis, selectedWafer, det.health_index, upstreamRoots, reviewStatus, analysisResult?.wafer_id, analysisId]);
+
+  const handleFdcGuideCta = () => {
+    switch (fdcNextActionGuide.ctaAction) {
+      case "start":
+        runSseAnalysis();
+        break;
+      case "escalate":
+        handleEscalateCurrentFdc();
+        break;
+      case "spotlight_review":
+        setReviewSpotlightTick((t) => t + 1);
+        break;
+      default:
+        break;
+    }
+  };
 
   const fallbackDiagSummary =
     diag?.summary ||
@@ -1030,11 +1046,11 @@ export default function FdcWorkbenchView({
               {fdcNextActionGuide.text}
             </span>
           </div>
-          {fdcNextActionGuide.ctaLabel && fdcNextActionGuide.onCta && (
+          {fdcNextActionGuide.ctaLabel && fdcNextActionGuide.ctaAction && (
             <button
               type="button"
               disabled={streaming}
-              onClick={fdcNextActionGuide.onCta}
+              onClick={handleFdcGuideCta}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition shrink-0 disabled:opacity-50 ${fdcNextActionGuide.ctaCls}`}
             >
               {fdcNextActionGuide.ctaLabel}

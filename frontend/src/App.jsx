@@ -492,7 +492,7 @@ export default function App() {
     const qFrom = (params.get("from") || "").trim().toLowerCase();
     const hasExplicitInboundParams = Boolean(qIncidentId || qScenarioId || qLotId || qWaferId || qFrom);
 
-    fetchTelemetryAndLists("snapshot", false).then((initialIncidents) => {
+    const tryAutoHydrateFeatured = (initialIncidents) => {
       if (hasExplicitInboundParams || autoHydratedRef.current || streamAbortRef.current) return;
       const featuredId = pickFeaturedIncidentForAutoHydrate(initialIncidents);
       if (!featuredId) return;
@@ -518,7 +518,9 @@ export default function App() {
           }
         })
         .catch(() => {});
-    });
+    };
+
+    fetchTelemetryAndLists("snapshot", false).then(tryAutoHydrateFeatured);
 
     if (qIncidentId) {
       autoHydratedRef.current = true;
@@ -550,17 +552,19 @@ export default function App() {
         });
     }
 
+    const scenariosAbortCtrl = new AbortController();
     setScenariosLoading(true);
-    fetch(apiUrl("/api/supervisor/scenarios"))
+    fetch(apiUrl("/api/supervisor/scenarios"), { signal: scenariosAbortCtrl.signal })
       .then((r) => (r.ok ? r.json() : { scenarios: [] }))
       .then((data) => {
+        if (scenariosAbortCtrl.signal.aborted) return;
         const list = Array.isArray(data?.scenarios) ? data.scenarios : [];
         setScenarios(list);
         if (data?.transport_mode === "live" || data?.transport_mode === "snapshot") {
           transportModeRef.current = data.transport_mode;
           setTransportMode(data.transport_mode);
           if (data.transport_mode === "live") {
-            fetchTelemetryAndLists("live", true);
+            fetchTelemetryAndLists("live", true).then(tryAutoHydrateFeatured);
           }
         }
         if (list.length > 0) {
@@ -599,7 +603,12 @@ export default function App() {
         }
       })
       .catch(() => {})
-      .finally(() => setScenariosLoading(false));
+      .finally(() => {
+        if (!scenariosAbortCtrl.signal.aborted) setScenariosLoading(false);
+      });
+    return () => {
+      scenariosAbortCtrl.abort();
+    };
   }, [fetchTelemetryAndLists]);
 
   const stopElapsedTimer = () => {
@@ -689,14 +698,22 @@ export default function App() {
     const incId = rec.incident_id || rec.id || null;
     if (incId) setIncidentId(incId);
     setActiveIncidentScenarioId(String(rec.scenario_id || "").trim());
-    if (rec.version != null) setVersion(rec.version);
-    if (rec.latency_ms != null) setLatencyMs(rec.latency_ms);
-    if (rec.token_usage !== undefined) setTokenUsage(rec.token_usage);
-
     const arb = rec.arbitration || null;
-    if (arb) setArbitration(arb);
-    if (rec.blast_radius !== undefined) setBlastRadius(rec.blast_radius);
-    if (rec.schedule !== undefined) setSchedule(rec.schedule);
+    if (!preserveStreamEvents) {
+      setVersion(rec.version ?? 0);
+      setLatencyMs(rec.latency_ms ?? null);
+      setTokenUsage(rec.token_usage ?? null);
+      setArbitration(arb);
+      setBlastRadius(rec.blast_radius ?? null);
+      setSchedule(rec.schedule ?? null);
+    } else {
+      if (rec.version != null) setVersion(rec.version);
+      if (rec.latency_ms != null) setLatencyMs(rec.latency_ms);
+      if (rec.token_usage !== undefined) setTokenUsage(rec.token_usage);
+      if (arb) setArbitration(arb);
+      if (rec.blast_radius !== undefined) setBlastRadius(rec.blast_radius);
+      if (rec.schedule !== undefined) setSchedule(rec.schedule);
+    }
     setWipScenarioId(rec.wip_scenario_id || rec.schedule?.wip_scenario_id || "default");
     clearWipPreview();
 
@@ -1576,7 +1593,7 @@ export default function App() {
         authPopoverOpenTick={authPopoverOpenTick}
         onReturnToStage={(stg) => handleStageSelect(stg)}
         onEscalateFromContext={(srcTab) => {
-          if (incidentId) {
+          if (activeContext.incidentId) {
             handleStageSelect("verdict");
           } else {
             handleEscalateToSupervisor({

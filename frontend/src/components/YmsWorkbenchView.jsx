@@ -949,7 +949,7 @@ export default function YmsWorkbenchView({
         stepTagCls: "bg-sky-600 text-white",
         text: `YMS 专家正在执行视觉初筛、共性检验与跨系统核验：${stageMsg || "请稍候..."}`,
         ctaLabel: null,
-        onCta: null,
+        ctaAction: null,
       };
     }
     if (!report) {
@@ -961,7 +961,7 @@ export default function YmsWorkbenchView({
         text: `已加载 ${selectedLot || "当前批次"} / ${targetWafer} 晶圆热力图。下一步：点击「开始归因」或下方快捷场景定位嫌疑腔室，也可上传自有 CSV。`,
         ctaLabel: selectedWaferId ? "开始归因 ▸" : null,
         ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: handleStartCurrentYms,
+        ctaAction: selectedWaferId ? "start" : null,
       };
     }
     if (reviewStatus === "fast_pass") {
@@ -972,7 +972,7 @@ export default function YmsWorkbenchView({
         text: "该片晶圆良率正常，ONNX 小模型已毫秒级放行且零 Token 消耗。下一步：可切换「边缘环异常」体验 YMS + FDC 联合归因。",
         ctaLabel: "体验边缘环异常 ▸",
         ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: () => handleQuickDemo(QUICK_DEMOS[0]),
+        ctaAction: "demo_edge_ring",
       };
     }
     if (reviewStatus === "confirmed") {
@@ -983,7 +983,7 @@ export default function YmsWorkbenchView({
         text: `结论已确认并沉淀至 YMS 案例库${topChamberKey ? `（锁定 ${topChamberKey}）` : ""}。下一步：一键送入总控计算全厂爆炸半径与 6 腔室重排。`,
         ctaLabel: "送入总控仲裁排程 ↗",
         ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
-        onCta: handleEscalateCurrentYms,
+        ctaAction: "escalate",
       };
     }
     if (reviewStatus === "rejected") {
@@ -994,7 +994,7 @@ export default function YmsWorkbenchView({
         text: "本次归因已标记驳回并记录偏差原因。下一步：可前往「知识与案例」治理中心核验历史纠偏记录，或切换其他晶圆。",
         ctaLabel: "前往知识与案例中心 ↗",
         ctaCls: "bg-rose-600 hover:bg-rose-500 text-white",
-        onCta: () => onOpenKnowledge?.("yms"),
+        ctaAction: "open_knowledge",
       };
     }
     return {
@@ -1004,9 +1004,31 @@ export default function YmsWorkbenchView({
       text: `已锁定「${report.defect_pattern}」${topChamberKey ? `，首要嫌疑腔室 ${topChamberKey}` : ""}。下一步：核对核心结论后在底部 ③「确认并沉淀案例」，或直接送入总控仲裁排程。`,
       ctaLabel: "定位复核区 ↓",
       ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
-      onCta: () => setReviewSpotlightTick((t) => t + 1),
+      ctaAction: "spotlight_review",
     };
   }, [running, stageMsg, report, reviewStatus, selectedLot, selectedWaferId, topChamberKey]);
+
+  const handleYmsGuideCta = () => {
+    switch (ymsNextActionGuide.ctaAction) {
+      case "start":
+        handleStartCurrentYms();
+        break;
+      case "demo_edge_ring":
+        handleQuickDemo(QUICK_DEMOS[0]);
+        break;
+      case "escalate":
+        handleEscalateCurrentYms();
+        break;
+      case "open_knowledge":
+        onOpenKnowledge?.("yms");
+        break;
+      case "spotlight_review":
+        setReviewSpotlightTick((t) => t + 1);
+        break;
+      default:
+        break;
+    }
+  };
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -1169,11 +1191,11 @@ export default function YmsWorkbenchView({
               {ymsNextActionGuide.text}
             </span>
           </div>
-          {ymsNextActionGuide.ctaLabel && ymsNextActionGuide.onCta && (
+          {ymsNextActionGuide.ctaLabel && ymsNextActionGuide.ctaAction && (
             <button
               type="button"
               disabled={running}
-              onClick={ymsNextActionGuide.onCta}
+              onClick={handleYmsGuideCta}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition shrink-0 disabled:opacity-50 ${ymsNextActionGuide.ctaCls}`}
             >
               {ymsNextActionGuide.ctaLabel}

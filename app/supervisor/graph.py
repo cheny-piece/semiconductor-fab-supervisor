@@ -1104,6 +1104,8 @@ def _retrieve_contextual_ocap_sops(
 ) -> List[Dict[str, Any]]:
     """Retrieve diverse, context-accurate OCAP SOPs (conflict/abstention SOP + physical fault SOPs) without cross-conflict bleed."""
     status = str(scored.get("status") or "")
+    if status == "fast_pass_normal":
+        return []
     c_key = str(conflict_type or "")
     all_conflict_sops = set(_CONFLICT_SOP_ID_MAP.values())
     allowed_conflict_sop = _CONFLICT_SOP_ID_MAP.get(c_key)
@@ -1233,9 +1235,30 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
 
 def _route_after_arbitration(state: SupervisorGraphState) -> str:
     arb = state.get("arbitration") or {}
-    if str(arb.get("status") or "") == "escalated_human_council":
+    status = str(arb.get("status") or "")
+    if status == "fast_pass_normal":
+        return "normal_finish"
+    if status == "escalated_human_council" or not isinstance(arb.get("primary_root"), dict):
         return "escalated"
     return "dispatch_mcp"
+
+
+async def _node_normal_finish(state: SupervisorGraphState) -> Dict[str, Any]:
+    ctx = _get_ctx(state["incident_id"])
+    ctx.emit(
+        "stage",
+        {
+            "node": "fast_pass",
+            "message": "深度复核完成：晶圆良率与物理状态正常，跳过停腔与 OR-Tools 重排直接归档。",
+        },
+    )
+    return {
+        "quarantined_chamber": None,
+        "blast_radius": {"ok": True, "affected_lot_count": 0, "affected_wafer_count": 0, "hold_lots": []},
+        "schedule": {"ok": True, "quarantined_chamber": None, "solver_status": "SKIPPED_FAST_PASS"},
+        "final_status": "fast_pass_normal",
+        "hitl_status": "not_required",
+    }
 
 
 async def _node_escalated(state: SupervisorGraphState) -> Dict[str, Any]:
@@ -1569,6 +1592,7 @@ def get_compiled_supervisor_graph() -> Any:
             builder.add_node("conflict_check", _node_conflict_check)
             builder.add_node("reverify", _node_reverify)
             builder.add_node("arbitration", _node_arbitration)
+            builder.add_node("normal_finish", _node_normal_finish)
             builder.add_node("escalated", _node_escalated)
             builder.add_node("dispatch_mcp", _node_dispatch_mcp)
             builder.add_node("hitl_gate", _node_hitl_gate)
@@ -1590,8 +1614,13 @@ def get_compiled_supervisor_graph() -> Any:
             builder.add_conditional_edges(
                 "arbitration",
                 _route_after_arbitration,
-                {"escalated": "escalated", "dispatch_mcp": "dispatch_mcp"},
+                {
+                    "normal_finish": "normal_finish",
+                    "escalated": "escalated",
+                    "dispatch_mcp": "dispatch_mcp",
+                },
             )
+            builder.add_edge("normal_finish", END)
             builder.add_edge("escalated", END)
             builder.add_edge("dispatch_mcp", "hitl_gate")
             builder.add_edge("hitl_gate", END)

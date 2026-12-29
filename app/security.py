@@ -63,10 +63,28 @@ def detect_prompt_injection(text: Optional[str]) -> List[str]:
     return hits
 
 
+def _secure_str_equal(a: str, b: str) -> bool:
+    """Constant-time string comparison safe for non-ASCII HTTP header values (latin-1/UTF-8)."""
+    return hmac.compare_digest(str(a).encode("utf-8"), str(b).encode("utf-8"))
+
+
 def evaluate_custom_fixtures_safety(custom_fixtures: Any, *, max_nodes: int = 2000) -> Dict[str, Any]:
-    """Recursively scan untrusted custom_fixtures string payloads for indirect prompt/SQL injection."""
+    """Recursively scan untrusted custom_fixtures string payloads for indirect prompt/SQL injection.
+
+    Fails closed when total traversed nodes exceed `max_nodes` so padding payloads cannot bypass scanning.
+    """
     if custom_fixtures is None:
         return {"safe": True, "code": "ok", "injection_flags": [], "field_path": "", "reason": ""}
+
+    def _complexity_blocked(field_path: str) -> Dict[str, Any]:
+        return {
+            "safe": False,
+            "code": "custom_fixtures_too_complex",
+            "violated_rule": "payload_complexity_limit",
+            "injection_flags": [],
+            "field_path": field_path,
+            "reason": f"自定义夹具结构节点数超过安全扫描上限（{max_nodes}），已被服务端确定性护栏拦截。",
+        }
 
     stack: List[tuple[str, Any]] = [("custom_fixtures", custom_fixtures)]
     visited = 0
@@ -97,10 +115,16 @@ def evaluate_custom_fixtures_safety(custom_fixtures: Any, *, max_nodes: int = 20
                         "field_path": f"{path}.{key_str}",
                         "reason": f"自定义夹具键名 {path}.{key_str} 检测到提示词注入或非法数据库指令，已被服务端确定性护栏拦截。",
                     }
+                if visited + len(stack) >= max_nodes:
+                    return _complexity_blocked(f"{path}.{key_str}")
                 stack.append((f"{path}.{key_str}", v))
         elif isinstance(node, (list, tuple)):
             for idx, item in enumerate(node):
+                if visited + len(stack) >= max_nodes:
+                    return _complexity_blocked(f"{path}[{idx}]")
                 stack.append((f"{path}[{idx}]", item))
+    if stack:
+        return _complexity_blocked(stack[-1][0])
     return {"safe": True, "code": "ok", "injection_flags": [], "field_path": "", "reason": ""}
 
 
@@ -213,7 +237,7 @@ def get_auth_mode_info(settings: Optional[Settings] = None) -> Dict[str, Any]:
         cfg.supervisor_admin_key
         and (
             not cfg.supervisor_approver_key
-            or not hmac.compare_digest(cfg.supervisor_admin_key, cfg.supervisor_approver_key)
+            or not _secure_str_equal(cfg.supervisor_admin_key, cfg.supervisor_approver_key)
         )
     )
     return {
@@ -280,7 +304,7 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
                 },
             )
         if cfg.supervisor_admin_key:
-            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_admin_key):
+            if not provided_key or not _secure_str_equal(provided_key, cfg.supervisor_admin_key):
                 raise HTTPException(
                     status_code=403,
                     detail={
@@ -289,7 +313,7 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
                     },
                 )
         elif cfg.supervisor_approver_key:
-            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_approver_key):
+            if not provided_key or not _secure_str_equal(provided_key, cfg.supervisor_approver_key):
                 raise HTTPException(
                     status_code=403,
                     detail={
@@ -325,7 +349,7 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
 
     if role == "admin":
         if cfg.supervisor_admin_key:
-            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_admin_key):
+            if not provided_key or not _secure_str_equal(provided_key, cfg.supervisor_admin_key):
                 raise HTTPException(
                     status_code=403,
                     detail={
@@ -334,7 +358,7 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
                     },
                 )
         elif strict_approver and min_role == "approver":
-            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_approver_key):
+            if not provided_key or not _secure_str_equal(provided_key, cfg.supervisor_approver_key):
                 raise HTTPException(
                     status_code=403,
                     detail={
@@ -345,7 +369,7 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
         return "admin"
 
     if min_role == "approver" and strict_approver:
-        if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_approver_key):
+        if not provided_key or not _secure_str_equal(provided_key, cfg.supervisor_approver_key):
             raise HTTPException(
                 status_code=403,
                 detail={

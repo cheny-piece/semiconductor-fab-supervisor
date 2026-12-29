@@ -733,7 +733,7 @@ export default function PipelineStatusBar({
                 同批切至 YMS 良率台
               </button>
             )}
-            {incidentId ? (
+            {activeContext?.incidentId ? (
               <>
                 <button
                   type="button"
