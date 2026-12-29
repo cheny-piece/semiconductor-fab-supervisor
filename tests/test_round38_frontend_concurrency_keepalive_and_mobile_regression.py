@@ -182,9 +182,14 @@ def test_round38_mobile_390px_popover_and_sidebar_height_contract(api_client: Te
     bar_src = _read_frontend("components/PipelineStatusBar.jsx")
     sidebar_src = _read_frontend("components/IncidentSidebar.jsx")
 
-    # FAB-59: Row 1 is full-width relative anchor; right telemetry group uses sm:relative; both popovers use left-3 right-3 on mobile
-    assert 'className="relative px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2' in bar_src
-    assert 'className="flex flex-wrap items-center gap-1.5 sm:relative" ref={glossaryRef}' in bar_src
+    # FAB-59 + centered nav stability: Row 1 is full-width relative anchor with symmetric xl 3-col grid so switching tabs
+    # never shifts the 5-domain nav horizontally; right telemetry group uses sm:relative; both popovers use left-3 right-3 on mobile
+    assert (
+        'className="relative px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] xl:gap-3'
+        in bar_src
+    )
+    assert "xl:justify-self-center" in bar_src
+    assert 'className="flex flex-wrap items-center justify-end gap-1.5 sm:relative xl:justify-self-end" ref={glossaryRef}' in bar_src
     assert (
         bar_src.count(
             "absolute left-3 right-3 sm:left-auto sm:right-0 top-full mt-2 sm:w-[370px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-5rem)] overflow-y-auto"

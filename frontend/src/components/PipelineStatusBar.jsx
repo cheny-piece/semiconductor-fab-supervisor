@@ -343,8 +343,8 @@ export default function PipelineStatusBar({
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur shrink-0">
       {/* Row 1: Unified Brand + 5-Domain Platform Nav + Telemetry + Glossary + Theme */}
-      <div className="relative px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800/80">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="relative px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] xl:gap-3 border-b border-slate-200/70 dark:border-slate-800/80">
+        <div className="flex items-center gap-2.5 min-w-0 xl:justify-self-start xl:max-w-full">
           {isMountedUnderFab && (
             <a
               href={portalUrl}
@@ -368,15 +368,17 @@ export default function PipelineStatusBar({
               </span>
             </div>
             <div className="hidden sm:flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              <span className="truncate">{subtitleByTab[activeTab] || subtitleByTab.workbench}</span>
+              <span className="truncate" title={subtitleByTab[activeTab] || subtitleByTab.workbench}>
+                {subtitleByTab[activeTab] || subtitleByTab.workbench}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Unified 5-Domain Primary SPA Navigation (Zero Page Reload; horizontal touch rail on 390px) */}
+        {/* Unified 5-Domain Primary SPA Navigation (Zero Page Reload; centered on xl+ to prevent horizontal shift across tabs; horizontal touch rail on 390px) */}
         <nav
           aria-label="Fab AI 统一平台主导航"
-          className="order-3 sm:order-none w-full sm:w-auto flex items-center rounded-lg p-1 sm:p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-1 sm:gap-0.5 overflow-x-auto max-w-full"
+          className="order-3 sm:order-none w-full sm:w-auto xl:justify-self-center flex items-center rounded-lg p-1 sm:p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-1 sm:gap-0.5 overflow-x-auto max-w-full"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -401,7 +403,7 @@ export default function PipelineStatusBar({
         </nav>
 
         {/* Right Telemetry + Lightweight Glossary Popover + Theme */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:relative" ref={glossaryRef}>
+        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:relative xl:justify-self-end" ref={glossaryRef}>
           {/* Effective Memory (cgroup MemoryCurrent aligned on Linux ECS, VmRSS fallback) */}
           <div
             title={memTooltip}
