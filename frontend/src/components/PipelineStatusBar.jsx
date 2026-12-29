@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getPortalUrl } from "../utils/apiBase.js";
+import {
+  AUTH_KEYS_CHANGED_EVENT,
+  getPortalUrl,
+  readAdminApiKey,
+  readApproverApiKey,
+  writeAdminApiKey,
+  writeApproverApiKey,
+} from "../utils/apiBase.js";
 import {
   Activity,
   ArrowLeft,
@@ -10,6 +17,7 @@ import {
   Clock,
   Cpu,
   HelpCircle,
+  KeyRound,
   Layers,
   Lock,
   Moon,
@@ -57,20 +65,51 @@ export default function PipelineStatusBar({
   incidentId,
   stageMessage,
   streaming,
+  authMode = null,
+  authPopoverOpenTick = 0,
   onEscalateFromContext,
   onReturnToStage,
 }) {
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [authKeyOpen, setAuthKeyOpen] = useState(false);
+  const [approverKeyVal, setApproverKeyVal] = useState(() => readApproverApiKey());
+  const [adminKeyVal, setAdminKeyVal] = useState(() => readAdminApiKey());
   const glossaryRef = useRef(null);
 
+  const approverKeyRequired = Boolean(authMode?.approver_key_required);
+  const adminKeyRequired = Boolean(authMode?.admin_key_required);
+  const controlledAuthActive = approverKeyRequired || adminKeyRequired;
+  const sessionKeyReady =
+    (!approverKeyRequired || Boolean(approverKeyVal || adminKeyVal)) &&
+    (!adminKeyRequired || Boolean(adminKeyVal || approverKeyVal));
+
   useEffect(() => {
-    if (!glossaryOpen) return;
+    const syncKeys = () => {
+      setApproverKeyVal(readApproverApiKey());
+      setAdminKeyVal(readAdminApiKey());
+    };
+    window.addEventListener(AUTH_KEYS_CHANGED_EVENT, syncKeys);
+    return () => window.removeEventListener(AUTH_KEYS_CHANGED_EVENT, syncKeys);
+  }, []);
+
+  useEffect(() => {
+    if (!authPopoverOpenTick || !controlledAuthActive) return;
+    setGlossaryOpen(false);
+    setAuthKeyOpen(true);
+  }, [authPopoverOpenTick, controlledAuthActive]);
+
+  useEffect(() => {
+    if (!glossaryOpen && !authKeyOpen) return;
     const onKeyDown = (e) => {
-      if (e.key === "Escape") setGlossaryOpen(false);
+      if (e.key === "Escape") {
+        setGlossaryOpen(false);
+        setAuthKeyOpen(false);
+      }
     };
     const onPointerDown = (e) => {
       if (glossaryRef.current && !glossaryRef.current.contains(e.target)) {
         setGlossaryOpen(false);
+        setAuthKeyOpen(false);
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -79,7 +118,7 @@ export default function PipelineStatusBar({
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onPointerDown);
     };
-  }, [glossaryOpen]);
+  }, [glossaryOpen, authKeyOpen]);
 
   const {
     hasConflict = false,
@@ -391,10 +430,121 @@ export default function PipelineStatusBar({
             <span>{version != null ? `v${version}` : "v0"}</span>
           </div>
 
+          {/* Controlled-Mode Five-Domain Shared Session Auth Key Entry (Hidden in Open Demo) */}
+          {controlledAuthActive && (
+            <button
+              type="button"
+              onClick={() => {
+                setGlossaryOpen(false);
+                setAuthKeyOpen((v) => !v);
+              }}
+              aria-expanded={authKeyOpen}
+              title="配置当前浏览器会话的审批 / 管理员密钥（五域共享，仅存 sessionStorage）"
+              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                authKeyOpen
+                  ? "border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
+                  : sessionKeyReady
+                  ? "border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20"
+                  : "border-amber-300 dark:border-amber-500/45 bg-amber-50/85 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/25"
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">{sessionKeyReady ? "会话密钥已就绪" : "录入会话密钥"}</span>
+            </button>
+          )}
+
+          {controlledAuthActive && authKeyOpen && (
+            <div
+              role="dialog"
+              aria-label="五域共享受控会话密钥配置"
+              className="absolute right-0 top-full mt-2 w-[320px] sm:w-[370px] max-w-[92vw] rounded-xl border border-amber-300 dark:border-amber-500/50 bg-white dark:bg-slate-900 shadow-xl p-3.5 space-y-2.5 z-50 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  受控会话密钥（五域共享）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAuthKeyOpen(false)}
+                  aria-label="关闭会话密钥面板"
+                  className="p-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                当前服务已开启受控密钥模式，所有写操作（HITL 签批、YMS/FDC 复核与案例治理、FDC 阈值保存）均需携带有效 <code className="font-mono">X-API-Key</code>。密钥仅存于当前标签页 <code className="font-mono">sessionStorage</code>，关闭标签即自动清除。
+              </p>
+              {approverKeyRequired && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                    审批会话密钥（Approver X-API-Key）
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={approverKeyVal}
+                    onChange={(e) => {
+                      setApproverKeyVal(e.target.value);
+                      writeApproverApiKey(e.target.value);
+                    }}
+                    placeholder="用于 HITL 签批、排程追改、案例治理与仿真注入"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-900 dark:text-slate-100"
+                  />
+                </label>
+              )}
+              {adminKeyRequired && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                    管理员会话密钥（Admin X-API-Key）
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={adminKeyVal}
+                    onChange={(e) => {
+                      setAdminKeyVal(e.target.value);
+                      writeAdminApiKey(e.target.value);
+                    }}
+                    placeholder={
+                      approverKeyRequired
+                        ? "用于 FDC 阈值保存等管理写操作（未单配时自动复用审批密钥）"
+                        : "用于 FDC 阈值保存等受控管理写操作"
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-900 dark:text-slate-100"
+                  />
+                </label>
+              )}
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {sessionKeyReady ? "当前会话密钥已就绪，可直接执行五域写操作" : "尚未录入必填会话密钥，写请求将返回 403"}
+                </span>
+                {(approverKeyVal || adminKeyVal) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApproverKeyVal("");
+                      setAdminKeyVal("");
+                      writeApproverApiKey("");
+                      writeAdminApiKey("");
+                    }}
+                    className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    清空密钥
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Lightweight Glossary & Data Transparency Popover Trigger */}
           <button
             type="button"
-            onClick={() => setGlossaryOpen((v) => !v)}
+            onClick={() => {
+              setAuthKeyOpen(false);
+              setGlossaryOpen((v) => !v);
+            }}
             aria-expanded={glossaryOpen}
             title="术语大白话速查与数据来源透明说明"
             className={`px-2 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition ${

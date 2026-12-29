@@ -239,6 +239,7 @@ export default function App() {
   const [approveBusy, setApproveBusy] = useState(false);
   const [approveError, setApproveError] = useState("");
   const [hitlSpotlightTick, setHitlSpotlightTick] = useState(0);
+  const [authPopoverOpenTick, setAuthPopoverOpenTick] = useState(0);
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [simGrade, setSimGrade] = useState(null);
   const [simGradeError, setSimGradeError] = useState("");
@@ -1474,6 +1475,8 @@ export default function App() {
         incidentId={incidentId}
         stageMessage={stageMessage}
         streaming={streaming}
+        authMode={health?.auth_mode || null}
+        authPopoverOpenTick={authPopoverOpenTick}
         onReturnToStage={(stg) => handleStageSelect(stg)}
         onEscalateFromContext={(srcTab) => {
           if (incidentId) {
@@ -1696,6 +1699,8 @@ export default function App() {
             <UnifiedKnowledgeCenter
               active={activeTab === "knowledge"}
               initialSubTab={knowledgeSubTab}
+              authMode={health?.auth_mode || null}
+              onOpenAuthKeyPopover={() => setAuthPopoverOpenTick((t) => t + 1)}
               onNavigateTab={handleSwitchTab}
               onOpenYmsAnalysis={(aid) => {
                 setYmsReplayAnalysisId(aid);

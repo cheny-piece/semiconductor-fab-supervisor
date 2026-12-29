@@ -1,6 +1,18 @@
 const SHARED_THEME_KEY = "fab-platform-theme";
 const LEGACY_FAB_THEME_KEY = "fab-supervisor-theme";
 const APPROVER_API_KEY_STORAGE = "fab-supervisor-approver-key";
+const ADMIN_API_KEY_STORAGE = "fab-supervisor-admin-key";
+
+export const AUTH_KEYS_CHANGED_EVENT = "fab-auth-keys-changed";
+
+function notifyAuthKeysChanged() {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new Event(AUTH_KEYS_CHANGED_EVENT));
+  } catch {
+    // ignore event errors in restricted environments
+  }
+}
 
 export function readApproverApiKey() {
   if (typeof window === "undefined") return "";
@@ -17,6 +29,28 @@ export function writeApproverApiKey(rawKey) {
     const cleaned = String(rawKey || "").trim();
     if (cleaned) window.sessionStorage?.setItem(APPROVER_API_KEY_STORAGE, cleaned);
     else window.sessionStorage?.removeItem(APPROVER_API_KEY_STORAGE);
+    notifyAuthKeysChanged();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readAdminApiKey() {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.sessionStorage?.getItem(ADMIN_API_KEY_STORAGE) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function writeAdminApiKey(rawKey) {
+  if (typeof window === "undefined") return;
+  try {
+    const cleaned = String(rawKey || "").trim();
+    if (cleaned) window.sessionStorage?.setItem(ADMIN_API_KEY_STORAGE, cleaned);
+    else window.sessionStorage?.removeItem(ADMIN_API_KEY_STORAGE);
+    notifyAuthKeysChanged();
   } catch {
     // ignore storage errors
   }
@@ -24,12 +58,27 @@ export function writeApproverApiKey(rawKey) {
 
 export function buildApproverHeaders(extraHeaders = {}) {
   const headers = { ...extraHeaders };
-  if (!headers["X-Role"] && !headers["x-role"]) {
-    headers["X-Role"] = "approver";
+  const approverKey = readApproverApiKey();
+  const adminKey = readAdminApiKey();
+  const hasExplicitRole = Boolean(headers["X-Role"] || headers["x-role"]);
+  if (!hasExplicitRole) {
+    headers["X-Role"] = !approverKey && adminKey ? "admin" : "approver";
   }
-  const key = readApproverApiKey();
-  if (key && !headers["X-API-Key"] && !headers["x-api-key"]) {
-    headers["X-API-Key"] = key;
+  const effectiveKey = approverKey || adminKey;
+  if (effectiveKey && !headers["X-API-Key"] && !headers["x-api-key"]) {
+    headers["X-API-Key"] = effectiveKey;
+  }
+  return headers;
+}
+
+export function buildAdminHeaders(extraHeaders = {}) {
+  const headers = { ...extraHeaders };
+  if (!headers["X-Role"] && !headers["x-role"]) {
+    headers["X-Role"] = "admin";
+  }
+  const effectiveKey = readAdminApiKey() || readApproverApiKey();
+  if (effectiveKey && !headers["X-API-Key"] && !headers["x-api-key"]) {
+    headers["X-API-Key"] = effectiveKey;
   }
   return headers;
 }

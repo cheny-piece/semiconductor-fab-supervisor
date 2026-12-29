@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { apiUrl, readApproverApiKey, writeApproverApiKey } from "../utils/apiBase.js";
+import { AUTH_KEYS_CHANGED_EVENT, apiUrl, readApproverApiKey, writeApproverApiKey } from "../utils/apiBase.js";
 import {
   AlertOctagon,
   ArrowLeft,
@@ -553,6 +553,12 @@ export default function DispatchGanttPanel({
   const [reviewerNote, setReviewerNote] = useState("");
   const [approverKeyInput, setApproverKeyInput] = useState(() => readApproverApiKey());
   const [showRejectPanel, setShowRejectPanel] = useState(false);
+
+  useEffect(() => {
+    const syncKey = () => setApproverKeyInput(readApproverApiKey());
+    window.addEventListener(AUTH_KEYS_CHANGED_EVENT, syncKey);
+    return () => window.removeEventListener(AUTH_KEYS_CHANGED_EVENT, syncKey);
+  }, []);
   const [rejectCategory, setRejectCategory] = useState("wrong_arbitration");
   const [blastSourceFilter, setBlastSourceFilter] = useState("all");
   const [spotlightActive, setSpotlightActive] = useState(false);

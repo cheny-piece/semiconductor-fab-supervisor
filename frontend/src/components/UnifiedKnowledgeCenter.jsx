@@ -17,7 +17,16 @@ import {
   ShieldCheck,
   Waves,
 } from "lucide-react";
-import { apiUrl, buildApproverHeaders, fdcApiUrl, ymsApiUrl } from "../utils/apiBase.js";
+import {
+  AUTH_KEYS_CHANGED_EVENT,
+  apiUrl,
+  buildAdminHeaders,
+  buildApproverHeaders,
+  fdcApiUrl,
+  readAdminApiKey,
+  readApproverApiKey,
+  ymsApiUrl,
+} from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 
 const OCAP_QUICK_TAGS = [
@@ -119,10 +128,24 @@ function formatShortTime(ts) {
 export default function UnifiedKnowledgeCenter({
   active,
   initialSubTab = "supervisor",
+  authMode = null,
+  onOpenAuthKeyPopover = null,
   onOpenYmsAnalysis,
   onNavigateTab,
 }) {
   const [subTab, setSubTab] = useState(initialSubTab || "supervisor");
+  const [hasAdminOrApproverKey, setHasAdminOrApproverKey] = useState(() =>
+    Boolean(readAdminApiKey() || readApproverApiKey())
+  );
+  const adminKeyRequired = Boolean(authMode?.admin_key_required);
+
+  useEffect(() => {
+    const syncKeyPresence = () => {
+      setHasAdminOrApproverKey(Boolean(readAdminApiKey() || readApproverApiKey()));
+    };
+    window.addEventListener(AUTH_KEYS_CHANGED_EVENT, syncKeyPresence);
+    return () => window.removeEventListener(AUTH_KEYS_CHANGED_EVENT, syncKeyPresence);
+  }, []);
 
   // --- Supervisor OCAP & Memory Flywheel ---
   const [ocapQuery, setOcapQuery] = useState("");
@@ -464,9 +487,12 @@ export default function UnifiedKnowledgeCenter({
         ? { ref_window: 12, z_threshold: 6.5, l2_threshold: 3.5, top3_threshold: 3.8 }
         : { ref_window: 12, z_threshold: 5.5, l2_threshold: 3.0, top3_threshold: 3.2 };
     try {
+      const fdcSettingsHeaders = adminKeyRequired
+        ? buildAdminHeaders({ "Content-Type": "application/json" })
+        : buildApproverHeaders({ "Content-Type": "application/json" });
       const r = await fetch(fdcApiUrl("api/settings"), {
         method: "PUT",
-        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
+        headers: fdcSettingsHeaders,
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
@@ -1253,6 +1279,24 @@ export default function UnifiedKnowledgeCenter({
                   <div className="p-2 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                     Top3 RMS: <span className="font-bold">{fdcSettings.top3_threshold}</span>
                   </div>
+                </div>
+              )}
+              {adminKeyRequired && (
+                <div className="p-2 rounded-lg border border-amber-300/80 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {hasAdminOrApproverKey
+                      ? "受控模式：将携带管理员会话密钥保存 FDC 阈值。"
+                      : "受控模式：保存 FDC 阈值需先录入管理员会话密钥（X-API-Key）。"}
+                  </span>
+                  {onOpenAuthKeyPopover && (
+                    <button
+                      type="button"
+                      onClick={onOpenAuthKeyPopover}
+                      className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold shrink-0 transition"
+                    >
+                      {hasAdminOrApproverKey ? "切换密钥" : "录入会话密钥"}
+                    </button>
+                  )}
                 </div>
               )}
               <div className="flex gap-2">

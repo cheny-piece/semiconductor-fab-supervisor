@@ -16,7 +16,13 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import { apiUrl, buildApproverHeaders, readApproverApiKey, writeApproverApiKey } from "../utils/apiBase.js";
+import {
+  AUTH_KEYS_CHANGED_EVENT,
+  apiUrl,
+  buildApproverHeaders,
+  readApproverApiKey,
+  writeApproverApiKey,
+} from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 
 const DEFAULT_CHAMBERS = [
@@ -61,6 +67,12 @@ export default function SimInjectorModal({
   const [result, setResult] = useState(null);
   const [resetInfo, setResetInfo] = useState("");
   const [approverKeyInput, setApproverKeyInput] = useState(() => readApproverApiKey());
+
+  useEffect(() => {
+    const syncKey = () => setApproverKeyInput(readApproverApiKey());
+    window.addEventListener(AUTH_KEYS_CHANGED_EVENT, syncKey);
+    return () => window.removeEventListener(AUTH_KEYS_CHANGED_EVENT, syncKey);
+  }, []);
 
   const tplAbortRef = useRef(null);
   const injectAbortRef = useRef(null);
