@@ -1240,13 +1240,17 @@ def _route_after_arbitration(state: SupervisorGraphState) -> str:
 async def _node_escalated(state: SupervisorGraphState) -> Dict[str, Any]:
     ctx = _get_ctx(state["incident_id"])
     arb = state.get("arbitration") or {}
-    degraded = bool(arb.get("fdc_degraded"))
+    yms_degraded = bool(arb.get("yms_degraded"))
+    fdc_degraded = bool(arb.get("fdc_degraded"))
 
-    msg = (
-        "FDC 物理探针不可达：已降级为保守抽检模式（仅建议预防性 Hold Lot，严禁自动停腔）。"
-        if degraded
-        else "联合后验置信度低于 0.65：系统诚实弃权并升级人工专家会诊（禁止自动停腔）。"
-    )
+    if yms_degraded and fdc_degraded:
+        msg = "下游 YMS 良率诊断与 FDC 物理探针服务均不可达：已降级为保守抽检模式（仅建议预防性 Hold Lot，严禁自动停腔）。"
+    elif yms_degraded:
+        msg = "YMS 良率诊断服务不可达：已降级为保守抽检模式（仅建议预防性 Hold Lot，严禁自动停腔）。"
+    elif fdc_degraded:
+        msg = "FDC 物理探针不可达：已降级为保守抽检模式（仅建议预防性 Hold Lot，严禁自动停腔）。"
+    else:
+        msg = "联合后验置信度低于 0.65：系统诚实弃权并升级人工专家会诊（禁止自动停腔）。"
     ctx.emit("stage", {"node": "escalated", "message": msg})
 
     # Compute read-only preventive sampling Hold suggestion if a suspected tool exists, NEVER quarantining any chamber
@@ -1299,10 +1303,14 @@ async def _node_escalated(state: SupervisorGraphState) -> Dict[str, Any]:
 
 
 def _select_etch_quarantine_chamber(decision: Dict[str, Any]) -> Optional[str]:
-    """Select an ETCH_MAIN chamber to quarantine ONLY if a locked non-falsified Etch root cause is confirmed."""
+    """Select an Etch chamber to quarantine ONLY if a locked non-falsified Etch root cause is confirmed."""
     if str(decision.get("status") or "") != "resolved":
         return None
-    if bool(decision.get("fdc_degraded")) or not bool(decision.get("allow_auto_quarantine", True)):
+    if (
+        bool(decision.get("yms_degraded"))
+        or bool(decision.get("fdc_degraded"))
+        or not bool(decision.get("allow_auto_quarantine", True))
+    ):
         return None
 
     falsified_keys = {
@@ -1322,7 +1330,12 @@ def _select_etch_quarantine_chamber(decision: Dict[str, Any]) -> Optional[str]:
         chamber_id = str(root.get("chamber_id") or "").upper()
         ch_key = f"{tool_id}:{chamber_id}"
         conf = float(root.get("joint_confidence") or decision.get("joint_confidence") or 0.0)
-        if step_id == "ETCH_MAIN" and ch_key in VALID_ETCH_CHAMBERS and ch_key not in falsified_keys and conf >= 0.65:
+        if (
+            is_etch_entity(step_id, tool_id)
+            and ch_key in VALID_ETCH_CHAMBERS
+            and ch_key not in falsified_keys
+            and conf >= 0.65
+        ):
             return ch_key
 
     # Non-etch culprit (e.g. CMP-01:PLATEN-2, CVD-02:CH-A, LITHO): NEVER quarantine any etch chamber!

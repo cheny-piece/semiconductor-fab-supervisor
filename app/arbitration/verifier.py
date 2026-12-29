@@ -269,7 +269,19 @@ def build_deterministic_executive_summary(
         )
 
     if status == "escalated_human_council":
-        if decision.get("fdc_degraded"):
+        yms_deg = bool(decision.get("yms_degraded"))
+        fdc_deg = bool(decision.get("fdc_degraded"))
+        if yms_deg and fdc_deg:
+            return _finalize(
+                f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 YMS 良率诊断与 FDC 物理探针服务均不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
+                f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
+            )
+        if yms_deg:
+            return _finalize(
+                f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 YMS 良率诊断服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
+                f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
+            )
+        if fdc_deg:
             return _finalize(
                 f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 FDC 物理探针服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
                 f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
@@ -380,6 +392,8 @@ def _build_compact_llm_prompt_json(
         "conflict_type": conflict_type,
         "status": decision.get("status"),
         "joint_confidence": decision.get("joint_confidence"),
+        "yms_degraded": bool(decision.get("yms_degraded")),
+        "fdc_degraded": bool(decision.get("fdc_degraded")),
         "primary_root": _compact_root_for_prompt(decision.get("primary_root")),
         "secondary_roots": [
             c for c in (_compact_root_for_prompt(r) for r in (decision.get("secondary_roots") or [])[:3]) if c
@@ -410,7 +424,7 @@ async def _default_deepseek_call(
     messages: List[Dict[str, str]],
     settings: Settings,
 ) -> Tuple[str, Dict[str, int]]:
-    client = get_shared_http_client(timeout_sec=6.0)
+    client = get_shared_http_client(timeout_sec=6.0, trust_env=True)
     resp = await client.post(
         f"{settings.deepseek_base_url}/chat/completions",
         headers={

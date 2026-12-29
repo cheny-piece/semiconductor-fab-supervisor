@@ -40,6 +40,8 @@ const SUBSYSTEM_LABELS = {
   esc_cooling: "静电卡盘背冷氦气 (ESC Cooling)",
   endpoint: "终点检测光学 (OES Endpoint)",
   non_etch_process: "非刻蚀工序 (Non-Etch)",
+  fdc_service_unreachable: "FDC 探针离线（安全降级）",
+  yms_service_unreachable: "YMS 服务离线（安全降级）",
   none: "全通道平稳",
 };
 
@@ -60,10 +62,16 @@ const ROUTE_LABELS = {
     text: "ONNX+VLM 视觉复核",
     cls: "bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-500/40",
   },
+  degraded_unreachable: {
+    text: "服务不可达降级",
+    cls: "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40",
+  },
 };
 
 const DEFECT_PATTERN_LABELS = {
   none: "正常无缺陷",
+  unknown: "未识别（服务降级）",
+  Unknown: "未识别（服务降级）",
   "Edge-Ring": "Edge-Ring (边缘环状)",
   "Edge-Loc": "Edge-Loc (边缘局部)",
   Scratch: "Scratch (机械划伤)",
@@ -372,7 +380,8 @@ function YmsReportCard({ eventItem, isDark, onJumpToYms }) {
   const round = eventItem.round || 1;
   const suspects = Array.isArray(art.suspects) ? art.suspects : [];
   const evidenceItems = Array.isArray(art.evidence_items) ? art.evidence_items : [];
-  const isNormal = art.status === "normal" || art.defect_pattern === "none";
+  const isUnreachable = art.status === "yms_unreachable" || art.vision_route === "degraded_unreachable";
+  const isNormal = !isUnreachable && (art.status === "normal" || art.defect_pattern === "none");
   const routeMeta = ROUTE_LABELS[art.vision_route] || {
     text: art.vision_route || "A2A 诊断",
     cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
@@ -420,12 +429,14 @@ function YmsReportCard({ eventItem, isDark, onJumpToYms }) {
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
-                isNormal
+                isUnreachable
+                  ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
+                  : isNormal
                   ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40"
                   : "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
               }`}
             >
-              图案: {formatDefectPattern(art.defect_pattern)}
+              {isUnreachable ? "YMS 离线（安全降级）" : `图案: ${formatDefectPattern(art.defect_pattern)}`}
             </span>
             {art.secondary_pattern && (
               <span className="px-2 py-0.5 rounded border text-[11px] font-bold bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40">
@@ -524,29 +535,44 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
   const round = eventItem.round || 1;
   const targetLabel =
     eventItem.target || [art.tool_id, art.chamber_id].filter(Boolean).join(":") || "刻蚀腔室";
-  const isAnomaly = Boolean(art.is_anomaly) || art.status === "anomaly" || art.status === "subthreshold_drift";
+  const rawSub = String(art.primary_subsystem || art.causal_roots?.[0] || "").trim();
+  const normalizedSub = rawSub.toLowerCase();
+  const isUnreachable =
+    art.status === "fdc_unreachable" || normalizedSub === "fdc_service_unreachable";
+  const isAnomaly =
+    !isUnreachable &&
+    (Boolean(art.is_anomaly) || art.status === "anomaly" || art.status === "subthreshold_drift");
   const isSubthreshold =
-    art.status === "subthreshold_drift" ||
-    (art.z_threshold_used != null && Number(art.z_threshold_used) < 5.0);
+    !isUnreachable &&
+    (art.status === "subthreshold_drift" ||
+      (art.z_threshold_used != null && Number(art.z_threshold_used) < 5.0));
   const topSensors = Array.isArray(art.top_sensors) ? art.top_sensors : [];
   const sparklines = Array.isArray(art.sparklines) ? art.sparklines : [];
   const manualHits = Array.isArray(art.manual_hits) ? art.manual_hits : [];
   const evidenceItems = Array.isArray(art.evidence_items) ? art.evidence_items : [];
 
-  const rawSub = String(art.primary_subsystem || art.causal_roots?.[0] || "").trim();
-  const normalizedSub = rawSub.toLowerCase();
   const subLabel =
     SUBSYSTEM_LABELS[rawSub] ||
     SUBSYSTEM_LABELS[normalizedSub] ||
     (normalizedSub && normalizedSub !== "none" && normalizedSub !== "null" ? rawSub : "") ||
-    (isAnomaly ? "射频/等离子体" : "全通道平稳");
+    (isUnreachable ? "FDC 探针离线（安全降级）" : isAnomaly ? "射频/等离子体" : "全通道平稳");
 
   return (
-    <div className="rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-white dark:bg-slate-900 shadow-sm p-3 space-y-2.5">
+    <div
+      className={`rounded-xl border shadow-sm p-3 space-y-2.5 bg-white dark:bg-slate-900 ${
+        isUnreachable
+          ? "border-amber-300 dark:border-amber-500/45"
+          : "border-sky-200/90 dark:border-sky-500/35"
+      }`}
+    >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-600 text-white shrink-0">
+          <span
+            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-white shrink-0 ${
+              isUnreachable ? "bg-amber-600" : "bg-sky-600"
+            }`}
+          >
             R{round} · FDC
           </span>
           <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -557,14 +583,18 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
         <div className="flex items-center gap-1.5 shrink-0">
           <span
             className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-              art.status === "subthreshold_drift"
+              isUnreachable
+                ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
+                : art.status === "subthreshold_drift"
                 ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40"
                 : isAnomaly
                 ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
                 : "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40"
             }`}
           >
-            {art.status === "subthreshold_drift"
+            {isUnreachable
+              ? "探针不可达（安全降级）"
+              : art.status === "subthreshold_drift"
               ? "检出亚阈值漂移"
               : isAnomaly
               ? "物理异常确认"
@@ -609,18 +639,29 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
           <div className="text-[10px] text-slate-500 dark:text-slate-400">峰值 max|Z|</div>
           <div
             className={`font-mono font-bold mt-0.5 ${
-              isAnomaly ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"
+              isUnreachable
+                ? "text-amber-700 dark:text-amber-300"
+                : isAnomaly
+                ? "text-rose-600 dark:text-rose-400"
+                : "text-emerald-600 dark:text-emerald-400"
             }`}
           >
-            {art.max_abs_z != null ? `${Number(art.max_abs_z).toFixed(2)}σ` : "--"}
+            {isUnreachable
+              ? "--（未采集）"
+              : art.max_abs_z != null
+              ? `${Number(art.max_abs_z).toFixed(2)}σ`
+              : "--"}
           </div>
         </div>
 
         <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800">
           <div className="text-[10px] text-slate-500 dark:text-slate-400">PCA T² / SPE</div>
           <div className="font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5 truncate">
-            {art.pca?.t2 != null ? Number(art.pca.t2).toFixed(1) : "--"} /{" "}
-            {art.pca?.spe != null ? Number(art.pca.spe).toFixed(1) : "--"}
+            {isUnreachable
+              ? "-- / --"
+              : `${art.pca?.t2 != null ? Number(art.pca.t2).toFixed(1) : "--"} / ${
+                  art.pca?.spe != null ? Number(art.pca.spe).toFixed(1) : "--"
+                }`}
           </div>
         </div>
 
@@ -789,6 +830,17 @@ function ArbitrationDecisionCard({
   const cJoint = Number(decision.joint_confidence ?? 0);
   const pct = Math.max(0, Math.min(100, Math.round(cJoint * 100)));
 
+  const ymsDegraded = Boolean(decision.yms_degraded);
+  const fdcDegraded = Boolean(decision.fdc_degraded);
+  const escalatedBadgeLabel =
+    ymsDegraded && fdcDegraded
+      ? "YMS/FDC 离线降级 · 人工会诊"
+      : ymsDegraded
+      ? "YMS 离线降级 · 人工会诊"
+      : fdcDegraded
+      ? "FDC 离线降级 · 人工会诊"
+      : "低置信度弃权 · 人工会诊";
+
   const statusConfig =
     status === "fast_pass_normal"
       ? {
@@ -800,7 +852,7 @@ function ArbitrationDecisionCard({
         }
       : status === "escalated_human_council"
       ? {
-          label: "低置信度弃权 · 人工会诊",
+          label: escalatedBadgeLabel,
           borderCls: "border-amber-400 dark:border-amber-500/60",
           headerBg: "bg-amber-50 dark:bg-amber-500/15",
           badgeCls: "bg-amber-600 text-white",
@@ -860,13 +912,53 @@ function ArbitrationDecisionCard({
       <div className="p-3 space-y-2.5">
         {/* Hero Verdict Strip: Culprit + Protected Good Chambers + Confidence */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div className="p-2.5 rounded-lg bg-rose-50/75 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/40 space-y-1">
-            <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
-              <span>首要锁定真凶</span>
+          <div
+            className={`p-2.5 rounded-lg border space-y-1 ${
+              decision.primary_root
+                ? "bg-rose-50/75 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/40"
+                : status === "fast_pass_normal"
+                ? "bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/40"
+                : "bg-amber-50/85 dark:bg-amber-950/35 border-amber-300 dark:border-amber-500/45"
+            }`}
+          >
+            <div
+              className={`flex items-center justify-between gap-1 text-[10px] font-semibold ${
+                decision.primary_root
+                  ? "text-rose-700 dark:text-rose-300"
+                  : status === "fast_pass_normal"
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-amber-800 dark:text-amber-200"
+              }`}
+            >
+              <span>
+                {decision.primary_root
+                  ? "首要锁定真凶"
+                  : status === "fast_pass_normal"
+                  ? "良率核验结果"
+                  : "未锁定唯一真凶（已弃权）"}
+              </span>
               <span className="font-mono font-bold">C_joint {cJoint.toFixed(3)} ({pct}%)</span>
             </div>
-            <div className="font-mono text-xs font-extrabold text-rose-900 dark:text-rose-100 break-all">
-              {decision.primary_root ? formatEntityLabel(decision.primary_root) : "无异常真凶（正常放行）"}
+            <div
+              className={`font-mono text-xs font-extrabold break-all ${
+                decision.primary_root
+                  ? "text-rose-900 dark:text-rose-100"
+                  : status === "fast_pass_normal"
+                  ? "text-emerald-900 dark:text-emerald-100"
+                  : "text-amber-950 dark:text-amber-100"
+              }`}
+            >
+              {decision.primary_root
+                ? formatEntityLabel(decision.primary_root)
+                : status === "fast_pass_normal"
+                ? "无异常真凶（0-Token 正常放行）"
+                : ymsDegraded && fdcDegraded
+                ? "YMS 与 FDC 均不可达（安全降级转人工会诊）"
+                : ymsDegraded
+                ? "YMS 良率服务不可达（安全降级转人工会诊）"
+                : fdcDegraded
+                ? "FDC 物理探针不可达（安全降级转人工会诊）"
+                : "置信度低于 0.65 · 已弃权转人工会诊（零误停）"}
             </div>
             {secondaryRoots.length > 0 && (
               <div className="flex flex-wrap gap-1 pt-0.5">
@@ -1737,8 +1829,21 @@ export default function ArbitrationSwimlane({
                       <WaferSnapshotCanvas snapshot={primaryYmsArtifact.wafer_snapshot} isDark={isDark} />
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 text-xs font-bold">
-                            {formatDefectPattern(primaryYmsArtifact.defect_pattern)}
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-bold ${
+                              primaryYmsArtifact.status === "yms_unreachable" ||
+                              primaryYmsArtifact.vision_route === "degraded_unreachable"
+                                ? "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+                                : primaryYmsArtifact.status === "normal" ||
+                                  primaryYmsArtifact.defect_pattern === "none"
+                                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                : "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
+                            }`}
+                          >
+                            {primaryYmsArtifact.status === "yms_unreachable" ||
+                            primaryYmsArtifact.vision_route === "degraded_unreachable"
+                              ? "YMS 离线（安全降级）"
+                              : formatDefectPattern(primaryYmsArtifact.defect_pattern)}
                           </span>
                           {primaryYmsArtifact.yield_pct != null && (
                             <span className="px-2 py-0.5 rounded bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 font-mono text-xs font-bold">
@@ -1759,13 +1864,42 @@ export default function ArbitrationSwimlane({
                   </div>
                 )}
 
-                {primaryFdcArtifact && (
-                  <div className="rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2">
+                {primaryFdcArtifact && (() => {
+                  const fdcSubRaw = String(primaryFdcArtifact.primary_subsystem || "").trim();
+                  const fdcSubNorm = fdcSubRaw.toLowerCase();
+                  const fdcUnreachable =
+                    primaryFdcArtifact.status === "fdc_unreachable" ||
+                    fdcSubNorm === "fdc_service_unreachable";
+                  const fdcSubLabel =
+                    SUBSYSTEM_LABELS[fdcSubRaw] ||
+                    SUBSYSTEM_LABELS[fdcSubNorm] ||
+                    (fdcUnreachable ? "FDC 探针离线（安全降级）" : fdcSubRaw || "全通道平稳");
+                  return (
+                  <div
+                    className={`rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2 ${
+                      fdcUnreachable
+                        ? "border-amber-300 dark:border-amber-500/45"
+                        : "border-sky-200/90 dark:border-sky-500/35"
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-200 min-w-0">
-                        <Waves className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <div
+                        className={`flex items-center gap-1.5 text-xs font-bold min-w-0 ${
+                          fdcUnreachable
+                            ? "text-amber-800 dark:text-amber-200"
+                            : "text-sky-800 dark:text-sky-200"
+                        }`}
+                      >
+                        <Waves
+                          className={`w-4 h-4 shrink-0 ${
+                            fdcUnreachable
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-sky-600 dark:text-sky-400"
+                          }`}
+                        />
                         <span className="truncate">
-                          FDC 物理波形实证 · <span className="font-mono">{fdcChamberLabel || "主腔室"}</span>
+                          {fdcUnreachable ? "FDC 探针不可达（安全降级）" : "FDC 物理波形实证"} ·{" "}
+                          <span className="font-mono">{fdcChamberLabel || "主腔室"}</span>
                         </span>
                       </div>
                       <button
@@ -1785,15 +1919,23 @@ export default function ArbitrationSwimlane({
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
                       <span
                         className={`px-2 py-0.5 rounded font-bold ${
-                          primaryFdcArtifact.is_anomaly
+                          fdcUnreachable
+                            ? "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+                            : primaryFdcArtifact.is_anomaly
                             ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
                             : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
                         }`}
                       >
-                        峰值 max|Z| = {primaryFdcArtifact.max_abs_z != null ? `${Number(primaryFdcArtifact.max_abs_z).toFixed(2)}σ` : "--"}
+                        {fdcUnreachable
+                          ? "探针离线 · 峰值 max|Z| = --"
+                          : `峰值 max|Z| = ${
+                              primaryFdcArtifact.max_abs_z != null
+                                ? `${Number(primaryFdcArtifact.max_abs_z).toFixed(2)}σ`
+                                : "--"
+                            }`}
                       </span>
                       <span className="text-slate-600 dark:text-slate-400">
-                        子系统：{SUBSYSTEM_LABELS[primaryFdcArtifact.primary_subsystem] || primaryFdcArtifact.primary_subsystem || "全通道平稳"}
+                        子系统：{fdcSubLabel}
                       </span>
                     </div>
                     {fdcSparklines.length > 0 ? (
@@ -1812,7 +1954,8 @@ export default function ArbitrationSwimlane({
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Next-Step Prominent Primary CTA Card (Guides Stage 2 -> Stage 3) */}
                 <div className="rounded-xl border-2 border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/75 dark:bg-emerald-950/30 p-3 space-y-2">

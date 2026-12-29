@@ -629,9 +629,12 @@ export default function DispatchGanttPanel({
   const primaryRootKey = linkedSourceRoots.find((r) => r.role === "primary")?.chamber_key || "";
   const nonEtchSecondaryRoots = useMemo(
     () =>
-      linkedSourceRoots.filter(
-        (r) => r.role === "secondary" && String(r.step_id || "").toUpperCase() !== "ETCH_MAIN"
-      ),
+      linkedSourceRoots.filter((r) => {
+        if (r.role !== "secondary") return false;
+        const step = String(r.step_id || "").toUpperCase();
+        const chKey = String(r.chamber_key || "").toUpperCase();
+        return !step.startsWith("ETCH") && !chKey.startsWith("ETCH");
+      }),
     [linkedSourceRoots]
   );
 

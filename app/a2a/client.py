@@ -867,24 +867,30 @@ class SnapshotReplayTransport(A2ATransport):
 
 
 _LOOP_CLIENTS_LOCK = threading.RLock()
-_LOOP_HTTP_CLIENTS: Dict[int, httpx.AsyncClient] = {}
+_LOOP_HTTP_CLIENTS: Dict[Tuple[int, bool], httpx.AsyncClient] = {}
 
 
-def get_shared_http_client(timeout_sec: float = 5.0) -> httpx.AsyncClient:
-    """Return a shared Keep-Alive httpx.AsyncClient bound safely to the active asyncio event loop."""
+def get_shared_http_client(timeout_sec: float = 5.0, *, trust_env: bool = False) -> httpx.AsyncClient:
+    """Return a shared Keep-Alive httpx.AsyncClient bound safely to the active asyncio event loop.
+
+    Local A2A loopback calls default to ``trust_env=False`` so host HTTP_PROXY/ALL_PROXY cannot
+    hijack ``127.0.0.1:8001/:8002`` traffic; external LLM callers opt into ``trust_env=True`` on a
+    separate client pool.
+    """
     loop = asyncio.get_running_loop()
-    loop_id = id(loop)
+    pool_key = (id(loop), bool(trust_env))
     with _LOOP_CLIENTS_LOCK:
-        client = _LOOP_HTTP_CLIENTS.get(loop_id)
+        client = _LOOP_HTTP_CLIENTS.get(pool_key)
         if client is None or client.is_closed:
             # Prune stale closed entries to avoid leaking descriptors across test loops
-            if len(_LOOP_HTTP_CLIENTS) > 8:
+            if len(_LOOP_HTTP_CLIENTS) > 16:
                 _LOOP_HTTP_CLIENTS.clear()
             client = httpx.AsyncClient(
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
                 timeout=httpx.Timeout(connect=1.2, read=max(1.5, float(timeout_sec)), write=3.0, pool=2.0),
+                trust_env=bool(trust_env),
             )
-            _LOOP_HTTP_CLIENTS[loop_id] = client
+            _LOOP_HTTP_CLIENTS[pool_key] = client
         return client
 
 
@@ -910,10 +916,12 @@ class LiveHttpTransport(A2ATransport):
         settings: Optional[Settings] = None,
         http_client: Optional[httpx.AsyncClient] = None,
         snapshot_catalog: Optional[SnapshotReplayTransport] = None,
+        allow_offline_yms_fallback: bool = False,
     ) -> None:
         self._settings = settings
         self._injected_client = http_client
         self._catalog = snapshot_catalog or SnapshotReplayTransport()
+        self._allow_offline_yms_fallback = bool(allow_offline_yms_fallback)
 
     def _cfg(self) -> Settings:
         return self._settings or get_settings()
@@ -921,7 +929,7 @@ class LiveHttpTransport(A2ATransport):
     def _client(self) -> httpx.AsyncClient:
         if self._injected_client is not None:
             return self._injected_client
-        return get_shared_http_client(timeout_sec=self._cfg().a2a_timeout_sec)
+        return get_shared_http_client(timeout_sec=self._cfg().a2a_timeout_sec, trust_env=False)
 
     def list_scenarios(self) -> List[Dict[str, Any]]:
         return self._catalog.list_scenarios()
@@ -953,8 +961,14 @@ class LiveHttpTransport(A2ATransport):
         if trace_id:
             headers["X-Trace-ID"] = trace_id
         url = f"{base_url}/a2a/tasks/stream"
+        req_timeout = httpx.Timeout(
+            connect=1.2,
+            read=max(1.5, float(self._cfg().a2a_timeout_sec)),
+            write=3.0,
+            pool=2.0,
+        )
         try:
-            resp = await self._client().post(url, json=request.model_dump(), headers=headers)
+            resp = await self._client().post(url, json=request.model_dump(), headers=headers, timeout=req_timeout)
             if resp.status_code >= 400:
                 return [], None, f"http_{resp.status_code}"
 
@@ -994,9 +1008,14 @@ class LiveHttpTransport(A2ATransport):
         if artifact is not None:
             return working, artifact
 
-        # If running offline chaos test where only FDC outage is being tested and :8002 is not started,
-        # use recorded YMS input if available (unless a custom mock client explicitly injected YMS failure).
-        if self._injected_client is None and scenario_id and self.get_scenario(scenario_id) is not None:
+        # Only opt-in offline chaos harnesses may replay recorded YMS snapshots when :8002 is absent;
+        # production Live mode must ALWAYS surface honest yms_unreachable degradation instead of stale snapshots.
+        if (
+            self._allow_offline_yms_fallback
+            and self._injected_client is None
+            and scenario_id
+            and self.get_scenario(scenario_id) is not None
+        ):
             snap_w, snap_art = await self._catalog.run_yms_task(request, scenario_id=scenario_id, trace_id=trace_id)
             snap_art["transport_fallback"] = f"yms_live_offline_fallback ({err})"
             return snap_w, snap_art

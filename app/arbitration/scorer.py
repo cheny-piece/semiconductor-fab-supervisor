@@ -164,19 +164,8 @@ def score_and_arbitrate_candidates(
         return {
             "status": "fast_pass_normal",
             "joint_confidence": 1.0,
+            "yms_degraded": False,
             "fdc_degraded": False,
-            "allow_auto_quarantine": False,
-            "primary_root": None,
-            "secondary_roots": [],
-            "falsified_suspects": [],
-            "score_breakdown": [],
-        }
-
-    if yms_status == "yms_unreachable":
-        return {
-            "status": "escalated_human_council",
-            "joint_confidence": 0.0,
-            "fdc_degraded": True,
             "allow_auto_quarantine": False,
             "primary_root": None,
             "secondary_roots": [],
@@ -186,6 +175,25 @@ def score_and_arbitrate_candidates(
 
     r1_fdc = {str(k).upper(): v for k, v in (fdc_round1 or {}).items()}
     r2_fdc = {str(k).upper(): v for k, v in (fdc_round2 or {}).items()}
+
+    if yms_status == "yms_unreachable":
+        fdc_also_down = any(
+            str((art or {}).get("status") or "") == "fdc_unreachable"
+            for art in (*r1_fdc.values(), *r2_fdc.values())
+        )
+        return {
+            "status": "escalated_human_council",
+            "joint_confidence": 0.0,
+            "yms_degraded": True,
+            "fdc_degraded": fdc_also_down,
+            "partial_fdc_degraded": False,
+            "degraded_chambers": [],
+            "allow_auto_quarantine": False,
+            "primary_root": None,
+            "secondary_roots": [],
+            "falsified_suspects": [],
+            "score_breakdown": [],
+        }
     merged_fdc: Dict[str, Dict[str, Any]] = dict(r1_fdc)
     r2_probe_degraded_chambers: List[str] = []
     for ch_key, r2_art in r2_fdc.items():
@@ -353,6 +361,7 @@ def score_and_arbitrate_candidates(
         return {
             "status": "escalated_human_council",
             "joint_confidence": 0.0,
+            "yms_degraded": False,
             "fdc_degraded": any_fdc_degraded,
             "partial_fdc_degraded": False,
             "degraded_chambers": degraded_chambers,
@@ -370,6 +379,7 @@ def score_and_arbitrate_candidates(
         return {
             "status": "escalated_human_council",
             "joint_confidence": best_conf,
+            "yms_degraded": False,
             "fdc_degraded": any_fdc_degraded,
             "partial_fdc_degraded": False,
             "degraded_chambers": degraded_chambers,
@@ -460,6 +470,7 @@ def score_and_arbitrate_candidates(
     return {
         "status": "resolved",
         "joint_confidence": best_conf,
+        "yms_degraded": False,
         "fdc_degraded": blocking_fdc_degraded,
         "partial_fdc_degraded": partial_fdc_degraded,
         "degraded_chambers": degraded_chambers,
