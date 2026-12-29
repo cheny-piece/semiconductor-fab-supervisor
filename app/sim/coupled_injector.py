@@ -27,6 +27,21 @@ from app.db.sqlite_store import SQLiteSupervisorStore, get_sqlite_store
 
 _SIM_CLIENTS_LOCK = threading.RLock()
 _SIM_LOOP_CLIENTS: Dict[int, Tuple[Any, httpx.AsyncClient]] = {}
+_SIM_SANDBOX_LOCKS: Dict[Tuple[int, str], asyncio.Lock] = {}
+
+
+def _get_sim_sandbox_lock(store: SQLiteSupervisorStore) -> asyncio.Lock:
+    """Return a loop+store-scoped asyncio.Lock serializing sandbox inject/rollback/reset mutations."""
+    loop_id = id(asyncio.get_running_loop())
+    key = (loop_id, str(store.db_path.resolve()))
+    with _SIM_CLIENTS_LOCK:
+        lock = _SIM_SANDBOX_LOCKS.get(key)
+        if lock is None:
+            if len(_SIM_SANDBOX_LOCKS) > 32:
+                _SIM_SANDBOX_LOCKS.clear()
+            lock = asyncio.Lock()
+            _SIM_SANDBOX_LOCKS[key] = lock
+        return lock
 
 SIM_ETCH_DOWNSTREAM_STEPS: Tuple[str, ...] = ("AEI_CD_SEM", "ASH_STRIP", "WET_CLEAN", "CMP_QUEUE")
 SIM_CMP_DOWNSTREAM_STEPS: Tuple[str, ...] = ("POST_CMP_CLEAN", "CP_PROBER", "WAT_TEST", "FINAL_QA")
@@ -63,6 +78,7 @@ async def close_sim_http_clients() -> None:
     with _SIM_CLIENTS_LOCK:
         clients = [client for _, client in _SIM_LOOP_CLIENTS.values()]
         _SIM_LOOP_CLIENTS.clear()
+        _SIM_SANDBOX_LOCKS.clear()
     for client in clients:
         if not getattr(client, "is_closed", False):
             try:
@@ -452,162 +468,165 @@ async def inject_coupled_sim_scenario(
         "seed": eff_seed,
     }
 
-    prior_sim_count = len(st.list_sim_scenarios())
-    client = http_client if http_client is not None else get_sim_http_client()
-    req_timeout = httpx.Timeout(connect=2.5, read=20.0, write=5.0, pool=3.0)
-    yms_injected = False
-    fdc_injected_count = 0
+    sandbox_lock = _get_sim_sandbox_lock(st)
+    async with sandbox_lock:
+        prior_sim_count = len(st.list_sim_scenarios())
+        client = http_client if http_client is not None else get_sim_http_client()
+        req_timeout = httpx.Timeout(connect=2.5, read=20.0, write=5.0, pool=3.0)
+        yms_injected = False
+        fdc_injected_count = 0
 
-    try:
         try:
-            yms_resp = await client.post(
-                f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/inject",
-                json=yms_payload,
-                timeout=req_timeout,
-            )
-        except Exception as exc:
-            raise RuntimeError(f"无法连接 YMS 服务（{cfg.yms_base_url}）：{type(exc).__name__}") from exc
-        if yms_resp.status_code >= 400:
-            raise RuntimeError(f"YMS 沙箱注入失败（HTTP {yms_resp.status_code}）：{yms_resp.text[:240]}")
-        yms_res = yms_resp.json()
-        yms_injected = True
-
-        fdc_wafer_map: Dict[str, str] = {}
-        fdc_provenance_map: Dict[str, Dict[str, Any]] = {}
-        raw_bundle_files: Dict[str, str] = {
-            "yms_trigger_wafer_map.csv": str(yms_res.get("trigger_wafer_csv") or ""),
-            "yms_lot_routing.csv": str(yms_res.get("lot_routing_csv") or ""),
-        }
-        exp_cycle = ("l29", "l31", "l33")
-        for idx, (ch_key, subsys, a_val, z_min, z_max) in enumerate(fdc_targets):
-            if eff_blind:
-                # Neutral blind-box wafer identifier (never reveals confounder/normal vs root fault before grading)
-                fdc_wid = f"sim_{slug}_w{idx + 1}"
-            else:
-                fdc_wid = f"sim_{slug}_{'conf' if subsys == 'normal' else 'root'}{idx if idx else ''}"
-            fdc_payload: Dict[str, Any] = {
-                "wafer_id": fdc_wid,
-                "experiment": exp_cycle[(eff_seed + idx) % len(exp_cycle)],
-                "target_subsystem": subsys,
-                "alpha": a_val,
-                "target_z_min": z_min,
-                "target_z_max": z_max,
-                "seed": eff_seed + idx * 17,
-            }
             try:
-                fdc_resp = await client.post(
-                    f"{cfg.fdc_base_url.rstrip('/')}/api/sim/inject",
-                    json=fdc_payload,
+                yms_resp = await client.post(
+                    f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/inject",
+                    json=yms_payload,
                     timeout=req_timeout,
                 )
             except Exception as exc:
-                raise RuntimeError(f"无法连接 FDC 服务（{cfg.fdc_base_url}）：{type(exc).__name__}") from exc
-            if fdc_resp.status_code >= 400:
-                raise RuntimeError(f"FDC 波形沙箱注入失败（HTTP {fdc_resp.status_code}）：{fdc_resp.text[:240]}")
-            fdc_res = fdc_resp.json()
-            fdc_injected_count += 1
-            fdc_wafer_map[ch_key] = fdc_wid
-            fdc_provenance_map[ch_key] = dict(fdc_res.get("provenance") or {})
-            raw_bundle_files[f"fdc_{fdc_wid}.csv"] = str(fdc_res.get("csv_text") or "")
+                raise RuntimeError(f"无法连接 YMS 服务（{cfg.yms_base_url}）：{type(exc).__name__}") from exc
+            if yms_resp.status_code >= 400:
+                raise RuntimeError(f"YMS 沙箱注入失败（HTTP {yms_resp.status_code}）：{yms_resp.text[:240]}")
+            yms_res = yms_resp.json()
+            yms_injected = True
 
-        mes_trackout_rows = _build_sim_mes_trackout_rows(
-            trigger_lot_id=lot_id,
-            primary_root=primary_root,
-            secondary_root=secondary_root,
-            affected_lot_count=eff_affected,
-            seed=eff_seed,
-        )
-        raw_bundle_files["supervisor_mes_trackout.csv"] = _mes_rows_to_csv(mes_trackout_rows)
+            fdc_wafer_map: Dict[str, str] = {}
+            fdc_provenance_map: Dict[str, Dict[str, Any]] = {}
+            raw_bundle_files: Dict[str, str] = {
+                "yms_trigger_wafer_map.csv": str(yms_res.get("trigger_wafer_csv") or ""),
+                "yms_lot_routing.csv": str(yms_res.get("lot_routing_csv") or ""),
+            }
+            exp_cycle = ("l29", "l31", "l33")
+            for idx, (ch_key, subsys, a_val, z_min, z_max) in enumerate(fdc_targets):
+                if eff_blind:
+                    # Neutral blind-box wafer identifier (never reveals confounder/normal vs root fault before grading)
+                    fdc_wid = f"sim_{slug}_w{idx + 1}"
+                else:
+                    fdc_wid = f"sim_{slug}_{'conf' if subsys == 'normal' else 'root'}{idx if idx else ''}"
+                fdc_payload: Dict[str, Any] = {
+                    "wafer_id": fdc_wid,
+                    "experiment": exp_cycle[(eff_seed + idx) % len(exp_cycle)],
+                    "target_subsystem": subsys,
+                    "alpha": a_val,
+                    "target_z_min": z_min,
+                    "target_z_max": z_max,
+                    "seed": eff_seed + idx * 17,
+                }
+                try:
+                    fdc_resp = await client.post(
+                        f"{cfg.fdc_base_url.rstrip('/')}/api/sim/inject",
+                        json=fdc_payload,
+                        timeout=req_timeout,
+                    )
+                except Exception as exc:
+                    raise RuntimeError(f"无法连接 FDC 服务（{cfg.fdc_base_url}）：{type(exc).__name__}") from exc
+                if fdc_resp.status_code >= 400:
+                    raise RuntimeError(f"FDC 波形沙箱注入失败（HTTP {fdc_resp.status_code}）：{fdc_resp.text[:240]}")
+                fdc_res = fdc_resp.json()
+                fdc_injected_count += 1
+                fdc_wafer_map[ch_key] = fdc_wid
+                fdc_provenance_map[ch_key] = dict(fdc_res.get("provenance") or {})
+                raw_bundle_files[f"fdc_{fdc_wid}.csv"] = str(fdc_res.get("csv_text") or "")
 
-        expected_roots: List[Dict[str, str]] = []
-        if primary_root:
-            expected_roots.append({"step_id": primary_root[0], "tool_id": primary_root[1], "chamber_id": primary_root[2]})
-        if secondary_root:
-            expected_roots.append({"step_id": secondary_root[0], "tool_id": secondary_root[1], "chamber_id": secondary_root[2]})
-
-        expected_quarantine: Optional[str] = None
-        if primary_root and primary_root[0] == "ETCH_MAIN":
-            expected_quarantine = f"{primary_root[1]}:{primary_root[2]}"
-
-        sealed_ground_truth: Dict[str, Any] = {
-            "template_id": tpl["template_id"],
-            "template_label": tpl["label"],
-            "expected_abstain": tpl["template_id"] == "abstain_weak_noise",
-            "expected_roots": expected_roots,
-            "expected_confounder": (
-                {"step_id": confounder_root[0], "tool_id": confounder_root[1], "chamber_id": confounder_root[2]}
-                if confounder_root
-                else None
-            ),
-            "expected_quarantine_chamber": expected_quarantine,
-            "expected_blast_lot_ids": [r["lot_id"] for r in mes_trackout_rows],
-        }
-
-        provenance: Dict[str, Any] = {
-            "sim_id": sim_id,
-            "lot_id": lot_id,
-            "seed": eff_seed,
-            "blind_sealed": eff_blind,
-            "is_random_blind": is_random_blind,
-            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "template_id": tpl["template_id"],
-            "template_label": tpl["label"],
-            "yms_provenance": yms_res.get("provenance") or {},
-            "fdc_provenance": fdc_provenance_map,
-            "smt2020_ledger": {
-                "standard": "SMT2020 (Kopp et al., WSC 2020)",
-                "affected_mes_lots": len(mes_trackout_rows),
-                "default_wip_queue": "20-lot / 6-chamber Qualification + CQT Q-Time",
-            },
-            "references": PUBLIC_DATA_REFERENCES,
-        }
-        raw_bundle_files["provenance.json"] = json.dumps(provenance, ensure_ascii=False, indent=2)
-
-        avg_yld = float(yms_res.get("avg_yield_pct") or 0.0)
-        abn_cnt = int(yms_res.get("abnormal_wafers") or 0)
-        if eff_blind:
-            title = f"待仲裁盲盒单 · {lot_id}"
-            description = (
-                f"CP 良率异常告警（均值 {avg_yld:.1f}%，异常 {abn_cnt} 片）· "
-                "真值已加密封存，待三服务 Live 联合仲裁后自动拆封核验。"
+            mes_trackout_rows = _build_sim_mes_trackout_rows(
+                trigger_lot_id=lot_id,
+                primary_root=primary_root,
+                secondary_root=secondary_root,
+                affected_lot_count=eff_affected,
+                seed=eff_seed,
             )
-        else:
-            target_desc = (
-                f"混杂陷阱（真凶 CMP · 冤大头 {confounder_root[1]}:{confounder_root[2]}）"
-                if confounder_root
-                else f"真凶候选 {primary_root[1]}:{primary_root[2]}" if primary_root else "弱噪声边界反例"
-            )
-            title = f"[实测注入] {tpl['label']}"
-            description = f"种子 #{eff_seed} · {target_desc} · 强制 Live 跨进程联调 YMS(:8002) + FDC(:8001) + OR-Tools。"
+            raw_bundle_files["supervisor_mes_trackout.csv"] = _mes_rows_to_csv(mes_trackout_rows)
 
-        trigger_wafer_id = str(yms_res.get("trigger_wafer_id") or f"{lot_id}-W01")
-        saved = st.save_sim_scenario(
-            sim_id=sim_id,
-            lot_id=lot_id,
-            wafer_id=trigger_wafer_id,
-            template_id=tpl["template_id"],
-            category=str(tpl["category"]),
-            title=title,
-            description=description,
-            fdc_wafer_map=fdc_wafer_map,
-            mes_trackout_rows=mes_trackout_rows,
-            sealed_ground_truth=sealed_ground_truth,
-            provenance=provenance,
-            raw_bundle_files=raw_bundle_files,
-        )
-    except Exception as exc:
-        if yms_injected or fdc_injected_count > 0:
-            comp_note = await _compensate_partial_injection(
-                client=client,
-                cfg=cfg,
+            expected_roots: List[Dict[str, str]] = []
+            if primary_root:
+                expected_roots.append({"step_id": primary_root[0], "tool_id": primary_root[1], "chamber_id": primary_root[2]})
+            if secondary_root:
+                expected_roots.append({"step_id": secondary_root[0], "tool_id": secondary_root[1], "chamber_id": secondary_root[2]})
+
+            expected_quarantine: Optional[str] = None
+            if primary_root and primary_root[0] == "ETCH_MAIN":
+                expected_quarantine = f"{primary_root[1]}:{primary_root[2]}"
+
+            sealed_ground_truth: Dict[str, Any] = {
+                "template_id": tpl["template_id"],
+                "template_label": tpl["label"],
+                "expected_abstain": tpl["template_id"] == "abstain_weak_noise",
+                "expected_roots": expected_roots,
+                "expected_confounder": (
+                    {"step_id": confounder_root[0], "tool_id": confounder_root[1], "chamber_id": confounder_root[2]}
+                    if confounder_root
+                    else None
+                ),
+                "expected_quarantine_chamber": expected_quarantine,
+                "expected_blast_lot_ids": [r["lot_id"] for r in mes_trackout_rows],
+            }
+
+            provenance: Dict[str, Any] = {
+                "sim_id": sim_id,
+                "lot_id": lot_id,
+                "seed": eff_seed,
+                "blind_sealed": eff_blind,
+                "is_random_blind": is_random_blind,
+                "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "template_id": tpl["template_id"],
+                "template_label": tpl["label"],
+                "yms_provenance": yms_res.get("provenance") or {},
+                "fdc_provenance": fdc_provenance_map,
+                "smt2020_ledger": {
+                    "standard": "SMT2020 (Kopp et al., WSC 2020)",
+                    "affected_mes_lots": len(mes_trackout_rows),
+                    "default_wip_queue": "20-lot / 6-chamber Qualification + CQT Q-Time",
+                },
+                "references": PUBLIC_DATA_REFERENCES,
+            }
+            raw_bundle_files["provenance.json"] = json.dumps(provenance, ensure_ascii=False, indent=2)
+
+            avg_yld = float(yms_res.get("avg_yield_pct") or 0.0)
+            abn_cnt = int(yms_res.get("abnormal_wafers") or 0)
+            if eff_blind:
+                title = f"待仲裁盲盒单 · {lot_id}"
+                description = (
+                    f"CP 良率异常告警（均值 {avg_yld:.1f}%，异常 {abn_cnt} 片）· "
+                    "真值已加密封存，待三服务 Live 联合仲裁后自动拆封核验。"
+                )
+            else:
+                target_desc = (
+                    f"混杂陷阱（真凶 CMP · 冤大头 {confounder_root[1]}:{confounder_root[2]}）"
+                    if confounder_root
+                    else f"真凶候选 {primary_root[1]}:{primary_root[2]}" if primary_root else "弱噪声边界反例"
+                )
+                title = f"[实测注入] {tpl['label']}"
+                description = f"种子 #{eff_seed} · {target_desc} · 强制 Live 跨进程联调 YMS(:8002) + FDC(:8001) + OR-Tools。"
+
+            trigger_wafer_id = str(yms_res.get("trigger_wafer_id") or f"{lot_id}-W01")
+            saved = st.save_sim_scenario(
+                sim_id=sim_id,
                 lot_id=lot_id,
-                yms_injected=yms_injected,
-                fdc_injected_count=fdc_injected_count,
-                prior_sim_count=prior_sim_count,
+                wafer_id=trigger_wafer_id,
+                template_id=tpl["template_id"],
+                category=str(tpl["category"]),
+                title=title,
+                description=description,
+                fdc_wafer_map=fdc_wafer_map,
+                mes_trackout_rows=mes_trackout_rows,
+                sealed_ground_truth=sealed_ground_truth,
+                provenance=provenance,
+                raw_bundle_files=raw_bundle_files,
             )
-            if comp_note and isinstance(exc, RuntimeError):
-                raise RuntimeError(f"{exc}{comp_note}") from exc
-        raise
+        except Exception as exc:
+            if yms_injected or fdc_injected_count > 0:
+                eff_prior = max(prior_sim_count, len(st.list_sim_scenarios()))
+                comp_note = await _compensate_partial_injection(
+                    client=client,
+                    cfg=cfg,
+                    lot_id=lot_id,
+                    yms_injected=yms_injected,
+                    fdc_injected_count=fdc_injected_count,
+                    prior_sim_count=eff_prior,
+                )
+                if comp_note and isinstance(exc, RuntimeError):
+                    raise RuntimeError(f"{exc}{comp_note}") from exc
+            raise
 
     first_fdc_chamber, first_fdc_wafer = next(iter(fdc_wafer_map.items()), ("", ""))
     if eff_blind:
@@ -815,48 +834,50 @@ async def reset_all_sim_sandboxes(
 ) -> Dict[str, Any]:
     cfg = settings or get_settings()
     st = store or get_sqlite_store(cfg.supervisor_db_path)
-    client = http_client if http_client is not None else get_sim_http_client()
-    reset_timeout = httpx.Timeout(connect=2.0, read=10.0, write=3.0, pool=2.0)
-    yms_ok = False
-    fdc_ok = False
-    yms_removed = 0
-    fdc_removed = 0
-    warnings_list: List[str] = []
-    try:
-        r_y = await client.delete(
-            f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/reset",
-            timeout=reset_timeout,
-        )
-        if r_y.status_code < 400:
-            yms_ok = True
-            yms_removed = int((r_y.json() or {}).get("removed_lots") or 0)
-        else:
-            warnings_list.append(f"YMS reset HTTP {r_y.status_code}")
-    except Exception as exc:
-        warnings_list.append(f"YMS reset skipped ({type(exc).__name__})")
+    sandbox_lock = _get_sim_sandbox_lock(st)
+    async with sandbox_lock:
+        client = http_client if http_client is not None else get_sim_http_client()
+        reset_timeout = httpx.Timeout(connect=2.0, read=10.0, write=3.0, pool=2.0)
+        yms_ok = False
+        fdc_ok = False
+        yms_removed = 0
+        fdc_removed = 0
+        warnings_list: List[str] = []
+        try:
+            r_y = await client.delete(
+                f"{cfg.yms_base_url.rstrip('/')}/api/yms/sim/reset",
+                timeout=reset_timeout,
+            )
+            if r_y.status_code < 400:
+                yms_ok = True
+                yms_removed = int((r_y.json() or {}).get("removed_lots") or 0)
+            else:
+                warnings_list.append(f"YMS reset HTTP {r_y.status_code}")
+        except Exception as exc:
+            warnings_list.append(f"YMS reset skipped ({type(exc).__name__})")
 
-    try:
-        r_f = await client.delete(
-            f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset",
-            timeout=reset_timeout,
-        )
-        if r_f.status_code < 400:
-            fdc_ok = True
-            fdc_removed = int((r_f.json() or {}).get("removed_wafers") or 0)
-        else:
-            warnings_list.append(f"FDC reset HTTP {r_f.status_code}")
-    except Exception as exc:
-        warnings_list.append(f"FDC reset skipped ({type(exc).__name__})")
+        try:
+            r_f = await client.delete(
+                f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset",
+                timeout=reset_timeout,
+            )
+            if r_f.status_code < 400:
+                fdc_ok = True
+                fdc_removed = int((r_f.json() or {}).get("removed_wafers") or 0)
+            else:
+                warnings_list.append(f"FDC reset HTTP {r_f.status_code}")
+        except Exception as exc:
+            warnings_list.append(f"FDC reset skipped ({type(exc).__name__})")
 
-    sup_cleared = st.clear_sim_scenarios()
-    return {
-        "ok": True,
-        "sandbox_only": True,
-        "supervisor_removed_scenarios": sup_cleared["removed_scenarios"],
-        "supervisor_removed_incidents": sup_cleared["removed_incidents"],
-        "yms_reset_ok": yms_ok,
-        "yms_removed_lots": yms_removed,
-        "fdc_reset_ok": fdc_ok,
-        "fdc_removed_wafers": fdc_removed,
-        "warnings": warnings_list,
-    }
+        sup_cleared = st.clear_sim_scenarios()
+        return {
+            "ok": True,
+            "sandbox_only": True,
+            "supervisor_removed_scenarios": sup_cleared["removed_scenarios"],
+            "supervisor_removed_incidents": sup_cleared["removed_incidents"],
+            "yms_reset_ok": yms_ok,
+            "yms_removed_lots": yms_removed,
+            "fdc_reset_ok": fdc_ok,
+            "fdc_removed_wafers": fdc_removed,
+            "warnings": warnings_list,
+        }

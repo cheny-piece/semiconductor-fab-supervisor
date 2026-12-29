@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiUrl, readSharedTheme, writeSharedTheme } from "./utils/apiBase.js";
+import { apiUrl, buildApproverHeaders, readSharedTheme, writeSharedTheme } from "./utils/apiBase.js";
 import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
 import IncidentSidebar from "./components/IncidentSidebar.jsx";
 import ArbitrationSwimlane from "./components/ArbitrationSwimlane.jsx";
@@ -963,10 +963,9 @@ export default function App() {
         apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}/constraints`),
         {
           method: "POST",
-          headers: {
+          headers: buildApproverHeaders({
             "Content-Type": "application/json",
-            "X-Role": "approver",
-          },
+          }),
           body: JSON.stringify({
             instruction: instructionText,
             expected_version: version,
@@ -1012,10 +1011,14 @@ export default function App() {
       }
 
       if (!resp.ok) {
+        const errDetail =
+          body?.detail && typeof body.detail === "object"
+            ? body.detail
+            : body;
         setConstraintViolation({
           status: resp.status,
-          code: "request_rejected",
-          violated_rule: "rbac_or_input_guard",
+          code: errDetail?.code || "request_rejected",
+          violated_rule: errDetail?.violated_rule || "rbac_or_input_guard",
           reason: extractReadableError(body, resp.status),
         });
         return;
@@ -1124,10 +1127,9 @@ export default function App() {
         apiUrl(`/api/supervisor/incidents/${encodeURIComponent(targetIncId)}/approve`),
         {
           method: "POST",
-          headers: {
+          headers: buildApproverHeaders({
             "Content-Type": "application/json",
-            "X-Role": "approver",
-          },
+          }),
           body: JSON.stringify({
             decision,
             expected_version: version,
@@ -1510,6 +1512,7 @@ export default function App() {
                 onApproveDecision={handleApproveDecision}
                 approveBusy={approveBusy}
                 approveError={approveError}
+                approverKeyRequired={Boolean(health?.auth_mode?.approver_key_required)}
                 onBackToVerdict={() => setWorkbenchStage("verdict")}
                 onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
               />
@@ -1625,6 +1628,7 @@ export default function App() {
           <SimInjectorModal
             open={simModalOpen}
             onClose={() => setSimModalOpen(false)}
+            approverKeyRequired={Boolean(health?.auth_mode?.approver_key_required)}
             activeSimCount={(scenarios || []).filter((s) => s.is_simulated).length}
             onInjected={(res) => {
               refreshScenariosCatalog();

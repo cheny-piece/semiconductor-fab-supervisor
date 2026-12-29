@@ -39,6 +39,7 @@ from app.db.sqlite_store import (
 from app.security import (
     enforce_demo_delete_guard,
     evaluate_input_safety,
+    get_auth_mode_info,
     require_min_role,
 )
 from app.supervisor.graph import (
@@ -288,6 +289,7 @@ async def get_health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "transport_mode": cfg.transport_mode,
+        "auth_mode": get_auth_mode_info(cfg),
         "sqlite_ready": store.ping(),
         "cpsat_ready": _check_cpsat_ready(),
         "ocap_kb_ready": _check_ocap_kb_ready(),
@@ -479,8 +481,11 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
     # Deterministic pre-LLM guardrail on untrusted question field
     safety = evaluate_input_safety(body.question)
     if not safety["safe"]:
+        audit_role = (request.headers.get("X-Role") or "").strip().lower() or (
+            "viewer" if cfg.supervisor_approver_key else "approver"
+        )
         store.record_audit_event(
-            actor_role=request.headers.get("X-Role") or "approver",
+            actor_role=audit_role,
             action="blocked_unsafe_triage_question",
             detail={"question": safety["sanitized"], "code": safety["code"], "reason": safety["reason"]},
             trace_id=trace_id,
@@ -584,28 +589,33 @@ async def list_incidents(
     norm_q = (q or "").strip() or None
 
     store = get_sqlite_store()
-    total_matched = store.count_incidents(
-        status=norm_status,
-        scenario_id=norm_scenario,
-        is_simulated=is_simulated,
-        q=norm_q,
-    )
-    if summary:
-        items = store.list_incidents_summary(
-            limit=limit,
+
+    def _query_incidents() -> tuple[int, list[Dict[str, Any]]]:
+        total = store.count_incidents(
             status=norm_status,
             scenario_id=norm_scenario,
             is_simulated=is_simulated,
             q=norm_q,
         )
-    else:
-        items = store.list_incidents(
-            limit=limit,
-            status=norm_status,
-            scenario_id=norm_scenario,
-            is_simulated=is_simulated,
-            q=norm_q,
-        )
+        if summary:
+            rows = store.list_incidents_summary(
+                limit=limit,
+                status=norm_status,
+                scenario_id=norm_scenario,
+                is_simulated=is_simulated,
+                q=norm_q,
+            )
+        else:
+            rows = store.list_incidents(
+                limit=limit,
+                status=norm_status,
+                scenario_id=norm_scenario,
+                is_simulated=is_simulated,
+                q=norm_q,
+            )
+        return total, rows
+
+    total_matched, items = await asyncio.to_thread(_query_incidents)
     return {
         "incidents": items,
         "total_matched": total_matched,
@@ -1226,7 +1236,8 @@ async def _run_isolated_flywheel_self_check(actor_role: str = "approver") -> Dic
 async def get_observability() -> Dict[str, Any]:
     cfg = get_settings()
     store = get_sqlite_store(cfg.supervisor_db_path)
-    stats = store.get_observability_stats(
+    stats = await asyncio.to_thread(
+        store.get_observability_stats,
         daily_limit=cfg.daily_llm_quota,
         storage_budget_mb=cfg.sqlite_storage_budget_mb,
     )
@@ -1248,6 +1259,7 @@ async def get_observability() -> Dict[str, Any]:
     return {
         "status": "ok",
         "transport_mode": cfg.transport_mode,
+        "auth_mode": get_auth_mode_info(cfg),
         "rss_mb": rss_mb,
         "cgroup_current_mb": mem["cgroup_current_mb"],
         "rss_budget_mb": cfg.rss_budget_mb,

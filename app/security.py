@@ -163,11 +163,34 @@ def evaluate_constraint_instruction_safety(instruction: Optional[str]) -> Dict[s
     return {"ok": True}
 
 
-def resolve_request_role(request: Request, default_role: str = "approver") -> str:
-    """Resolve and validate X-Role header (defaults to 'approver' when omitted for UI convenience)."""
+def get_auth_mode_info(settings: Optional[Settings] = None) -> Dict[str, Any]:
+    """Return non-secret RBAC auth mode metadata for health/observability & frontend contract alignment."""
+    cfg = settings or get_settings()
+    approver_key_required = bool(cfg.supervisor_approver_key)
+    admin_key_required = bool(cfg.supervisor_admin_key)
+    return {
+        "mode": "approver_key_required" if approver_key_required else "open_demo",
+        "approver_key_required": approver_key_required,
+        "admin_key_required": admin_key_required,
+        "default_role_when_omitted": "viewer" if approver_key_required else "approver",
+    }
+
+
+def resolve_request_role(
+    request: Request,
+    default_role: Optional[str] = None,
+    settings: Optional[Settings] = None,
+) -> str:
+    """Resolve and validate X-Role header.
+
+    - Open demo mode (SUPERVISOR_APPROVER_KEY empty): omitting X-Role defaults to 'approver' for UI convenience.
+    - Controlled key mode (SUPERVISOR_APPROVER_KEY set): omitting X-Role defaults to read-only 'viewer'.
+    """
+    cfg = settings or get_settings()
+    eff_default = default_role if default_role is not None else ("viewer" if cfg.supervisor_approver_key else "approver")
     raw_role = request.headers.get("X-Role")
     if raw_role is None or not raw_role.strip():
-        return default_role
+        return eff_default
     role = raw_role.strip().lower()
     if role not in VALID_ROLES:
         raise HTTPException(
@@ -181,8 +204,20 @@ def resolve_request_role(request: Request, default_role: str = "approver") -> st
 
 
 def require_min_role(request: Request, min_role: str = "approver", settings: Optional[Settings] = None) -> str:
-    """Enforce three-tier RBAC (viewer < approver < admin) and admin API key when configured."""
+    """Enforce three-tier RBAC (viewer < approver < admin) and API keys when configured.
+
+    - Open demo mode (SUPERVISOR_APPROVER_KEY empty): anonymous/omitted X-Role falls back to 'approver' on
+      approver-level routes while still blocking explicit 'X-Role: viewer' and invalid roles.
+    - Controlled key mode (SUPERVISOR_APPROVER_KEY non-empty): omitted X-Role falls back to read-only 'viewer';
+      'X-Role: approver' requires matching X-API-Key (403 approver_api_key_invalid); 'X-Role: admin' requires
+      valid SUPERVISOR_ADMIN_KEY (or SUPERVISOR_APPROVER_KEY when admin key is unset), preventing role-spoofing bypass.
+    """
     cfg = settings or get_settings()
+    if min_role not in VALID_ROLES:
+        raise ValueError(f"Unsupported min_role: {min_role}")
+
+    provided_key = (request.headers.get("X-API-Key") or "").strip()
+
     if min_role == "admin":
         raw_role = (request.headers.get("X-Role") or "").strip().lower()
         if raw_role != "admin":
@@ -190,11 +225,12 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
                 status_code=403,
                 detail={
                     "code": "rbac_forbidden",
+                    "required_role": "admin",
+                    "actual_role": raw_role or "none",
                     "reason": "Admin role ('X-Role: admin') is required for this management endpoint.",
                 },
             )
         if cfg.supervisor_admin_key:
-            provided_key = (request.headers.get("X-API-Key") or "").strip()
             if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_admin_key):
                 raise HTTPException(
                     status_code=403,
@@ -205,17 +241,60 @@ def require_min_role(request: Request, min_role: str = "approver", settings: Opt
                 )
         return "admin"
 
-    role = resolve_request_role(request, default_role="approver")
+    strict_approver = bool(cfg.supervisor_approver_key)
+    role = resolve_request_role(
+        request,
+        default_role="viewer" if strict_approver else "approver",
+        settings=cfg,
+    )
     if VALID_ROLES[role] < VALID_ROLES[min_role]:
+        omitted_in_strict = strict_approver and not (request.headers.get("X-Role") or "").strip()
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "rbac_forbidden",
                 "required_role": min_role,
                 "actual_role": role,
-                "reason": f"Role '{role}' is read-only and lacks '{min_role}' permission.",
+                "auth_mode": "approver_key_required" if strict_approver else "open_demo",
+                "reason": (
+                    "受控密钥模式已开启（SUPERVISOR_APPROVER_KEY），缺省请求按只读 viewer 处理；"
+                    "请显式携带 'X-Role: approver' 与有效 'X-API-Key' 后重试。"
+                    if omitted_in_strict
+                    else f"Role '{role}' is read-only and lacks '{min_role}' permission."
+                ),
             },
         )
+
+    if role == "admin":
+        if cfg.supervisor_admin_key:
+            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_admin_key):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "admin_api_key_invalid",
+                        "reason": "Valid X-API-Key is required when asserting 'X-Role: admin' with SUPERVISOR_ADMIN_KEY configured.",
+                    },
+                )
+        elif strict_approver and min_role == "approver":
+            if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_approver_key):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "approver_api_key_invalid",
+                        "reason": "受控密钥模式已开启（SUPERVISOR_APPROVER_KEY），审批/写入操作需提供有效的 X-API-Key。",
+                    },
+                )
+        return "admin"
+
+    if min_role == "approver" and strict_approver:
+        if not provided_key or not hmac.compare_digest(provided_key, cfg.supervisor_approver_key):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "approver_api_key_invalid",
+                    "reason": "受控密钥模式已开启（SUPERVISOR_APPROVER_KEY），审批/写入操作需提供有效的 X-API-Key。",
+                },
+            )
     return role
 
 

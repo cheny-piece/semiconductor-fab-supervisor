@@ -27,6 +27,7 @@ def isolated_supervisor_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("DAILY_LLM_QUOTA", "50")
     monkeypatch.setenv("DEMO_PROTECT_DELETE", "0")
+    monkeypatch.setenv("SUPERVISOR_APPROVER_KEY", "")
     monkeypatch.setenv("SUPERVISOR_ADMIN_KEY", "unit-test-admin-key")
     return db_file
 

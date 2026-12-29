@@ -1,5 +1,38 @@
 const SHARED_THEME_KEY = "fab-platform-theme";
 const LEGACY_FAB_THEME_KEY = "fab-supervisor-theme";
+const APPROVER_API_KEY_STORAGE = "fab-supervisor-approver-key";
+
+export function readApproverApiKey() {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.sessionStorage?.getItem(APPROVER_API_KEY_STORAGE) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function writeApproverApiKey(rawKey) {
+  if (typeof window === "undefined") return;
+  try {
+    const cleaned = String(rawKey || "").trim();
+    if (cleaned) window.sessionStorage?.setItem(APPROVER_API_KEY_STORAGE, cleaned);
+    else window.sessionStorage?.removeItem(APPROVER_API_KEY_STORAGE);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function buildApproverHeaders(extraHeaders = {}) {
+  const headers = { ...extraHeaders };
+  if (!headers["X-Role"] && !headers["x-role"]) {
+    headers["X-Role"] = "approver";
+  }
+  const key = readApproverApiKey();
+  if (key && !headers["X-API-Key"] && !headers["x-api-key"]) {
+    headers["X-API-Key"] = key;
+  }
+  return headers;
+}
 
 export function getApiBase() {
   if (typeof window === "undefined") return "";

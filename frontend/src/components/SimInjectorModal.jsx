@@ -16,7 +16,7 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import { apiUrl } from "../utils/apiBase.js";
+import { apiUrl, buildApproverHeaders, readApproverApiKey, writeApproverApiKey } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 
 const DEFAULT_CHAMBERS = [
@@ -31,6 +31,7 @@ const DEFAULT_CHAMBERS = [
 export default function SimInjectorModal({
   open,
   onClose,
+  approverKeyRequired = false,
   activeSimCount = 0,
   onInjected,
   onResetDone,
@@ -59,6 +60,7 @@ export default function SimInjectorModal({
   const [errMsg, setErrMsg] = useState("");
   const [result, setResult] = useState(null);
   const [resetInfo, setResetInfo] = useState("");
+  const [approverKeyInput, setApproverKeyInput] = useState(() => readApproverApiKey());
 
   const tplAbortRef = useRef(null);
   const injectAbortRef = useRef(null);
@@ -183,7 +185,7 @@ export default function SimInjectorModal({
           };
       const resp = await fetch(apiUrl("/api/sim/inject"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload),
         signal: ctrl.signal,
       });
@@ -210,7 +212,11 @@ export default function SimInjectorModal({
     setResetBusy(true);
     setErrMsg("");
     try {
-      const resp = await fetch(apiUrl("/api/sim/reset"), { method: "DELETE", signal: ctrl.signal });
+      const resp = await fetch(apiUrl("/api/sim/reset"), {
+        method: "DELETE",
+        headers: buildApproverHeaders(),
+        signal: ctrl.signal,
+      });
       if (!resp.ok) throw new Error(await readHttpError(resp));
       const data = await resp.json();
       if (resetAbortRef.current !== ctrl) return;
@@ -272,6 +278,24 @@ export default function SimInjectorModal({
         {/* Body */}
         <div className="p-4 overflow-y-auto space-y-4 text-xs">
           {/* 0. Blind-Box vs Custom Exam Mode Switcher */}
+          {approverKeyRequired && (
+            <div className="p-2.5 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50/85 dark:bg-amber-950/30 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-semibold text-amber-900 dark:text-amber-200 shrink-0">
+                受控审批密钥 (X-API-Key):
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={approverKeyInput}
+                onChange={(e) => {
+                  setApproverKeyInput(e.target.value);
+                  writeApproverApiKey(e.target.value);
+                }}
+                placeholder="输入当前会话审批密钥（仅存 sessionStorage）"
+                className="flex-1 min-w-[180px] px-2 py-1 rounded border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-[11px] text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"

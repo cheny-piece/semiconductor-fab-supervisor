@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { apiUrl } from "../utils/apiBase.js";
+import { apiUrl, buildApproverHeaders } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 import {
   Activity,
@@ -566,7 +566,7 @@ export default function ProtocolAndEvalView({
     try {
       const resp = await fetch(apiUrl("/api/evals/flywheel-verify"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildApproverHeaders({ "Content-Type": "application/json" }),
         signal: controller.signal,
       });
       if (controller.signal.aborted || !mountedRef.current || seq !== flywheelSeqRef.current) return;

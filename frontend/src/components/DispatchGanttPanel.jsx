@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { apiUrl } from "../utils/apiBase.js";
+import { apiUrl, readApproverApiKey, writeApproverApiKey } from "../utils/apiBase.js";
 import {
   AlertOctagon,
   ArrowLeft,
@@ -144,6 +144,16 @@ const CONSTRAINT_CODE_META = {
   rbac_forbidden: {
     title: "当前角色权限不足",
     subtitle: "权限门禁",
+    tone: "red",
+  },
+  approver_api_key_invalid: {
+    title: "受控审批密钥缺失或无效",
+    subtitle: "Approver 密钥鉴权",
+    tone: "red",
+  },
+  admin_api_key_invalid: {
+    title: "管理员密钥缺失或无效",
+    subtitle: "Admin 密钥鉴权",
     tone: "red",
   },
   network_error: {
@@ -529,6 +539,7 @@ export default function DispatchGanttPanel({
   onApproveDecision,
   approveBusy,
   approveError,
+  approverKeyRequired = false,
   onBackToVerdict,
   onOpenKnowledge,
 }) {
@@ -537,6 +548,7 @@ export default function DispatchGanttPanel({
   const [hoveredItem, setHoveredItem] = useState(null);
   const [pinnedLotId, setPinnedLotId] = useState(null);
   const [reviewerNote, setReviewerNote] = useState("");
+  const [approverKeyInput, setApproverKeyInput] = useState(() => readApproverApiKey());
   const [showRejectPanel, setShowRejectPanel] = useState(false);
   const [rejectCategory, setRejectCategory] = useState("wrong_arbitration");
   const [blastSourceFilter, setBlastSourceFilter] = useState("all");
@@ -1022,13 +1034,32 @@ export default function DispatchGanttPanel({
                   )}
                 </span>
                 <span
-                  title={`当前审批权限：X-Role: approver · 乐观锁版本 expected_version=v${version ?? 0}`}
+                  title={`当前审批权限：X-Role: approver${approverKeyRequired ? " (受控密钥模式)" : " (开放演示模式)"} · 乐观锁版本 expected_version=v${version ?? 0}`}
                   className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-mono text-[10px] font-bold inline-flex items-center gap-1"
                 >
                   <Lock className="w-2.5 h-2.5" />
                   审批锁 v{version ?? 0}
                 </span>
               </div>
+
+              {approverKeyRequired && (
+                <div className="p-2 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/85 dark:bg-amber-950/30 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-semibold text-amber-900 dark:text-amber-200 shrink-0">
+                    受控审批密钥 (X-API-Key):
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={approverKeyInput}
+                    onChange={(e) => {
+                      setApproverKeyInput(e.target.value);
+                      writeApproverApiKey(e.target.value);
+                    }}
+                    placeholder="输入当前会话审批密钥（仅存 sessionStorage）"
+                    className="flex-1 min-w-[160px] px-2 py-1 rounded border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-[11px] text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              )}
 
               {/* 3 Preset Constraint Bubbles */}
               <div className="flex flex-wrap gap-1.5 sm:gap-1">

@@ -27,6 +27,14 @@ VALID_INCIDENT_STATUS_FILTERS = frozenset(
 )
 
 
+_SQLITE_IN_CHUNK_SIZE = 400
+
+
+def _iter_chunks(items: List[str], chunk_size: int = _SQLITE_IN_CHUNK_SIZE) -> List[List[str]]:
+    step = max(1, int(chunk_size))
+    return [items[i : i + step] for i in range(0, len(items), step)]
+
+
 def _escape_sql_like(raw: str) -> str:
     """Escape SQL LIKE wildcard characters so user input is treated literally."""
     return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -1444,108 +1452,119 @@ class SQLiteSupervisorStore:
                 conn.close()
         return self.get_quota_status(daily_limit=get_settings().daily_llm_quota, quota_date=q_date)
 
-    def get_quota_status(self, daily_limit: int, quota_date: Optional[str] = None) -> Dict[str, Any]:
+    def _get_quota_status_on_conn(
+        self,
+        conn: sqlite3.Connection,
+        daily_limit: int,
+        quota_date: Optional[str] = None,
+    ) -> Dict[str, Any]:
         q_date = quota_date or _today_utc()
+        row = conn.execute("SELECT * FROM daily_llm_quota WHERE quota_date = ?;", (q_date,)).fetchone()
+        used = int(row["used_calls"]) if row else 0
+        p_tok = int(row["prompt_tokens"]) if row else 0
+        c_tok = int(row["completion_tokens"]) if row else 0
+        blocked = int(row["blocked_calls"]) if row else 0
+        limit = max(0, int(daily_limit))
+        return {
+            "quota_date": q_date,
+            "daily_limit": limit,
+            "used_calls": used,
+            "remaining_calls": max(0, limit - used),
+            "blocked_calls": blocked,
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": p_tok + c_tok,
+            "circuit_open": used >= limit,
+        }
+
+    def get_quota_status(self, daily_limit: int, quota_date: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT * FROM daily_llm_quota WHERE quota_date = ?;", (q_date,)).fetchone()
-                used = int(row["used_calls"]) if row else 0
-                p_tok = int(row["prompt_tokens"]) if row else 0
-                c_tok = int(row["completion_tokens"]) if row else 0
-                blocked = int(row["blocked_calls"]) if row else 0
-                limit = max(0, int(daily_limit))
-                return {
-                    "quota_date": q_date,
-                    "daily_limit": limit,
-                    "used_calls": used,
-                    "remaining_calls": max(0, limit - used),
-                    "blocked_calls": blocked,
-                    "prompt_tokens": p_tok,
-                    "completion_tokens": c_tok,
-                    "total_tokens": p_tok + c_tok,
-                    "circuit_open": used >= limit,
-                }
+                return self._get_quota_status_on_conn(conn, daily_limit=daily_limit, quota_date=quota_date)
             finally:
                 conn.close()
+
+    def _get_flywheel_observability_summary_on_conn(self, conn: sqlite3.Connection) -> Dict[str, Any]:
+        v_row = conn.execute(
+            "SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM verified_arbitration_cases;"
+        ).fetchone()
+        p_row = conn.execute(
+            "SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM pitfall_cases;"
+        ).fetchone()
+        a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
+
+        cat_rows = conn.execute(
+            "SELECT reject_category, COUNT(*) AS cnt FROM pitfall_cases GROUP BY reject_category;"
+        ).fetchall()
+        reject_category_breakdown = {
+            str(r["reject_category"]): int(r["cnt"])
+            for r in cat_rows
+            if r["reject_category"]
+        }
+
+        pollution_cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS c
+                FROM pitfall_cases p
+                INNER JOIN verified_arbitration_cases v
+                  ON p.incident_id = v.incident_id;
+                """
+            ).fetchone()["c"]
+        )
+
+        hit_rows = conn.execute(
+            """
+            SELECT incident_id, pitfall_warning_ids_json, created_at
+            FROM incidents
+            WHERE has_pitfall_warnings = 1;
+            """
+        ).fetchall()
+        pitfall_injected_incidents_count = 0
+        total_pitfall_hits = 0
+        per_pitfall_hits: Dict[str, Dict[str, Any]] = {}
+        for r in hit_rows:
+            try:
+                raw_pids = json.loads(r["pitfall_warning_ids_json"] or "[]")
+            except Exception:
+                continue
+            if not isinstance(raw_pids, list) or not raw_pids:
+                continue
+            valid_pids = [str(p or "").strip() for p in raw_pids if str(p or "").strip()]
+            if not valid_pids:
+                continue
+            pitfall_injected_incidents_count += 1
+            ts = str(r["created_at"] or "")
+            for pid in valid_pids:
+                total_pitfall_hits += 1
+                entry = per_pitfall_hits.get(pid)
+                if entry is None:
+                    per_pitfall_hits[pid] = {"hit_count": 1, "last_hit_at": ts}
+                else:
+                    entry["hit_count"] += 1
+                    if ts and (not entry["last_hit_at"] or ts > entry["last_hit_at"]):
+                        entry["last_hit_at"] = ts
+
+        return {
+            "verified_cases_count": int(v_row["c"]) if v_row else 0,
+            "pitfall_cases_count": int(p_row["c"]) if p_row else 0,
+            "audit_events_count": a_cnt,
+            "pitfall_injected_incidents_count": pitfall_injected_incidents_count,
+            "total_pitfall_hits": total_pitfall_hits,
+            "per_pitfall_hits": per_pitfall_hits,
+            "reject_category_breakdown": reject_category_breakdown,
+            "zero_verified_pollution": pollution_cnt == 0,
+            "latest_verified_at": v_row["latest_at"] if v_row else None,
+            "latest_pitfall_at": p_row["latest_at"] if p_row else None,
+        }
 
     def get_flywheel_observability_summary(self) -> Dict[str, Any]:
         """Compute M2 bad-case flywheel metrics: verified/pitfall counts, pitfall injection hits, category breakdown, and zero-pollution check."""
         with self._lock:
             conn = self._connect()
             try:
-                v_row = conn.execute(
-                    "SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM verified_arbitration_cases;"
-                ).fetchone()
-                p_row = conn.execute(
-                    "SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM pitfall_cases;"
-                ).fetchone()
-                a_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
-
-                cat_rows = conn.execute(
-                    "SELECT reject_category, COUNT(*) AS cnt FROM pitfall_cases GROUP BY reject_category;"
-                ).fetchall()
-                reject_category_breakdown = {
-                    str(r["reject_category"]): int(r["cnt"])
-                    for r in cat_rows
-                    if r["reject_category"]
-                }
-
-                pollution_cnt = int(
-                    conn.execute(
-                        """
-                        SELECT COUNT(*) AS c
-                        FROM pitfall_cases p
-                        INNER JOIN verified_arbitration_cases v
-                          ON p.incident_id = v.incident_id;
-                        """
-                    ).fetchone()["c"]
-                )
-
-                hit_rows = conn.execute(
-                    """
-                    SELECT incident_id, pitfall_warning_ids_json, created_at
-                    FROM incidents
-                    WHERE has_pitfall_warnings = 1;
-                    """
-                ).fetchall()
-                pitfall_injected_incidents_count = 0
-                total_pitfall_hits = 0
-                per_pitfall_hits: Dict[str, Dict[str, Any]] = {}
-                for r in hit_rows:
-                    try:
-                        raw_pids = json.loads(r["pitfall_warning_ids_json"] or "[]")
-                    except Exception:
-                        continue
-                    if not isinstance(raw_pids, list) or not raw_pids:
-                        continue
-                    valid_pids = [str(p or "").strip() for p in raw_pids if str(p or "").strip()]
-                    if not valid_pids:
-                        continue
-                    pitfall_injected_incidents_count += 1
-                    ts = str(r["created_at"] or "")
-                    for pid in valid_pids:
-                        total_pitfall_hits += 1
-                        entry = per_pitfall_hits.get(pid)
-                        if entry is None:
-                            per_pitfall_hits[pid] = {"hit_count": 1, "last_hit_at": ts}
-                        else:
-                            entry["hit_count"] += 1
-                            if ts and (not entry["last_hit_at"] or ts > entry["last_hit_at"]):
-                                entry["last_hit_at"] = ts
-
-                return {
-                    "verified_cases_count": int(v_row["c"]) if v_row else 0,
-                    "pitfall_cases_count": int(p_row["c"]) if p_row else 0,
-                    "audit_events_count": a_cnt,
-                    "pitfall_injected_incidents_count": pitfall_injected_incidents_count,
-                    "total_pitfall_hits": total_pitfall_hits,
-                    "per_pitfall_hits": per_pitfall_hits,
-                    "reject_category_breakdown": reject_category_breakdown,
-                    "zero_verified_pollution": pollution_cnt == 0,
-                    "latest_verified_at": v_row["latest_at"] if v_row else None,
-                    "latest_pitfall_at": p_row["latest_at"] if p_row else None,
-                }
+                return self._get_flywheel_observability_summary_on_conn(conn)
             finally:
                 conn.close()
 
@@ -1684,15 +1703,18 @@ class SQLiteSupervisorStore:
                     """
                 ).fetchall()
                 sim_inc_ids = [str(r["incident_id"]) for r in sim_inc_rows]
-                if sim_inc_ids:
-                    placeholders = ",".join("?" for _ in sim_inc_ids)
-                    conn.execute(f"DELETE FROM incident_events WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids))
-                    conn.execute(f"DELETE FROM approval_tokens WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids))
-                    c2 = conn.execute(f"DELETE FROM incidents WHERE incident_id IN ({placeholders});", tuple(sim_inc_ids)).rowcount
-                else:
-                    c2 = 0
+                c2 = 0
+                for chunk in _iter_chunks(sim_inc_ids, _SQLITE_IN_CHUNK_SIZE):
+                    placeholders = ",".join("?" for _ in chunk)
+                    chunk_tuple = tuple(chunk)
+                    conn.execute(f"DELETE FROM incident_events WHERE incident_id IN ({placeholders});", chunk_tuple)
+                    conn.execute(f"DELETE FROM approval_tokens WHERE incident_id IN ({placeholders});", chunk_tuple)
+                    c2 += int(
+                        conn.execute(f"DELETE FROM incidents WHERE incident_id IN ({placeholders});", chunk_tuple).rowcount
+                        or 0
+                    )
                 conn.execute("COMMIT;")
-                return {"removed_scenarios": int(c1 or 0), "removed_incidents": int(c2 or 0)}
+                return {"removed_scenarios": int(c1 or 0), "removed_incidents": c2}
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
@@ -1705,31 +1727,29 @@ class SQLiteSupervisorStore:
         except OSError:
             return 0
 
-    def get_storage_telemetry(self, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
-        """Return SQLite on-disk size (db + wal + shm) and per-table row counts for 2GB ECS 7x24 governance."""
+    def _get_storage_telemetry_on_conn(
+        self,
+        conn: sqlite3.Connection,
+        storage_budget_mb: float = 64.0,
+    ) -> Dict[str, Any]:
         mib = 1024.0 * 1024.0
-        with self._lock:
-            conn = self._connect()
-            try:
-                table_names = (
-                    "incidents",
-                    "incident_events",
-                    "audit_events",
-                    "approval_tokens",
-                    "verified_arbitration_cases",
-                    "pitfall_cases",
-                    "sim_scenarios",
-                )
-                tables: Dict[str, int] = {}
-                for tbl in table_names:
-                    tables[tbl] = int(conn.execute(f"SELECT COUNT(*) AS c FROM {tbl};").fetchone()["c"])
-                span = conn.execute(
-                    "SELECT MIN(created_at) AS oldest_at, MAX(created_at) AS newest_at FROM incidents;"
-                ).fetchone()
-                oldest_at = span["oldest_at"] if span else None
-                newest_at = span["newest_at"] if span else None
-            finally:
-                conn.close()
+        table_names = (
+            "incidents",
+            "incident_events",
+            "audit_events",
+            "approval_tokens",
+            "verified_arbitration_cases",
+            "pitfall_cases",
+            "sim_scenarios",
+        )
+        tables: Dict[str, int] = {}
+        for tbl in table_names:
+            tables[tbl] = int(conn.execute(f"SELECT COUNT(*) AS c FROM {tbl};").fetchone()["c"])
+        span = conn.execute(
+            "SELECT MIN(created_at) AS oldest_at, MAX(created_at) AS newest_at FROM incidents;"
+        ).fetchone()
+        oldest_at = span["oldest_at"] if span else None
+        newest_at = span["newest_at"] if span else None
 
         db_bytes = self._file_size_bytes(self.db_path)
         wal_bytes = self._file_size_bytes(Path(f"{self.db_path}-wal"))
@@ -1753,6 +1773,15 @@ class SQLiteSupervisorStore:
             "newest_incident_at": newest_at,
         }
 
+    def get_storage_telemetry(self, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
+        """Return SQLite on-disk size (db + wal + shm) and per-table row counts for 2GB ECS 7x24 governance."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                return self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
+            finally:
+                conn.close()
+
     def prune_old_records(
         self,
         *,
@@ -1762,17 +1791,23 @@ class SQLiteSupervisorStore:
         actor_role: str = "admin",
         trace_id: str = "",
         storage_budget_mb: float = 64.0,
+        chunk_size: int = _SQLITE_IN_CHUNK_SIZE,
     ) -> Dict[str, Any]:
-        """Prune old unprotected incidents, their SSE events, stale tokens, and excess audit events while preserving verified/pitfall case memory."""
+        """Prune old unprotected incidents, their SSE events, stale tokens, and excess audit events while preserving verified/pitfall case memory.
+
+        Uses bounded IN (...) chunks (<= chunk_size, default 400) to stay safely below SQLITE_MAX_VARIABLE_NUMBER (999)
+        and executes post-commit WAL truncation outside self._lock so concurrent readers/writers are not stalled.
+        """
         keep_inc = max(1, int(keep_recent_incidents))
         keep_audit = max(10, int(max_audit_events))
+        eff_chunk = max(1, min(int(chunk_size), 900))
         now_iso = _utc_now_iso()
         now_ts = time.time()
-        storage_before = self.get_storage_telemetry(storage_budget_mb=storage_budget_mb)
 
         with self._lock:
             conn = self._connect()
             try:
+                storage_before = self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
                 conn.execute("BEGIN IMMEDIATE;")
                 protected_rows = conn.execute(
                     """
@@ -1791,29 +1826,33 @@ class SQLiteSupervisorStore:
                 prune_inc_ids = [
                     iid for iid in all_inc_ids if iid not in recent_keep and iid not in protected_ids
                 ]
+                prune_chunks = _iter_chunks(prune_inc_ids, eff_chunk)
 
-                if prune_inc_ids:
-                    ph = ",".join("?" for _ in prune_inc_ids)
-                    prune_events_cnt = int(
+                prune_events_cnt = 0
+                stale_tokens_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
+                        (now_ts,),
+                    ).fetchone()["c"]
+                )
+                active_pruned_tokens_cnt = 0
+                for chunk in prune_chunks:
+                    ph = ",".join("?" for _ in chunk)
+                    chunk_tuple = tuple(chunk)
+                    prune_events_cnt += int(
                         conn.execute(
                             f"SELECT COUNT(*) AS c FROM incident_events WHERE incident_id IN ({ph});",
-                            tuple(prune_inc_ids),
+                            chunk_tuple,
                         ).fetchone()["c"]
                     )
-                    prune_tokens_cnt = int(
+                    # Disjoint from stale_tokens_cnt (consumed = 0 AND expires_at >= now_ts) to prevent double-counting
+                    active_pruned_tokens_cnt += int(
                         conn.execute(
-                            f"SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ? OR incident_id IN ({ph});",
-                            (now_ts, *prune_inc_ids),
+                            f"SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 0 AND expires_at >= ? AND incident_id IN ({ph});",
+                            (now_ts, *chunk),
                         ).fetchone()["c"]
                     )
-                else:
-                    prune_events_cnt = 0
-                    prune_tokens_cnt = int(
-                        conn.execute(
-                            "SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
-                            (now_ts,),
-                        ).fetchone()["c"]
-                    )
+                prune_tokens_cnt = stale_tokens_cnt + active_pruned_tokens_cnt
 
                 audit_total = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
                 prune_audit_cnt = max(0, audit_total - keep_audit)
@@ -1836,34 +1875,34 @@ class SQLiteSupervisorStore:
 
                 deleted_events = 0
                 deleted_incidents = 0
-                if prune_inc_ids:
-                    ph = ",".join("?" for _ in prune_inc_ids)
-                    deleted_events = int(
+                deleted_tokens = int(
+                    conn.execute(
+                        "DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
+                        (now_ts,),
+                    ).rowcount
+                    or 0
+                )
+                for chunk in prune_chunks:
+                    ph = ",".join("?" for _ in chunk)
+                    chunk_tuple = tuple(chunk)
+                    deleted_events += int(
                         conn.execute(
                             f"DELETE FROM incident_events WHERE incident_id IN ({ph});",
-                            tuple(prune_inc_ids),
+                            chunk_tuple,
                         ).rowcount
                         or 0
                     )
-                    deleted_incidents = int(
+                    deleted_incidents += int(
                         conn.execute(
                             f"DELETE FROM incidents WHERE incident_id IN ({ph});",
-                            tuple(prune_inc_ids),
+                            chunk_tuple,
                         ).rowcount
                         or 0
                     )
-                    deleted_tokens = int(
+                    deleted_tokens += int(
                         conn.execute(
-                            f"DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ? OR incident_id IN ({ph});",
-                            (now_ts, *prune_inc_ids),
-                        ).rowcount
-                        or 0
-                    )
-                else:
-                    deleted_tokens = int(
-                        conn.execute(
-                            "DELETE FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
-                            (now_ts,),
+                            f"DELETE FROM approval_tokens WHERE incident_id IN ({ph});",
+                            chunk_tuple,
                         ).rowcount
                         or 0
                     )
@@ -1907,10 +1946,6 @@ class SQLiteSupervisorStore:
                     ),
                 )
                 conn.execute("COMMIT;")
-                try:
-                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-                except Exception:
-                    pass
             except Exception:
                 try:
                     conn.execute("ROLLBACK;")
@@ -1919,6 +1954,15 @@ class SQLiteSupervisorStore:
                 raise
             finally:
                 conn.close()
+
+        # Run WAL truncation outside self._lock so concurrent read/write queries are never blocked during checkpointing
+        ckpt_conn = self._connect()
+        try:
+            ckpt_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except Exception:
+            pass
+        finally:
+            ckpt_conn.close()
 
         storage_after = self.get_storage_telemetry(storage_budget_mb=storage_budget_mb)
         return {
@@ -1936,6 +1980,7 @@ class SQLiteSupervisorStore:
         }
 
     def get_observability_stats(self, daily_limit: int, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
+        """Collect all observability, flywheel, quota, and storage stats over a single SQLite connection."""
         with self._lock:
             conn = self._connect()
             try:
@@ -1956,7 +2001,7 @@ class SQLiteSupervisorStore:
                 )
                 sim_scen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
 
-                flywheel = self.get_flywheel_observability_summary()
+                flywheel = self._get_flywheel_observability_summary_on_conn(conn)
                 flywheel["simulated_incidents_count"] = sim_inc_cnt
                 flywheel["active_sim_scenarios_count"] = sim_scen_cnt
 
@@ -1994,8 +2039,10 @@ class SQLiteSupervisorStore:
                     if s_lat
                     else 0.0
                 )
+                quota = self._get_quota_status_on_conn(conn, daily_limit=daily_limit)
+                storage = self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
                 return {
-                    "quota": self.get_quota_status(daily_limit=daily_limit),
+                    "quota": quota,
                     "routing_breakdown": routing_breakdown,
                     "conflict_stats": conflict_stats,
                     "memory_flywheel": {
@@ -2016,7 +2063,7 @@ class SQLiteSupervisorStore:
                         "avg_latency_ms": avg_lat,
                         "p95_latency_ms": p95_lat,
                     },
-                    "storage": self.get_storage_telemetry(storage_budget_mb=storage_budget_mb),
+                    "storage": storage,
                     "recent_incidents": trends,
                 }
             finally:
