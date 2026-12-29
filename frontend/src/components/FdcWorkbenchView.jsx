@@ -758,8 +758,8 @@ export default function FdcWorkbenchView({
       if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       if (resp.ok) {
         setReviewStatus(decision === "confirmed" ? "confirmed" : "rejected");
-        setReviewMsgTone("success");
-        setReviewMsg(decision === "confirmed" ? "已提交 EE 确认复核，可继续一键沉淀为长期案例。" : "已提交驳回标注。");
+        setReviewMsgTone(decision === "confirmed" ? "success" : "warning");
+        setReviewMsg(decision === "confirmed" ? "已提交 EE 确认复核，可继续一键沉淀为长期案例。" : "已提交驳回标注，可调整排查方向重新排障。");
       } else {
         const msg = await readHttpError(resp);
         if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
@@ -826,6 +826,10 @@ export default function FdcWorkbenchView({
   const analysisId = analysisResult?.id || analysisResult?.analysis_id;
   const diag = analysisResult?.diagnosis || analysisResult?.report || analysisResult;
   const hasAnalysis = Boolean(analysisResult);
+  const isFdcPendingReview = Boolean(hasAnalysis && analysisId && reviewStatus === "pending");
+  const isFdcReadyToEscalate = Boolean(
+    hasAnalysis && (!analysisId || reviewStatus === "confirmed" || reviewStatus === "promoted")
+  );
   const upstreamRoots = causal.likely_upstream_roots || [];
   const topContributor = (detail?.top_contributors || [])[0] || null;
 
@@ -879,8 +883,19 @@ export default function FdcWorkbenchView({
         stepTagCls: "bg-emerald-600 text-white",
         text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 排障结论已完成复核。下一步：一键联动总控计算在制爆炸半径与 6 腔室止损重排。`,
         ctaLabel: "联动总控算爆炸半径 ↗",
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50",
         ctaAction: "escalate",
+      };
+    }
+    if (reviewStatus === "rejected") {
+      return {
+        tone: "bg-rose-50/90 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/45 text-rose-950 dark:text-rose-100",
+        stepTag: "已驳回 · 待调整方向重排",
+        stepTagCls: "bg-rose-600 text-white",
+        text: `已驳回晶圆 ${analysisResult?.wafer_id || selectedWafer} 当前排障结论并登记标注。下一步：调整排查方向重新排障，或切换其他告警晶圆继续排查。`,
+        ctaLabel: selectedWafer ? "重新发起 FDC 排障 ▸" : null,
+        ctaCls: "bg-rose-600 hover:bg-rose-500 text-white",
+        ctaAction: selectedWafer ? "start" : null,
       };
     }
     return {
@@ -889,7 +904,9 @@ export default function FdcWorkbenchView({
       stepTagCls: "bg-emerald-600 text-white",
       text: `已完成晶圆 ${analysisResult?.wafer_id || selectedWafer} 排障结论与维修步骤。下一步：在右栏 ③ 提交 EE 复核沉淀案例，或一键联动总控算爆炸半径。`,
       ctaLabel: analysisId ? "定位复核区 ↓" : "联动总控算爆炸半径 ↗",
-      ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      ctaCls: analysisId
+        ? "bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-500/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50"
+        : "bg-indigo-600 hover:bg-indigo-500 text-white",
       ctaAction: analysisId ? "spotlight_review" : "escalate",
     };
   }, [streaming, stageMsg, hasAnalysis, selectedWafer, det.health_index, upstreamRoots, reviewStatus, analysisResult?.wafer_id, analysisId]);
@@ -1021,7 +1038,7 @@ export default function FdcWorkbenchView({
             type="button"
             onClick={handleEscalateCurrentFdc}
             className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
-              hasAnalysis
+              isFdcReadyToEscalate
                 ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
                 : "bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200"
             }`}
@@ -1393,7 +1410,7 @@ export default function FdcWorkbenchView({
                 type="button"
                 onClick={() => runSseAnalysis()}
                 disabled={streaming || !selectedWafer}
-                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
+                className="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-semibold shrink-0 transition"
               >
                 {streaming ? "推理中..." : "按此方向排查"}
               </button>
@@ -1530,7 +1547,7 @@ export default function FdcWorkbenchView({
                       type="button"
                       onClick={handleFollowup}
                       disabled={followupBusy || !followupInput.trim()}
-                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-medium"
+                      className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-medium transition"
                     >
                       {followupBusy ? "追问中..." : "追问"}
                     </button>
@@ -1544,14 +1561,20 @@ export default function FdcWorkbenchView({
                   id="fdc-review-panel"
                   ref={reviewPanelRef}
                   className={`rounded-xl p-3.5 border space-y-2.5 transition-all ${
-                    reviewStatus === "pending"
+                    isFdcPendingReview
                       ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/40"
+                      : reviewStatus === "rejected"
+                      ? "bg-rose-50/70 dark:bg-rose-950/25 border-rose-300 dark:border-rose-500/45"
                       : "bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800"
                   } ${reviewPulse ? "ring-2 ring-emerald-500 ring-offset-2 dark:ring-offset-slate-900" : ""}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                      <span
+                        className={`w-5 h-5 rounded-full text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
+                          reviewStatus === "rejected" ? "bg-rose-600" : "bg-emerald-600"
+                        }`}
+                      >
                         3
                       </span>
                       <span className="font-bold text-slate-900 dark:text-slate-100">EE 复核与案例记忆沉淀</span>
@@ -1575,7 +1598,11 @@ export default function FdcWorkbenchView({
                       type="button"
                       disabled={reviewBusy}
                       onClick={() => handleReview("confirmed")}
-                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1 shadow-sm"
+                      className={`px-3 py-1 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1 transition ${
+                        isFdcPendingReview
+                          ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm"
+                          : "bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                      }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       确认复核
@@ -1593,7 +1620,11 @@ export default function FdcWorkbenchView({
                       type="button"
                       onClick={handlePromoteCase}
                       disabled={promoteBusy}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1"
+                      className={`px-2.5 py-1 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1 transition ${
+                        reviewStatus === "confirmed"
+                          ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm"
+                          : "bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                      }`}
                     >
                       <Pin className="w-3.5 h-3.5" />
                       {promoteBusy ? "沉淀中..." : "沉淀案例"}
@@ -1605,6 +1636,8 @@ export default function FdcWorkbenchView({
                       className={`text-xs font-medium ${
                         reviewMsgTone === "error"
                           ? "text-rose-600 dark:text-rose-300"
+                          : reviewMsgTone === "warning"
+                          ? "text-amber-700 dark:text-amber-300"
                           : reviewMsgTone === "info"
                           ? "text-indigo-700 dark:text-indigo-300"
                           : "text-emerald-700 dark:text-emerald-300"

@@ -505,6 +505,117 @@ def _diagnose_infeasibility(
     )
 
 
+def _build_warm_start_hints(
+    *,
+    lots: list[dict[str, Any]],
+    eligible_by_lot: list[list[str]],
+    baseline_blocks: list[dict[str, Any]],
+    baseline_bars: list[dict[str, Any]],
+    q_deadline_ticks: dict[int, int],
+    priority_weights: dict[str, int],
+    setup_matrix: dict[str, dict[str, int]],
+    oht_cfg: dict[str, int],
+    setup_clean_penalty_scaled: int,
+    reroute_penalty_scaled: int,
+    horizon_min: int,
+    tick: int,
+) -> tuple[dict[int, str], dict[int, int]]:
+    """Build feasible CP-SAT warm-start hints without ever fabricating infeasible chamber assignments.
+
+    1) Priority-first + Q-Time-aware + recipe-affinity heuristic. Only records a lot if at least one
+       eligible chamber fits within horizon_min (never pre-seeding a fallback chamber/start that
+       rewinds ch_ready_h).
+    2) If priority-first fails to pack all lots within horizon_min, fall back to Greedy EDD baseline_bars
+       whenever all baseline bars fit within horizon_min and satisfy eligibility.
+    3) If neither heuristic packs all lots, return empty dicts so CP-SAT solves cleanly without bad hints.
+    """
+    num_lots = len(lots)
+    hint_ch_of: dict[int, str] = {}
+    hint_s_of: dict[int, int] = {}
+
+    ch_ready_h: dict[str, int] = {ch: 0 for ch in CHAMBER_IDS}
+    ch_last_h: dict[str, str | None] = {ch: None for ch in CHAMBER_IDS}
+    blocks_by_ch_h: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
+    for blk in baseline_blocks:
+        blocks_by_ch_h[blk["chamber_id"]].append(blk)
+    for ch in CHAMBER_IDS:
+        blocks_by_ch_h[ch].sort(key=lambda b: b["start_min"])
+
+    hint_order = sorted(
+        range(num_lots),
+        key=lambda idx: (
+            _PRIORITY_ORDER.get(lots[idx]["priority"], 2),
+            0 if lots[idx].get("q_time_limit_min") is not None else 1,
+            int(lots[idx]["due_min"]),
+            int(lots[idx].get("release_min", 0)),
+            idx,
+        ),
+    )
+    for j in hint_order:
+        lot = lots[j]
+        rcp = lot["recipe_id"]
+        dur = int(lot["duration_min"])
+        rel = int(lot.get("release_min", 0))
+        due = int(lot["due_min"])
+        w_p = int(priority_weights.get(lot["priority"], 1))
+        best_ch: str | None = None
+        best_cost: int | None = None
+        best_s: int | None = None
+        for ch in eligible_by_lot[j]:
+            oht_m = _oht_transfer_min(lot["initial_chamber"], ch, oht_cfg)
+            c_s, st_req = _earliest_chamber_slot(
+                ch_ready_t=ch_ready_h[ch],
+                prev_rcp=ch_last_h[ch],
+                rcp=rcp,
+                dur=dur,
+                earliest_arrival=rel + oht_m,
+                ch_blocks=blocks_by_ch_h[ch],
+                setup_matrix=setup_matrix,
+            )
+            c_e = c_s + dur
+            if c_e > horizon_min:
+                continue
+            q_pen = 0
+            if j in q_deadline_ticks:
+                exc_t = max(0, (c_s // tick) - q_deadline_ticks[j])
+                if exc_t > 0:
+                    q_pen = (25_000 * w_p) + (125 * w_p * tick * exc_t)
+            setup_pen = setup_clean_penalty_scaled if st_req > 0 else 0
+            cost = (
+                q_pen
+                + (w_p * 25) * max(0, c_e - due)
+                + setup_pen
+                + (0 if ch == lot["initial_chamber"] else reroute_penalty_scaled)
+                + c_e
+            )
+            if best_cost is None or cost < best_cost:
+                best_cost = cost
+                best_ch = ch
+                best_s = c_s
+        if best_ch is not None and best_s is not None and best_s + dur <= horizon_min:
+            hint_ch_of[j] = best_ch
+            hint_s_of[j] = best_s // tick
+            ch_ready_h[best_ch] = best_s + dur
+            ch_last_h[best_ch] = rcp
+
+    # Fallback to Greedy EDD hint only if priority-first failed to pack all lots within horizon
+    if len(hint_ch_of) < num_lots:
+        lot_id_to_idx = {lot["lot_id"]: idx for idx, lot in enumerate(lots)}
+        if len(baseline_bars) == num_lots and all(
+            bar.get("lot_id") in lot_id_to_idx
+            and int(bar["end_min"]) <= horizon_min
+            and bar["chamber_id"] in eligible_by_lot[lot_id_to_idx[bar["lot_id"]]]
+            for bar in baseline_bars
+        ):
+            hint_ch_of = {lot_id_to_idx[b["lot_id"]]: b["chamber_id"] for b in baseline_bars}
+            hint_s_of = {lot_id_to_idx[b["lot_id"]]: int(b["start_min"]) // tick for b in baseline_bars}
+        else:
+            hint_ch_of.clear()
+            hint_s_of.clear()
+
+    return hint_ch_of, hint_s_of
+
+
 def solve_etch_schedule(
     quarantined_chamber: str | None,
     down_duration_min: int = 360,
@@ -822,83 +933,20 @@ def solve_etch_schedule(
             pair_aux_vars.append((i, j, same_ij, ord_ij))
 
     # High-quality priority-first + Q-Time-aware + recipe-affinity warm-start hint (with lookahead)
-    hint_ch_of: dict[int, str] = {}
-    hint_s_of: dict[int, int] = {}
-
-    ch_ready_h: dict[str, int] = {ch: 0 for ch in CHAMBER_IDS}
-    ch_last_h: dict[str, str | None] = {ch: None for ch in CHAMBER_IDS}
-    blocks_by_ch_h: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHAMBER_IDS}
-    for blk in baseline_blocks:
-        blocks_by_ch_h[blk["chamber_id"]].append(blk)
-    for ch in CHAMBER_IDS:
-        blocks_by_ch_h[ch].sort(key=lambda b: b["start_min"])
-
-    hint_order = sorted(
-        range(num_lots),
-        key=lambda idx: (
-            _PRIORITY_ORDER.get(lots[idx]["priority"], 2),
-            0 if lots[idx].get("q_time_limit_min") is not None else 1,
-            int(lots[idx]["due_min"]),
-            int(lots[idx].get("release_min", 0)),
-            idx,
-        ),
+    hint_ch_of, hint_s_of = _build_warm_start_hints(
+        lots=lots,
+        eligible_by_lot=eligible_by_lot,
+        baseline_blocks=baseline_blocks,
+        baseline_bars=baseline_bars,
+        q_deadline_ticks=q_deadline_ticks,
+        priority_weights=priority_weights,
+        setup_matrix=setup_matrix,
+        oht_cfg=oht_cfg,
+        setup_clean_penalty_scaled=setup_clean_penalty_scaled,
+        reroute_penalty_scaled=reroute_penalty_scaled,
+        horizon_min=horizon_min,
+        tick=tick,
     )
-    for j in hint_order:
-        lot = lots[j]
-        rcp = lot["recipe_id"]
-        dur = int(lot["duration_min"])
-        rel = int(lot.get("release_min", 0))
-        due = int(lot["due_min"])
-        w_p = int(priority_weights.get(lot["priority"], 1))
-        best_ch = eligible_by_lot[j][0]
-        best_cost = 10**12
-        best_s = rel
-        for ch in eligible_by_lot[j]:
-            oht_m = _oht_transfer_min(lot["initial_chamber"], ch, oht_cfg)
-            c_s, st_req = _earliest_chamber_slot(
-                ch_ready_t=ch_ready_h[ch],
-                prev_rcp=ch_last_h[ch],
-                rcp=rcp,
-                dur=dur,
-                earliest_arrival=rel + oht_m,
-                ch_blocks=blocks_by_ch_h[ch],
-                setup_matrix=setup_matrix,
-            )
-            c_e = c_s + dur
-            if c_e > horizon_min:
-                continue
-            q_pen = 0
-            if j in q_deadline_ticks:
-                exc_t = max(0, (c_s // tick) - q_deadline_ticks[j])
-                if exc_t > 0:
-                    q_pen = (25_000 * w_p) + (125 * w_p * tick * exc_t)
-            setup_pen = setup_clean_penalty_scaled if st_req > 0 else 0
-            cost = (
-                q_pen
-                + (w_p * 25) * max(0, c_e - due)
-                + setup_pen
-                + (0 if ch == lot["initial_chamber"] else reroute_penalty_scaled)
-                + c_e
-            )
-            if cost < best_cost:
-                best_cost = cost
-                best_ch = ch
-                best_s = c_s
-        if best_s + dur <= horizon_min:
-            hint_ch_of[j] = best_ch
-            hint_s_of[j] = best_s // tick
-            ch_ready_h[best_ch] = best_s + dur
-            ch_last_h[best_ch] = rcp
-
-    # Fallback to Greedy EDD hint only if priority-first failed to pack all lots within horizon
-    if len(hint_ch_of) < num_lots:
-        lot_id_to_idx = {lot["lot_id"]: idx for idx, lot in enumerate(lots)}
-        if all(
-            bar["end_min"] <= horizon_min and bar["chamber_id"] in eligible_by_lot[lot_id_to_idx[bar["lot_id"]]]
-            for bar in baseline_bars
-        ):
-            hint_ch_of = {lot_id_to_idx[b["lot_id"]]: b["chamber_id"] for b in baseline_bars}
-            hint_s_of = {lot_id_to_idx[b["lot_id"]]: b["start_min"] // tick for b in baseline_bars}
 
     if len(hint_ch_of) == num_lots:
         used_ch_rcp: set[tuple[str, str]] = set()

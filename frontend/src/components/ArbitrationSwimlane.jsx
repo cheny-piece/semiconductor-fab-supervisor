@@ -1057,14 +1057,26 @@ function ArbitrationDecisionCard({
 
         {/* Handoff Bridge to Stage 3 Blast Radius & Dispatch */}
         {status === "resolved" && decision.primary_root && (
-          <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50/75 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/35 text-[11px] text-emerald-950 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-1.5">
+          <div
+            className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-1.5 ${
+              isBlockingFdcDegraded
+                ? "bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-100"
+                : "bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/35 text-emerald-950 dark:text-emerald-200"
+            }`}
+          >
             <span className="font-semibold">
               → 已联动下一步「止损方案与签批」：
-              {secondaryRoots.length > 0
+              {isBlockingFdcDegraded
+                ? ` 探针降级暂缓停腔，先针对 ${formatEntityLabel(decision.primary_root)} 回溯扣留围堵`
+                : secondaryRoots.length > 0
                 ? ` 联合围堵 ${1 + secondaryRoots.length} 处故障源（主 + 跨工段次生）`
                 : ` 针对 ${formatEntityLabel(decision.primary_root)} 回溯围堵`}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold shrink-0">
+            <span
+              className={`px-1.5 py-0.5 rounded text-white font-mono text-[10px] font-bold shrink-0 ${
+                isBlockingFdcDegraded ? "bg-amber-600" : "bg-emerald-600"
+              }`}
+            >
               ② → ③ 联动
             </span>
           </div>
@@ -1647,7 +1659,7 @@ export default function ArbitrationSwimlane({
     };
   }, [cardEvents, arbitration]);
 
-  const showWelcome = forceWelcome || (cardEvents.length === 0 && !arbitration && !streaming && !errorMsg);
+  const showWelcome = forceWelcome || (cardEvents.length === 0 && !arbitration && !streaming);
   const showExecutiveFirst = Boolean(arbitration) && !forceWelcome;
   const fdcChamberLabel = primaryFdcArtifact
     ? [primaryFdcArtifact.tool_id, primaryFdcArtifact.chamber_id].filter(Boolean).join(":")
@@ -1659,6 +1671,18 @@ export default function ArbitrationSwimlane({
   const rescuedWafers = Number(schedule?.kpis?.q_time_rescued_wafers ?? 0);
   const isFastPass = arbitration?.status === "fast_pass_normal";
   const isEscalated = arbitration?.status === "escalated_human_council";
+  const stage2YmsDegraded = Boolean(arbitration?.yms_degraded);
+  const stage2FdcDegraded = Boolean(arbitration?.fdc_degraded);
+  const isStage2BlockingDegraded =
+    arbitration?.status === "resolved" &&
+    (stage2FdcDegraded || arbitration?.allow_auto_quarantine === false);
+  const isStage2DegradedOrEscalated = isEscalated || isStage2BlockingDegraded;
+  const hasEtchDispatchGantt =
+    Boolean(schedule?.quarantined_chamber) && !isFastPass && !isEscalated;
+  const isStage2ScheduleInfeasible = Boolean(
+    schedule &&
+      (schedule.ok === false || String(schedule.solver_status || "").toUpperCase() === "INFEASIBLE")
+  );
 
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
@@ -1711,9 +1735,27 @@ export default function ArbitrationSwimlane({
             <button
               type="button"
               onClick={onGoToActionStage}
-              className="min-h-[34px] sm:min-h-0 px-2.5 py-1.5 sm:py-0.5 rounded-md border border-emerald-300 dark:border-emerald-500/45 bg-emerald-50/80 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 transition"
+              className={`min-h-[34px] sm:min-h-0 px-2.5 py-1.5 sm:py-0.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                isStage2DegradedOrEscalated
+                  ? "border-amber-300 dark:border-amber-500/45 bg-amber-50/80 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-200"
+                  : isStage2ScheduleInfeasible
+                  ? "border-rose-300 dark:border-rose-500/45 bg-rose-50/80 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-800 dark:text-rose-200"
+                  : "border-emerald-300 dark:border-emerald-500/45 bg-emerald-50/80 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200"
+              }`}
             >
-              <span>{hitlStatus === "approved" ? "查看签发回执" : "直达止损签批"}</span>
+              <span>
+                {hitlStatus === "approved"
+                  ? "查看签发回执"
+                  : hitlStatus === "rejected"
+                  ? "查看驳回记录"
+                  : isEscalated
+                  ? "查看人工会诊"
+                  : isStage2BlockingDegraded
+                  ? "查看降级处置"
+                  : isStage2ScheduleInfeasible
+                  ? "调整约束重算"
+                  : "直达止损签批"}
+              </span>
               <ArrowRight className="w-3 h-3" />
             </button>
           )}
@@ -1730,9 +1772,13 @@ export default function ArbitrationSwimlane({
           </div>
         )}
 
-        {/* Stage 1: Welcome / Trigger Overview */}
-        {showWelcome && !errorMsg && (
-          <div className="h-full flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-4 text-slate-500 dark:text-slate-400">
+        {/* Stage 1: Welcome / Trigger Overview (always visible even after stream abort/error) */}
+        {showWelcome && (
+          <div
+            className={`${
+              errorMsg ? "py-4" : "h-full"
+            } flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-4 text-slate-500 dark:text-slate-400`}
+          >
             <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-300">
               <Scale className="w-6 h-6" />
             </div>
@@ -1970,40 +2016,89 @@ export default function ArbitrationSwimlane({
                 })()}
 
                 {/* Next-Step Prominent Primary CTA Card (Guides Stage 2 -> Stage 3) */}
-                <div className="rounded-xl border-2 border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/75 dark:bg-emerald-950/30 p-3 space-y-2">
-                  <div className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
-                    {isFastPass
-                      ? "本批良率正常，已 0-Token 自动放行"
-                      : isEscalated
-                      ? "已触发零误停保护 · 查看预防性抽检建议"
-                      : `已生成止损方案：过去账扣留 ${affectedLots} 批${rescuedWafers > 0 ? ` · 未来账救回 ${rescuedWafers} 片` : ""}`}
-                  </div>
-                  <p className="text-[11px] text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
-                    {isFastPass
-                      ? "无需停腔或扣留，可切换到典型冲突场景体验多 Agent 跨源证伪与 OR-Tools 重排。"
-                      : "进入下一画面同屏核对「A. 过去账扣货清单」与「B. 未来账改前 vs 改后 6 腔大甘特图」，确认后人工签批生效。"}
-                  </p>
-                  {isFastPass ? (
-                    <button
-                      type="button"
-                      disabled={!onQuickDemoLaunch || streaming}
-                      onClick={() => onQuickDemoLaunch?.("SCEN-10")}
-                      className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition"
-                    >
-                      <span>体验典型冲突案例 (SCEN-10)</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => onGoToActionStage?.()}
-                      className="w-full min-h-[42px] sm:min-h-0 py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition"
-                    >
-                      <span>下一步：查看止损方案与签批</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
+                {(() => {
+                  const stage2ActionCardCls = isStage2DegradedOrEscalated
+                    ? "border-amber-300 dark:border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30"
+                    : isStage2ScheduleInfeasible
+                    ? "border-rose-300 dark:border-rose-500/50 bg-rose-50/80 dark:bg-rose-950/30"
+                    : "border-emerald-300 dark:border-emerald-500/50 bg-emerald-50/75 dark:bg-emerald-950/30";
+                  const stage2ActionTitleCls = isStage2DegradedOrEscalated
+                    ? "text-amber-950 dark:text-amber-100"
+                    : isStage2ScheduleInfeasible
+                    ? "text-rose-950 dark:text-rose-100"
+                    : "text-emerald-950 dark:text-emerald-100";
+                  const stage2ActionBodyCls = isStage2DegradedOrEscalated
+                    ? "text-amber-900/90 dark:text-amber-200/90"
+                    : isStage2ScheduleInfeasible
+                    ? "text-rose-900/90 dark:text-rose-200/90"
+                    : "text-emerald-900/90 dark:text-emerald-200/90";
+                  const stage2ActionBtnCls = isStage2DegradedOrEscalated
+                    ? "bg-amber-600 hover:bg-amber-500 text-white"
+                    : isStage2ScheduleInfeasible
+                    ? "bg-rose-600 hover:bg-rose-500 text-white"
+                    : "bg-emerald-600 hover:bg-emerald-500 text-white";
+                  const stage2ActionTitle = isFastPass
+                    ? "本批良率正常，已 0-Token 自动放行"
+                    : isEscalated && (stage2YmsDegraded || stage2FdcDegraded)
+                    ? "下游服务离线降级 · 严禁自动停腔，转人工会诊"
+                    : isEscalated
+                    ? "已触发诚实弃权保护 · 严禁自动停腔，转人工会诊"
+                    : isStage2BlockingDegraded
+                    ? `竞争腔 FDC 探针降级 · 暂缓自动停腔（过去账扣留 ${affectedLots} 批）`
+                    : isStage2ScheduleInfeasible
+                    ? "当前排程无可行解 (INFEASIBLE) · 请先放宽约束再签批"
+                    : !hasEtchDispatchGantt
+                    ? `已锁定非刻蚀真凶：过去账扣留 ${affectedLots} 批 · 刻蚀 6 腔免停`
+                    : `已生成止损方案：过去账扣留 ${affectedLots} 批${rescuedWafers > 0 ? ` · 未来账救回 ${rescuedWafers} 片` : ""}`;
+                  const stage2ActionBody = isFastPass
+                    ? "无需停腔或扣留，可切换到典型冲突场景体验多 Agent 跨源证伪与 OR-Tools 重排。"
+                    : isEscalated
+                    ? "本工单已升级人工专家会诊，不生成 6 腔停机重排甘特图且禁止自动签发；进入下一画面核对预防性抽检清单，或登记避坑案例回写飞轮库。"
+                    : isStage2BlockingDegraded
+                    ? "因竞争刻蚀腔室 FDC 探针不可达，已触发安全门禁暂缓自动停腔（无 6 腔停机重排甘特图）；进入下一画面先核对「A. 过去账扣货清单」并待现场人工复核。"
+                    : isStage2ScheduleInfeasible
+                    ? "当前追改约束下有效排产为 0 批，禁止直接签发空排程；进入下一画面放宽左侧禁排或 PM 保养窗，重新求解可行方案后再签批。"
+                    : !hasEtchDispatchGantt
+                    ? "真凶位于非刻蚀工序，刻蚀集群 6 腔室维持满产无需停机重排；进入下一画面核对「A. 过去账扣货清单」并完成人工签批生效。"
+                    : "进入下一画面同屏核对「A. 过去账扣货清单」与「B. 未来账改前 vs 改后 6 腔大甘特图」，确认后人工签批生效。";
+                  const stage2ActionCtaText = isEscalated
+                    ? "下一步：查看人工会诊与预防性扣留"
+                    : isStage2BlockingDegraded
+                    ? "下一步：查看扣留清单与降级保护"
+                    : isStage2ScheduleInfeasible
+                    ? "下一步：放宽约束并重算排程"
+                    : "下一步：查看止损方案与签批";
+                  return (
+                    <div className={`rounded-xl border-2 p-3 space-y-2 ${stage2ActionCardCls}`}>
+                      <div className={`text-xs font-extrabold ${stage2ActionTitleCls}`}>
+                        {stage2ActionTitle}
+                      </div>
+                      <p className={`text-[11px] leading-relaxed ${stage2ActionBodyCls}`}>
+                        {stage2ActionBody}
+                      </p>
+                      {isFastPass ? (
+                        <button
+                          type="button"
+                          disabled={!onQuickDemoLaunch || streaming}
+                          onClick={() => onQuickDemoLaunch?.("SCEN-10")}
+                          className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition"
+                        >
+                          <span>体验典型冲突案例 (SCEN-10)</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onGoToActionStage?.()}
+                          className={`w-full min-h-[42px] sm:min-h-0 py-2.5 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition ${stage2ActionBtnCls}`}
+                        >
+                          <span>{stage2ActionCtaText}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

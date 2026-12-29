@@ -785,6 +785,11 @@ export default function DispatchGanttPanel({
     schedule &&
       (schedule.ok === false || String(schedule.solver_status || "").toUpperCase() === "INFEASIBLE")
   );
+  const isDisplayScheduleInfeasible = Boolean(
+    displaySchedule &&
+      (displaySchedule.ok === false ||
+        String(displaySchedule.solver_status || "").toUpperCase() === "INFEASIBLE")
+  );
   const canApproveAndEditSchedule = Boolean(incidentId) && arbStatus === "resolved" && !isFinalized;
   const canEditOrApproveNow = canApproveAndEditSchedule && !isWipPreviewActive;
   const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;
@@ -1447,12 +1452,13 @@ export default function DispatchGanttPanel({
           {/* RIGHT COLUMN (7/12): B. Future Account (OR-Tools CP-SAT vs Greedy EDD Wide Gantt Comparison) */}
           <div className="xl:col-span-7 flex flex-col gap-2.5 min-w-0 xl:min-h-0 xl:overflow-y-auto pr-0.5">
             {showZeroFalseStopCard && (() => {
-              const useAmberDegradedCard =
-                isBlockingFdcDegraded || (isEscalated && (ymsDegraded || fdcDegraded));
+              const useAmberDegradedCard = isBlockingFdcDegraded || isEscalated;
               const cardTitle = isBlockingFdcDegraded
                 ? "B. 未来账 · FDC 探针降级保护（暂缓自动停腔）"
                 : isEscalated && (ymsDegraded || fdcDegraded)
                 ? "B. 未来账 · 下游服务离线降级（严禁自动停腔）"
+                : isEscalated
+                ? "B. 未来账 · 已触发诚实弃权保护（严禁自动停腔）"
                 : "B. 未来账 · 无需停用刻蚀腔室（零误停保护生效）";
               const cardBody =
                 arbStatus === "fast_pass_normal"
@@ -1586,43 +1592,67 @@ export default function DispatchGanttPanel({
                   </div>
                 )}
 
-                {/* Plain-Chinese "Why Re-Dispatch?" Dynamic Summary */}
-                <div className="px-3 py-2 rounded-xl bg-emerald-50/85 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-950 dark:text-emerald-100 leading-relaxed flex items-start gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="font-extrabold">为什么要改排班？</strong>
-                    坏腔{" "}
-                    <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
-                      {quarantinedChambersList.join(" + ")}
-                    </span>{" "}
-                    停修 {downHours} 小时期间：
-                    {baseQViol > 0 ? (
-                      <>
-                        若按工厂原顺序硬排，
-                        {rescuedLotShortIds.length > 0 ? (
-                          <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
-                            {rescuedLotShortIds.slice(0, 4).join("、")}
-                          </span>
-                        ) : (
-                          `${baseQViol} 批货`
-                        )}
-                        将因等待超时（超 Q-Time）报废；AI 重排将其调度至其余 {healthyChamberCount} 个认证好腔，
-                        <strong className="text-emerald-700 dark:text-emerald-300">
-                          抢救回 {rescuedLots} 批（{rescuedWafers} 片）
-                        </strong>
-                        ，加急货少等 {hotSavedHours.toFixed(1)}h，洗腔由 {baseCleans} 次降至 {optCleans} 次。
-                      </>
-                    ) : (
-                      <>
-                        AI 全局重排将排队批次重新分配到其余 {healthyChamberCount} 个健康认证腔室，加急货少等{" "}
-                        <strong className="text-emerald-700 dark:text-emerald-300">{hotSavedHours.toFixed(1)}h</strong>
-                        ，总加权延误减少{" "}
-                        <strong className="text-emerald-700 dark:text-emerald-300">{savedTardinessH.toFixed(1)}h</strong>
-                        ，洗腔次数由 {baseCleans} 次降至 {optCleans} 次。
-                      </>
-                    )}
+                {/* Plain-Chinese "Why Re-Dispatch?" Dynamic Summary OR Infeasible Red Alert */}
+                {isDisplayScheduleInfeasible ? (
+                  <div
+                    role="alert"
+                    className="px-3 py-2.5 rounded-xl bg-rose-50/90 dark:bg-rose-950/35 border-2 border-rose-300 dark:border-rose-500/50 text-xs text-rose-950 dark:text-rose-100 leading-relaxed flex items-start gap-2"
+                  >
+                    <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div>
+                        <strong className="font-extrabold">CP-SAT 排程无可行解 (INFEASIBLE)：</strong>
+                        坏腔{" "}
+                        <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                          {quarantinedChambersList.join(" + ")}
+                        </span>{" "}
+                        停修 {downHours} 小时期间，叠加当前腔室禁排或 PM 保养窗后剩余产能不足以容纳全部待排批次（有效排产 0 批），禁止签发空排程；请在左侧解除部分禁排腔室或放宽 PM 窗口后重算。
+                      </div>
+                      {displaySchedule.conflict_reason && (
+                        <div className="text-[11px] text-rose-800 dark:text-rose-200/90">
+                          求解器诊断：{displaySchedule.conflict_reason}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-50/85 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-950 dark:text-emerald-100 leading-relaxed flex items-start gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="font-extrabold">为什么要改排班？</strong>
+                      坏腔{" "}
+                      <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                        {quarantinedChambersList.join(" + ")}
+                      </span>{" "}
+                      停修 {downHours} 小时期间：
+                      {baseQViol > 0 ? (
+                        <>
+                          若按工厂原顺序硬排，
+                          {rescuedLotShortIds.length > 0 ? (
+                            <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                              {rescuedLotShortIds.slice(0, 4).join("、")}
+                            </span>
+                          ) : (
+                            `${baseQViol} 批货`
+                          )}
+                          将因等待超时（超 Q-Time）报废；AI 重排将其调度至其余 {healthyChamberCount} 个认证好腔，
+                          <strong className="text-emerald-700 dark:text-emerald-300">
+                            抢救回 {rescuedLots} 批（{rescuedWafers} 片）
+                          </strong>
+                          ，加急货少等 {hotSavedHours.toFixed(1)}h，洗腔由 {baseCleans} 次降至 {optCleans} 次。
+                        </>
+                      ) : (
+                        <>
+                          AI 全局重排将排队批次重新分配到其余 {healthyChamberCount} 个健康认证腔室，加急货少等{" "}
+                          <strong className="text-emerald-700 dark:text-emerald-300">{hotSavedHours.toFixed(1)}h</strong>
+                          ，总加权延误减少{" "}
+                          <strong className="text-emerald-700 dark:text-emerald-300">{savedTardinessH.toFixed(1)}h</strong>
+                          ，洗腔次数由 {baseCleans} 次降至 {optCleans} 次。
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Cross-Bay Composite Action Explanation */}
                 {nonEtchSecondaryRoots.length > 0 && (
@@ -1637,37 +1667,52 @@ export default function DispatchGanttPanel({
                   </div>
                 )}
 
-                {(displaySchedule.solver_status === "INFEASIBLE" || displaySchedule.ok === false) && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-400 text-amber-900 dark:text-amber-200 text-xs">
-                    <strong>CP-SAT 排程无可行解 (INFEASIBLE)：</strong>
-                    {displaySchedule.conflict_reason || "当前叠加禁行窗与资质约束冲突，请放宽自然语言约束。"}
-                  </div>
-                )}
-
                 {/* 4 KPI Benefit Cards */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="p-2 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-500/30">
-                    <div className="text-[10px] text-indigo-800 dark:text-indigo-300 font-medium">
+                  <div
+                    className={`p-2 rounded-lg border ${
+                      isDisplayScheduleInfeasible
+                        ? "bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800"
+                        : "bg-indigo-50/80 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-500/30"
+                    }`}
+                  >
+                    <div
+                      className={`text-[10px] font-medium ${
+                        isDisplayScheduleInfeasible
+                          ? "text-slate-600 dark:text-slate-400"
+                          : "text-indigo-800 dark:text-indigo-300"
+                      }`}
+                    >
                       加急货延误降幅
                     </div>
-                    <div className="text-sm font-extrabold font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
-                      -{Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(1)}%
+                    <div
+                      className={`text-sm font-extrabold font-mono mt-0.5 ${
+                        isDisplayScheduleInfeasible
+                          ? "text-slate-500 dark:text-slate-400"
+                          : "text-indigo-700 dark:text-indigo-300"
+                      }`}
+                    >
+                      {isDisplayScheduleInfeasible
+                        ? "--"
+                        : `-${Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(1)}%`}
                     </div>
                     <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                      Hot Lot 少等 {hotSavedHours.toFixed(1)}h
+                      {isDisplayScheduleInfeasible
+                        ? "无可行解（未生成排程）"
+                        : `Hot Lot 少等 ${hotSavedHours.toFixed(1)}h`}
                     </div>
                   </div>
 
                   <div
                     className={`p-2 rounded-lg border ${
-                      optQViol > 0
+                      isDisplayScheduleInfeasible || optQViol > 0
                         ? "bg-rose-50/85 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/40"
                         : "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30"
                     }`}
                   >
                     <div
                       className={`text-[10px] font-medium ${
-                        optQViol > 0
+                        isDisplayScheduleInfeasible || optQViol > 0
                           ? "text-rose-800 dark:text-rose-300"
                           : "text-emerald-800 dark:text-emerald-300"
                       }`}
@@ -1676,27 +1721,51 @@ export default function DispatchGanttPanel({
                     </div>
                     <div
                       className={`text-sm font-extrabold font-mono mt-0.5 ${
-                        optQViol > 0
+                        isDisplayScheduleInfeasible || optQViol > 0
                           ? "text-rose-700 dark:text-rose-300"
                           : "text-emerald-700 dark:text-emerald-300"
                       }`}
                     >
-                      +{rescuedLots} 批 ({rescuedWafers}片)
+                      {isDisplayScheduleInfeasible
+                        ? "无可行解"
+                        : `+${rescuedLots} 批 (${rescuedWafers}片)`}
                     </div>
                     <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                      改前超期 {baseQViol} → 改后 {optQViol} 批
+                      {isDisplayScheduleInfeasible
+                        ? `改前超期 ${baseQViol} 批 · 改后未生成排程`
+                        : `改前超期 ${baseQViol} → 改后 ${optQViol} 批`}
                     </div>
                   </div>
 
-                  <div className="p-2 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-500/25">
-                    <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
+                  <div
+                    className={`p-2 rounded-lg border ${
+                      isDisplayScheduleInfeasible
+                        ? "bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800"
+                        : "bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-500/25"
+                    }`}
+                  >
+                    <div
+                      className={`text-[10px] font-medium ${
+                        isDisplayScheduleInfeasible
+                          ? "text-slate-600 dark:text-slate-400"
+                          : "text-emerald-800 dark:text-emerald-300"
+                      }`}
+                    >
                       总延误与洗腔节省
                     </div>
-                    <div className="text-sm font-extrabold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
-                      省 {savedTardinessH.toFixed(1)} h
+                    <div
+                      className={`text-sm font-extrabold font-mono mt-0.5 ${
+                        isDisplayScheduleInfeasible
+                          ? "text-slate-500 dark:text-slate-400"
+                          : "text-emerald-700 dark:text-emerald-300"
+                      }`}
+                    >
+                      {isDisplayScheduleInfeasible ? "--" : <>省 {savedTardinessH.toFixed(1)} h</>}
                     </div>
                     <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                      洗腔 {baseCleans}→{optCleans} 次
+                      {isDisplayScheduleInfeasible
+                        ? "有效排产 0 批（需放宽约束）"
+                        : `洗腔 ${baseCleans}→${optCleans} 次`}
                     </div>
                   </div>
 
@@ -1707,8 +1776,16 @@ export default function DispatchGanttPanel({
                     <div className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-100 mt-0.5">
                       {Number(displaySchedule.solve_time_ms ?? 0).toFixed(1)} ms
                     </div>
-                    <div className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                      改派 {Number(kpis.oht_rerouted_lots ?? 0)} 批 · OHT {Number(kpis.avg_oht_min ?? 0).toFixed(1)}m
+                    <div
+                      className={`text-[9px] font-mono truncate ${
+                        isDisplayScheduleInfeasible
+                          ? "text-rose-600 dark:text-rose-400 font-semibold"
+                          : "text-emerald-600 dark:text-emerald-400"
+                      }`}
+                    >
+                      {isDisplayScheduleInfeasible
+                        ? "求解状态：INFEASIBLE（0 批）"
+                        : `改派 ${Number(kpis.oht_rerouted_lots ?? 0)} 批 · OHT ${Number(kpis.avg_oht_min ?? 0).toFixed(1)}m`}
                     </div>
                   </div>
                 </div>
@@ -1743,7 +1820,9 @@ export default function DispatchGanttPanel({
                       onClick={() => setGanttMode("optimized")}
                       className={`flex-1 sm:flex-none min-h-[32px] sm:min-h-0 px-2 py-1 sm:py-0.5 rounded font-semibold transition ${
                         ganttMode === "optimized"
-                          ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm"
+                          ? isDisplayScheduleInfeasible
+                            ? "bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 shadow-sm"
+                            : "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm"
                           : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                       }`}
                     >
@@ -1807,10 +1886,26 @@ export default function DispatchGanttPanel({
 
                   {(ganttMode === "split" || ganttMode === "optimized") && (
                     <GanttTimelineSection
-                      title={`改后 · AI 智能重排方案（推荐采用 · ${optQViol} 批超期）`}
-                      subtitle="OR-Tools CP-SAT · ⇄ 跨腔改派 · 兼顾 Q-Time / OHT / 洗腔"
-                      accentCls="text-emerald-700 dark:text-emerald-300"
-                      borderCls="border-emerald-300/80 dark:border-emerald-500/35"
+                      title={
+                        isDisplayScheduleInfeasible
+                          ? "改后 · 当前约束无可行排程（有效排产 0 批 · 禁止签发）"
+                          : `改后 · AI 智能重排方案（推荐采用 · ${optQViol} 批超期）`
+                      }
+                      subtitle={
+                        isDisplayScheduleInfeasible
+                          ? "OR-Tools CP-SAT 求解无解 (INFEASIBLE) · 请放宽左侧禁排或 PM 窗口后重算"
+                          : "OR-Tools CP-SAT · ⇄ 跨腔改派 · 兼顾 Q-Time / OHT / 洗腔"
+                      }
+                      accentCls={
+                        isDisplayScheduleInfeasible
+                          ? "text-rose-700 dark:text-rose-300"
+                          : "text-emerald-700 dark:text-emerald-300"
+                      }
+                      borderCls={
+                        isDisplayScheduleInfeasible
+                          ? "border-rose-300/80 dark:border-rose-500/40"
+                          : "border-emerald-300/80 dark:border-emerald-500/35"
+                      }
                       chambers={chambers}
                       bars={optimizedBars}
                       blockedWindows={blockedWindows}

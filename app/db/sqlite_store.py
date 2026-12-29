@@ -96,6 +96,15 @@ def _hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def _safe_rollback(conn: sqlite3.Connection) -> None:
+    """Safely roll back an active SQLite transaction without masking the original exception."""
+    try:
+        if getattr(conn, "in_transaction", True):
+            conn.execute("ROLLBACK;")
+    except Exception:
+        pass
+
+
 class SQLiteSupervisorStore:
     """WAL-mode SQLite store for incidents, SSE checkpoints, approval tokens, case memory, pitfalls, and quota."""
 
@@ -451,7 +460,7 @@ class SQLiteSupervisorStore:
                     )
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -472,7 +481,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -740,7 +749,7 @@ class SQLiteSupervisorStore:
                 conn.execute("COMMIT;")
                 return deleted
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -768,19 +777,19 @@ class SQLiteSupervisorStore:
                     (incident_id,),
                 ).fetchone()
                 if row is None:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise KeyError(incident_id)
                 cur_ver = int(row["version"])
                 if cur_ver != int(expected_version):
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
                 cur_hitl = str(row["hitl_status"] or "").strip().lower()
                 if cur_hitl in FINALIZED_HITL_STATUSES:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
                 if cur_status in {"escalated_human_council", "fast_pass_normal"}:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "update_constraints")
 
                 new_ver = cur_ver + 1
@@ -809,7 +818,7 @@ class SQLiteSupervisorStore:
                     ),
                 )
                 if cur.rowcount != 1:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
 
                 conn.execute(
@@ -836,10 +845,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                try:
-                    conn.execute("ROLLBACK;")
-                except Exception:
-                    pass
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -882,7 +888,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -921,7 +927,7 @@ class SQLiteSupervisorStore:
                 conn.execute("COMMIT;")
                 return ok
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 return False
             finally:
                 conn.close()
@@ -950,23 +956,23 @@ class SQLiteSupervisorStore:
                 conn.execute("BEGIN IMMEDIATE;")
                 row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
                 if row is None:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise KeyError(incident_id)
                 cur_ver = int(row["version"])
                 if cur_ver != int(expected_version):
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
                 cur_hitl = str(row["hitl_status"] or "").strip().lower()
                 if cur_hitl in FINALIZED_HITL_STATUSES:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
                 if cur_status in {"escalated_human_council", "fast_pass_normal"}:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "approve")
                 sched = json.loads(row["schedule_json"] or "{}")
                 if is_schedule_infeasible(sched):
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, "infeasible_schedule", "approve")
 
                 arb = json.loads(row["arbitration_json"] or "{}")
@@ -984,7 +990,7 @@ class SQLiteSupervisorStore:
                     (new_ver, json.dumps(committed_order, ensure_ascii=False), now, incident_id, cur_ver),
                 )
                 if cur.rowcount != 1:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
 
                 is_sim_inc = bool(
@@ -1053,10 +1059,7 @@ class SQLiteSupervisorStore:
                     "pitfall_id": None,
                 }
             except Exception:
-                try:
-                    conn.execute("ROLLBACK;")
-                except Exception:
-                    pass
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -1079,19 +1082,19 @@ class SQLiteSupervisorStore:
                 conn.execute("BEGIN IMMEDIATE;")
                 row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
                 if row is None:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise KeyError(incident_id)
                 cur_ver = int(row["version"])
                 if cur_ver != int(expected_version):
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
                 cur_hitl = str(row["hitl_status"] or "").strip().lower()
                 if cur_hitl in FINALIZED_HITL_STATUSES:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
                 if cur_status == "fast_pass_normal":
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "reject")
 
                 new_ver = cur_ver + 1
@@ -1107,7 +1110,7 @@ class SQLiteSupervisorStore:
                     (new_ver, now, incident_id, cur_ver),
                 )
                 if cur.rowcount != 1:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     raise OptimisticLockError(incident_id, int(expected_version), cur_ver)
 
                 is_sim_inc = bool(
@@ -1173,10 +1176,7 @@ class SQLiteSupervisorStore:
                     "pitfall_id": effective_pitfall_id,
                 }
             except Exception:
-                try:
-                    conn.execute("ROLLBACK;")
-                except Exception:
-                    pass
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -1361,7 +1361,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -1435,7 +1435,7 @@ class SQLiteSupervisorStore:
                 conn.execute("COMMIT;")
                 return False
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 return False
             finally:
                 conn.close()
@@ -1460,7 +1460,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
             finally:
                 conn.close()
 
@@ -1491,7 +1491,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -1692,7 +1692,7 @@ class SQLiteSupervisorStore:
                 conn.execute("COMMIT;")
                 return {"sim_id": sim_id, "evicted_sim_ids": evicted, "created_at": now}
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -1761,7 +1761,7 @@ class SQLiteSupervisorStore:
                 conn.execute("COMMIT;")
                 return {"removed_scenarios": int(c1 or 0), "removed_incidents": c2}
             except Exception:
-                conn.execute("ROLLBACK;")
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
@@ -1903,7 +1903,7 @@ class SQLiteSupervisorStore:
                 prune_audit_cnt = max(0, audit_total - keep_audit)
 
                 if dry_run:
-                    conn.execute("ROLLBACK;")
+                    _safe_rollback(conn)
                     return {
                         "ok": True,
                         "dry_run": True,
@@ -1992,10 +1992,7 @@ class SQLiteSupervisorStore:
                 )
                 conn.execute("COMMIT;")
             except Exception:
-                try:
-                    conn.execute("ROLLBACK;")
-                except Exception:
-                    pass
+                _safe_rollback(conn)
                 raise
             finally:
                 conn.close()
