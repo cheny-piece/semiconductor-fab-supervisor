@@ -128,6 +128,7 @@ function formatShortTime(ts) {
 export default function UnifiedKnowledgeCenter({
   active,
   initialSubTab = "supervisor",
+  initialSubTabTick = 0,
   authMode = null,
   onOpenAuthKeyPopover = null,
   onOpenYmsAnalysis,
@@ -175,6 +176,7 @@ export default function UnifiedKnowledgeCenter({
   const [ymsAnalyses, setYmsAnalyses] = useState([]);
   const [ymsMsg, setYmsMsg] = useState({ text: "", isError: false });
   const [ymsBusy, setYmsBusy] = useState(false);
+  const [ymsGovLoading, setYmsGovLoading] = useState(false);
   const [ymsLoaded, setYmsLoaded] = useState(false);
 
   // --- FDC Manual & Case Governance + Settings ---
@@ -188,6 +190,7 @@ export default function UnifiedKnowledgeCenter({
   const [fdcAudit, setFdcAudit] = useState(null);
   const [fdcMsg, setFdcMsg] = useState({ text: "", isError: false });
   const [fdcBusy, setFdcBusy] = useState(false);
+  const [fdcGovLoading, setFdcGovLoading] = useState(false);
   const [fdcLoaded, setFdcLoaded] = useState(false);
 
   const supAbortRef = useRef(null);
@@ -198,6 +201,8 @@ export default function UnifiedKnowledgeCenter({
   const ymsActAbortRef = useRef(null);
   const fdcActAbortRef = useRef(null);
   const replayAbortRef = useRef(null);
+  const prevActiveRef = useRef(false);
+  const staleTabsRef = useRef({ supervisor: false, yms: false, fdc: false });
 
   useEffect(() => {
     return () => {
@@ -214,7 +219,7 @@ export default function UnifiedKnowledgeCenter({
 
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
-  }, [initialSubTab]);
+  }, [initialSubTab, initialSubTabTick]);
 
   // Loaders (with AbortController race/unmount guards & zero silent non-2xx swallowing)
   const loadSupervisorData = async (q = ocapQuery) => {
@@ -290,6 +295,7 @@ export default function UnifiedKnowledgeCenter({
     if (ymsGovAbortRef.current) ymsGovAbortRef.current.abort();
     const ctrl = new AbortController();
     ymsGovAbortRef.current = ctrl;
+    setYmsGovLoading(true);
     try {
       const [rc, ra] = await Promise.all([
         fetch(ymsApiUrl("api/yms/cases?status=all"), { signal: ctrl.signal }),
@@ -320,6 +326,7 @@ export default function UnifiedKnowledgeCenter({
     } finally {
       if (ymsGovAbortRef.current === ctrl) {
         ymsGovAbortRef.current = null;
+        setYmsGovLoading(false);
         setYmsLoaded(true);
       }
     }
@@ -355,6 +362,7 @@ export default function UnifiedKnowledgeCenter({
     if (fdcGovAbortRef.current) fdcGovAbortRef.current.abort();
     const ctrl = new AbortController();
     fdcGovAbortRef.current = ctrl;
+    setFdcGovLoading(true);
     try {
       const [rc, rs, ra] = await Promise.all([
         fetch(ymsApiUrl("api/hub/fdc/cases"), { signal: ctrl.signal }),
@@ -394,21 +402,44 @@ export default function UnifiedKnowledgeCenter({
     } finally {
       if (fdcGovAbortRef.current === ctrl) {
         fdcGovAbortRef.current = null;
+        setFdcGovLoading(false);
         setFdcLoaded(true);
       }
     }
   };
 
   useEffect(() => {
-    if (!active) return;
-    if (subTab === "supervisor" && !supLoaded) loadSupervisorData("");
-    if (subTab === "yms" && !ymsLoaded) {
-      loadYmsGovernance();
-      loadYmsKb("");
+    if (!active) {
+      if (prevActiveRef.current) {
+        staleTabsRef.current = { supervisor: true, yms: true, fdc: true };
+      }
+      prevActiveRef.current = false;
+      return;
     }
-    if (subTab === "fdc" && !fdcLoaded) {
-      loadFdcGovernance();
-      loadFdcKb(fdcQuery);
+    prevActiveRef.current = true;
+    if (subTab === "supervisor") {
+      if (!supLoaded || staleTabsRef.current.supervisor) {
+        staleTabsRef.current.supervisor = false;
+        loadSupervisorData(ocapQuery);
+      }
+    } else if (subTab === "yms") {
+      if (!ymsLoaded) {
+        staleTabsRef.current.yms = false;
+        loadYmsGovernance();
+        loadYmsKb("");
+      } else if (staleTabsRef.current.yms) {
+        staleTabsRef.current.yms = false;
+        loadYmsGovernance();
+      }
+    } else if (subTab === "fdc") {
+      if (!fdcLoaded) {
+        staleTabsRef.current.fdc = false;
+        loadFdcGovernance();
+        loadFdcKb(fdcQuery);
+      } else if (staleTabsRef.current.fdc) {
+        staleTabsRef.current.fdc = false;
+        loadFdcGovernance();
+      }
     }
   }, [active, subTab, supLoaded, ymsLoaded, fdcLoaded]);
 
@@ -1066,9 +1097,11 @@ export default function UnifiedKnowledgeCenter({
               </h3>
               <button
                 type="button"
+                disabled={ymsGovLoading}
                 onClick={loadYmsGovernance}
-                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline"
+                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 inline-flex items-center gap-1"
               >
+                <RefreshCw className={`w-3 h-3 ${ymsGovLoading ? "animate-spin" : ""}`} />
                 刷新
               </button>
             </div>
@@ -1188,6 +1221,16 @@ export default function UnifiedKnowledgeCenter({
                     className={`px-2 py-0.5 rounded text-[11px] font-semibold ${fdcCaseTab === "revoked" ? "bg-slate-700 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
                   >
                     已作废 ({fdcRevokedCases.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fdcGovLoading}
+                    onClick={loadFdcGovernance}
+                    title="刷新 FDC 案例记忆、阈值配置与审计指标"
+                    className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-[11px] text-indigo-600 dark:text-indigo-400 font-medium inline-flex items-center gap-1 transition"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${fdcGovLoading ? "animate-spin" : ""}`} />
+                    刷新
                   </button>
                 </div>
               </div>

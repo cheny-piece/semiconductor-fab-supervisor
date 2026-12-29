@@ -223,6 +223,18 @@ export default function FdcWorkbenchView({
   const promoteSeqRef = useRef(0);
   const activeAnalysisIdRef = useRef("");
   const lastSyncedFdcRef = useRef("");
+  const streamingWaferRef = useRef("");
+  const lastLoadedWaferRef = useRef("");
+
+  const abortActiveFdcStream = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+      streamingWaferRef.current = "";
+      setStreaming(false);
+      setStageMsg("");
+    }
+  };
 
   useEffect(() => {
     const aid = analysisResult?.id || analysisResult?.analysis_id;
@@ -300,6 +312,7 @@ export default function FdcWorkbenchView({
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
+        streamingWaferRef.current = "";
       }
       if (channelAbortRef.current) {
         channelAbortRef.current.abort();
@@ -342,6 +355,9 @@ export default function FdcWorkbenchView({
     const key = `${ctxW}|${activeContext?.syncToken || 0}`;
     if (key === lastSyncedFdcRef.current) return;
     lastSyncedFdcRef.current = key;
+    if (abortRef.current && streamingWaferRef.current.toLowerCase() !== ctxW.toLowerCase()) {
+      abortActiveFdcStream();
+    }
     setSelectedWafer(ctxW);
     if (initialized && !alarms.some((a) => String(a.wafer_id || "").toLowerCase() === ctxW.toLowerCase())) {
       loadAlarms({ reloadDetail: false });
@@ -350,26 +366,40 @@ export default function FdcWorkbenchView({
 
   useEffect(() => {
     if (!selectedWafer) return;
-    if (channelAbortRef.current) {
-      channelAbortRef.current.abort();
-      channelAbortRef.current = null;
+    const isWaferChanged = lastLoadedWaferRef.current !== selectedWafer;
+    lastLoadedWaferRef.current = selectedWafer;
+
+    if (isWaferChanged) {
+      const sameStreamingWafer =
+        Boolean(abortRef.current) &&
+        streamingWaferRef.current.toLowerCase() === String(selectedWafer).toLowerCase();
+      if (abortRef.current && !sameStreamingWafer) {
+        abortActiveFdcStream();
+      }
+      if (channelAbortRef.current) {
+        channelAbortRef.current.abort();
+        channelAbortRef.current = null;
+      }
+      if (uploadDetailAbortRef.current) {
+        uploadDetailAbortRef.current.abort();
+        uploadDetailAbortRef.current = null;
+      }
+      setExtraChannel(null);
+      setSelectedChannelVar("");
+      setShowAllWaveforms(false);
+      if (!sameStreamingWafer) {
+        invalidateFdcActions();
+        activeAnalysisIdRef.current = "";
+        setAnalysisResult(null);
+        setToolTrace([]);
+        setFollowups([]);
+        setReviewMsg("");
+        setReviewStatus("pending");
+        setShowToolTrace(false);
+      }
     }
-    if (uploadDetailAbortRef.current) {
-      uploadDetailAbortRef.current.abort();
-      uploadDetailAbortRef.current = null;
-    }
+
     const controller = new AbortController();
-    invalidateFdcActions();
-    activeAnalysisIdRef.current = "";
-    setExtraChannel(null);
-    setSelectedChannelVar("");
-    setAnalysisResult(null);
-    setToolTrace([]);
-    setFollowups([]);
-    setReviewMsg("");
-    setReviewStatus("pending");
-    setShowAllWaveforms(false);
-    setShowToolTrace(false);
     setErr("");
     fetch(fdcApiUrl(`api/wafers/${encodeURIComponent(selectedWafer)}`), { signal: controller.signal })
       .then(async (r) => {
@@ -419,6 +449,7 @@ export default function FdcWorkbenchView({
       abortRef.current.abort();
       abortRef.current = null;
     }
+    streamingWaferRef.current = "";
     setStreaming(false);
     setStageMsg("");
     setErr("已手动中止 FDC 排障请求。");
@@ -433,6 +464,7 @@ export default function FdcWorkbenchView({
     activeAnalysisIdRef.current = "";
     const controller = new AbortController();
     abortRef.current = controller;
+    streamingWaferRef.current = String(wid);
     const timeoutId = setTimeout(() => controller.abort(), 38000);
 
     setStreaming(true);
@@ -507,6 +539,7 @@ export default function FdcWorkbenchView({
       clearTimeout(timeoutId);
       if (abortRef.current === controller) {
         abortRef.current = null;
+        streamingWaferRef.current = "";
         setStreaming(false);
       }
     }
@@ -566,6 +599,7 @@ export default function FdcWorkbenchView({
       activeAnalysisIdRef.current = "";
       const controller = new AbortController();
       abortRef.current = controller;
+      streamingWaferRef.current = `upload:${file.name}`;
       const timeoutId = setTimeout(() => controller.abort(), 45000);
 
       setStreaming(true);
@@ -654,6 +688,7 @@ export default function FdcWorkbenchView({
         clearTimeout(timeoutId);
         if (abortRef.current === controller) {
           abortRef.current = null;
+          streamingWaferRef.current = "";
           setStreaming(false);
         }
       }
@@ -867,12 +902,7 @@ export default function FdcWorkbenchView({
             id="fdc-wafer-select"
             value={selectedWafer}
             onChange={(e) => {
-              if (abortRef.current) {
-                abortRef.current.abort();
-                abortRef.current = null;
-                setStreaming(false);
-                setStageMsg("");
-              }
+              abortActiveFdcStream();
               setSelectedWafer(e.target.value);
               onContextChange?.({ fdcWaferId: e.target.value });
             }}
@@ -931,7 +961,8 @@ export default function FdcWorkbenchView({
         <button
           type="button"
           onClick={handleRetryFdc}
-          disabled={loading}
+          disabled={loading || streaming}
+          title="仅刷新告警列表与当前晶圆传感器波形（保留已完成排障结论）"
           className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />

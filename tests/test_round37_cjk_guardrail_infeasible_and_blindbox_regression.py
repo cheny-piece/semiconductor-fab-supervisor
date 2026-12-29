@@ -364,11 +364,17 @@ def test_round37_contract_infeasible_ui_guard_and_ascii_boundary_patterns() -> N
         "infeasible_schedule_approval_forbidden:",
         "const isScheduleInfeasible =",
         "const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;",
-        "disabled={!canApproveNow || approveBusy}",
         "无可行解方案禁止签发",
         "CP-SAT 可行性红线拦截",
     ):
         assert token in gantt_src, f"DispatchGanttPanel.jsx missing Round 37 token: {token}"
+    assert (
+        "disabled={!canApproveNow || approveBusy}" in gantt_src
+        or (
+            "const hitlActionBusy = Boolean(constraintBusy || approveBusy || wipPreviewBusy);" in gantt_src
+            and "disabled={!canApproveNow || hitlActionBusy}" in gantt_src
+        )
+    )
 
     assert "(?<![A-Za-z0-9_])(?:YMS|FDC|OCAP|MCP):" in verifier_src
     assert r"\b(?:YMS|FDC|OCAP|MCP):" not in verifier_src

@@ -770,6 +770,7 @@ export default function DispatchGanttPanel({
   const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;
   const canRejectForFlywheel = Boolean(incidentId) && !isFastPass && !isFinalized;
   const canInteractHitl = canApproveAndEditSchedule;
+  const hitlActionBusy = Boolean(constraintBusy || approveBusy || wipPreviewBusy);
 
   const handleChipClick = (chipText) => {
     setNlInput(chipText);
@@ -779,7 +780,7 @@ export default function DispatchGanttPanel({
   const handleSubmitConstraint = (e) => {
     e.preventDefault();
     const trimmed = nlInput.trim();
-    if (!trimmed || !incidentId || !canEditOrApproveNow || constraintBusy) return;
+    if (!trimmed || !incidentId || !canEditOrApproveNow || hitlActionBusy) return;
     onApplyConstraint(trimmed);
   };
 
@@ -1104,7 +1105,7 @@ export default function DispatchGanttPanel({
                   <button
                     key={chip.text}
                     type="button"
-                    disabled={!canEditOrApproveNow}
+                    disabled={!canEditOrApproveNow || hitlActionBusy}
                     onClick={() => handleChipClick(chip.text)}
                     className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
                       chip.adversarial
@@ -1123,7 +1124,7 @@ export default function DispatchGanttPanel({
                   type="text"
                   value={nlInput}
                   onChange={(e) => setNlInput(e.target.value)}
-                  disabled={!canEditOrApproveNow || constraintBusy}
+                  disabled={!canEditOrApproveNow || hitlActionBusy}
                   placeholder={
                     isWipPreviewActive
                       ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
@@ -1139,7 +1140,7 @@ export default function DispatchGanttPanel({
                 />
                 <button
                   type="submit"
-                  disabled={!canEditOrApproveNow || constraintBusy || !nlInput.trim()}
+                  disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}
                   className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
@@ -1309,7 +1310,7 @@ export default function DispatchGanttPanel({
                     type="text"
                     value={reviewerNote}
                     onChange={(e) => setReviewerNote(e.target.value)}
-                    disabled={!canRejectForFlywheel || approveBusy}
+                    disabled={!canRejectForFlywheel || hitlActionBusy}
                     placeholder={
                       isEscalated
                         ? "驳回/避坑备注（可选，说明人工专家复核发现的真实根因）"
@@ -1334,7 +1335,7 @@ export default function DispatchGanttPanel({
                       </select>
                       <button
                         type="button"
-                        disabled={!canRejectForFlywheel || approveBusy}
+                        disabled={!canRejectForFlywheel || hitlActionBusy}
                         onClick={() =>
                           onApproveDecision({
                             decision: "rejected",
@@ -1377,7 +1378,7 @@ export default function DispatchGanttPanel({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={!canApproveNow || approveBusy}
+                      disabled={!canApproveNow || hitlActionBusy}
                       title={
                         isEscalated
                           ? "弃权升级人工专家会诊工单禁止自动签发停腔/改派"
@@ -1410,7 +1411,7 @@ export default function DispatchGanttPanel({
 
                     <button
                       type="button"
-                      disabled={!canRejectForFlywheel || approveBusy}
+                      disabled={!canRejectForFlywheel || hitlActionBusy}
                       onClick={() => setShowRejectPanel((v) => !v)}
                       className="min-h-[40px] sm:min-h-0 py-2.5 sm:py-2 px-2.5 rounded-lg border border-rose-300 dark:border-rose-500/50 bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 transition"
                     >

@@ -223,6 +223,7 @@ export default function YmsWorkbenchView({
   onOpenKnowledge,
 }) {
   const [initialized, setInitialized] = useState(false);
+  const [catalogSettled, setCatalogSettled] = useState(false);
   const [lotsLoading, setLotsLoading] = useState(false);
   const [health, setHealth] = useState(null);
   const [lots, setLots] = useState([]);
@@ -274,6 +275,10 @@ export default function YmsWorkbenchView({
   const reviewAbortRef = useRef(null);
   const reviewSeqRef = useRef(0);
   const activeAnalysisIdRef = useRef("");
+  const lotsRef = useRef([]);
+  const replayAnalysisIdRef = useRef(replayAnalysisId);
+  lotsRef.current = lots;
+  replayAnalysisIdRef.current = replayAnalysisId;
 
   useEffect(() => {
     activeAnalysisIdRef.current = doneData?.analysis_id ? String(doneData.analysis_id) : "";
@@ -316,8 +321,13 @@ export default function YmsWorkbenchView({
       .then((d) => {
         if (initAbortRef.current !== controller) return;
         const list = d.lots || [];
+        lotsRef.current = list;
         setLots(list);
         if (list.length) {
+          const hasPendingReplay = Boolean(replayAnalysisIdRef.current);
+          if (hasPendingReplay && !preferContextLot && !selectedLot) {
+            return;
+          }
           const ctxLot = activeContext?.lotId;
           const keepCurrent = !preferContextLot && selectedLot && list.some((l) => l.lot_id === selectedLot);
           const matched =
@@ -350,6 +360,7 @@ export default function YmsWorkbenchView({
         if (initAbortRef.current === controller) {
           initAbortRef.current = null;
           setLotsLoading(false);
+          setCatalogSettled(true);
         }
       });
   };
@@ -395,7 +406,7 @@ export default function YmsWorkbenchView({
 
   // Sync inbound global context ONLY on initial mount or when an external module advances syncToken
   useEffect(() => {
-    if (!initialized || !lots.length) return;
+    if (!initialized || !lots.length || replayAnalysisId) return;
     if (activeContext?.syncSource === "yms") return;
     const ctxLot = String(activeContext?.lotId || "").trim();
     const ctxWafer = String(activeContext?.waferId || "").trim();
@@ -449,14 +460,23 @@ export default function YmsWorkbenchView({
           if (contextAbortRef.current === ctxCtrl) contextAbortRef.current = null;
         });
     }
-  }, [initialized, lots, activeContext?.lotId, activeContext?.waferId, activeContext?.syncToken, activeContext?.syncSource]);
+  }, [initialized, lots, replayAnalysisId, activeContext?.lotId, activeContext?.waferId, activeContext?.syncToken, activeContext?.syncSource]);
 
-  // Support jumping in from UnifiedKnowledgeCenter to replay a specific analysis
+  // Support jumping in from UnifiedKnowledgeCenter to replay a specific analysis (wait until lots catalog settles)
   useEffect(() => {
-    if (!replayAnalysisId || !initialized) return;
+    if (!replayAnalysisId || !initialized || !catalogSettled) return;
+    const currentToken = Number(activeContext?.syncToken || 0);
+    const ctxLot = String(activeContext?.lotId || "").trim();
+    const ctxWafer = String(activeContext?.waferId || "").trim();
+    lastSyncedTokenRef.current = currentToken;
+    lastSyncedCtxKeyRef.current = `${ctxLot}|${ctxWafer}|${currentToken}`;
+    if (contextAbortRef.current) {
+      contextAbortRef.current.abort();
+      contextAbortRef.current = null;
+    }
     handleOpenAnalysisInWorkbench(replayAnalysisId);
     onClearReplayId?.();
-  }, [replayAnalysisId, initialized]);
+  }, [replayAnalysisId, initialized, catalogSettled]);
 
   useEffect(() => {
     if (!selectedLot) return;
@@ -624,6 +644,10 @@ export default function YmsWorkbenchView({
 
   const handleOpenAnalysisInWorkbench = async (analysisId) => {
     if (!analysisId) return;
+    if (contextAbortRef.current) {
+      contextAbortRef.current.abort();
+      contextAbortRef.current = null;
+    }
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -640,7 +664,12 @@ export default function YmsWorkbenchView({
       const rec = await resp.json();
       if (replayAbortRef.current !== controller) return;
       resetAnalysis();
-      const isDuckDbLot = Boolean(rec.lot_id && lots.some((l) => l.lot_id === rec.lot_id));
+      const currentLots = lotsRef.current.length > 0 ? lotsRef.current : lots;
+      const isDuckDbLot = Boolean(
+        rec.lot_id &&
+          rec.lot_id !== "CUSTOM_UPLOAD" &&
+          currentLots.some((l) => l.lot_id === rec.lot_id)
+      );
       if (isDuckDbLot) {
         pendingWaferRef.current = rec.wafer_id;
         setSelectedLot(rec.lot_id);
@@ -652,6 +681,7 @@ export default function YmsWorkbenchView({
         ) {
           setWaferReloadTick((t) => t + 1);
         }
+        onContextChange?.({ lotId: rec.lot_id, waferId: rec.wafer_id || "" });
       } else {
         const replayedWaferMap = extractWaferMapFromTrace(rec.trace, rec.report);
         setWaferDetail({

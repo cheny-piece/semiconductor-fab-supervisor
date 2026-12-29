@@ -137,10 +137,19 @@ def test_round35_negative_guards_prevent_sse_suicide_abort_and_hitl_preview_sign
         "disabled={!canEditOrApproveNow || approveBusy}" in gantt_src
         or (
             "const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;" in gantt_src
-            and "disabled={!canApproveNow || approveBusy}" in gantt_src
+            and (
+                "disabled={!canApproveNow || approveBusy}" in gantt_src
+                or (
+                    "const hitlActionBusy = Boolean(constraintBusy || approveBusy || wipPreviewBusy);" in gantt_src
+                    and "disabled={!canApproveNow || hitlActionBusy}" in gantt_src
+                )
+            )
         )
     )
-    assert "disabled={!canEditOrApproveNow || constraintBusy}" in gantt_src
+    assert (
+        "disabled={!canEditOrApproveNow || constraintBusy}" in gantt_src
+        or "disabled={!canEditOrApproveNow || hitlActionBusy}" in gantt_src
+    )
 
 
 # ---------------- Category 4: Frontend-Backend Field Contract — Preview Banner & Schedule Schema Alignment ----------------

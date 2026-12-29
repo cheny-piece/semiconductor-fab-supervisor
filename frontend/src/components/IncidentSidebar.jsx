@@ -305,7 +305,13 @@ export default function IncidentSidebar({
   }
 
   return (
-    <aside className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
+    <aside
+      className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden ${
+        !historyOpen && !debugOpen
+          ? "max-h-[360px] sm:max-h-[420px] lg:max-h-none"
+          : "lg:max-h-none"
+      }`}
+    >
       {/* 1. Compact Header + Collapse Toggle + Category Chips */}
       <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
         <div className="flex items-center justify-between gap-1.5">
@@ -385,7 +391,7 @@ export default function IncidentSidebar({
       </div>
 
       {/* 2. Slim Scenario List */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-1.5 min-h-[180px] lg:min-h-0">
+      <div className="flex-1 overflow-y-auto p-2 space-y-1.5 min-h-[96px] max-h-[176px] sm:max-h-[220px] lg:min-h-0 lg:max-h-none">
         {scenariosLoading ? (
           <div className="py-6 text-center text-xs text-slate-500 animate-pulse">
             加载评测场景中...

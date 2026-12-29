@@ -325,7 +325,7 @@ export default function PipelineStatusBar({
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur shrink-0">
       {/* Row 1: Unified Brand + 5-Domain Platform Nav + Telemetry + Glossary + Theme */}
-      <div className="px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800/80">
+      <div className="relative px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800/80">
         <div className="flex items-center gap-2.5 min-w-0">
           {isMountedUnderFab && (
             <a
@@ -383,7 +383,7 @@ export default function PipelineStatusBar({
         </nav>
 
         {/* Right Telemetry + Lightweight Glossary Popover + Theme */}
-        <div className="flex flex-wrap items-center gap-1.5 relative" ref={glossaryRef}>
+        <div className="flex flex-wrap items-center gap-1.5 sm:relative" ref={glossaryRef}>
           {/* Effective Memory (cgroup MemoryCurrent aligned on Linux ECS, VmRSS fallback) */}
           <div
             title={memTooltip}
@@ -457,7 +457,7 @@ export default function PipelineStatusBar({
             <div
               role="dialog"
               aria-label="五域共享受控会话密钥配置"
-              className="absolute right-0 top-full mt-2 w-[320px] sm:w-[370px] max-w-[92vw] rounded-xl border border-amber-300 dark:border-amber-500/50 bg-white dark:bg-slate-900 shadow-xl p-3.5 space-y-2.5 z-50 text-xs"
+              className="absolute left-3 right-3 sm:left-auto sm:right-0 top-full mt-2 sm:w-[370px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-xl border border-amber-300 dark:border-amber-500/50 bg-white dark:bg-slate-900 shadow-xl p-3.5 space-y-2.5 z-50 text-xs"
             >
               <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
                 <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -561,7 +561,7 @@ export default function PipelineStatusBar({
             <div
               role="dialog"
               aria-label="术语大白话速查与数据来源说明"
-              className="absolute right-0 top-full mt-2 w-[320px] sm:w-[370px] max-w-[92vw] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-3.5 space-y-2.5 z-50 text-xs"
+              className="absolute left-3 right-3 sm:left-auto sm:right-0 top-full mt-2 sm:w-[370px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-3.5 space-y-2.5 z-50 text-xs"
             >
               <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
                 <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">

@@ -172,6 +172,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set(["workbench", resolveInitialModule()]));
   const [knowledgeSubTab, setKnowledgeSubTab] = useState("supervisor");
+  const [knowledgeSubTabTick, setKnowledgeSubTabTick] = useState(0);
   const [ymsReplayAnalysisId, setYmsReplayAnalysisId] = useState(null);
   const [inboundHandoff, setInboundHandoff] = useState(null);
   const [contextOverride, setContextOverride] = useState({
@@ -254,7 +255,12 @@ export default function App() {
   const simGradeAbortRef = useRef(null);
   const simGradeSeqRef = useRef(0);
   const wipPreviewAbortRef = useRef(null);
+  const constraintAbortRef = useRef(null);
+  const approveAbortRef = useRef(null);
   const actionSeqRef = useRef(0);
+  const constraintSeqRef = useRef(0);
+  const approveSeqRef = useRef(0);
+  const wipPreviewSeqRef = useRef(0);
   const activeIncidentIdRef = useRef(null);
   const timerRef = useRef(null);
   const transportModeRef = useRef(transportMode);
@@ -611,11 +617,16 @@ export default function App() {
     return () => {
       stopElapsedTimer();
       actionSeqRef.current += 1;
+      constraintSeqRef.current += 1;
+      approveSeqRef.current += 1;
+      wipPreviewSeqRef.current += 1;
       if (streamAbortRef.current) streamAbortRef.current.abort();
       if (historyAbortRef.current) historyAbortRef.current.abort();
       if (historyListAbortRef.current) historyListAbortRef.current.abort();
       if (simGradeAbortRef.current) simGradeAbortRef.current.abort();
       if (wipPreviewAbortRef.current) wipPreviewAbortRef.current.abort();
+      if (constraintAbortRef.current) constraintAbortRef.current.abort();
+      if (approveAbortRef.current) approveAbortRef.current.abort();
     };
   }, []);
 
@@ -626,9 +637,20 @@ export default function App() {
 
   const invalidateInFlightActions = useCallback(() => {
     actionSeqRef.current += 1;
+    constraintSeqRef.current += 1;
+    approveSeqRef.current += 1;
+    wipPreviewSeqRef.current += 1;
     if (wipPreviewAbortRef.current) {
       wipPreviewAbortRef.current.abort();
       wipPreviewAbortRef.current = null;
+    }
+    if (constraintAbortRef.current) {
+      constraintAbortRef.current.abort();
+      constraintAbortRef.current = null;
+    }
+    if (approveAbortRef.current) {
+      approveAbortRef.current.abort();
+      approveAbortRef.current = null;
     }
     setWipPreviewBusy(false);
     setConstraintBusy(false);
@@ -989,7 +1011,7 @@ export default function App() {
 
   const handleApplyConstraint = async (instructionText) => {
     const targetIncId = incidentId;
-    if (!targetIncId || constraintBusy) return;
+    if (!targetIncId || constraintBusy || approveBusy || wipPreviewBusy) return;
     if (previewSchedule) {
       setConstraintViolation({
         status: 422,
@@ -999,7 +1021,14 @@ export default function App() {
       });
       return;
     }
-    const reqSeq = ++actionSeqRef.current;
+    if (constraintAbortRef.current) {
+      constraintAbortRef.current.abort();
+      constraintAbortRef.current = null;
+    }
+    const ctrl = new AbortController();
+    constraintAbortRef.current = ctrl;
+    const reqSeq = ++constraintSeqRef.current;
+    const actionEpoch = actionSeqRef.current;
     setConstraintBusy(true);
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
@@ -1018,11 +1047,18 @@ export default function App() {
             expected_version: version,
             wip_scenario_id: wipScenarioId,
           }),
+          signal: ctrl.signal,
         }
       );
 
       const body = await resp.json().catch(() => ({}));
-      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
+      if (
+        constraintSeqRef.current !== reqSeq ||
+        actionSeqRef.current !== actionEpoch ||
+        activeIncidentIdRef.current !== targetIncId
+      ) {
+        return;
+      }
 
       if (resp.status === 422) {
         const detail =
@@ -1084,7 +1120,14 @@ export default function App() {
       );
       fetchTelemetryAndLists();
     } catch (err) {
-      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
+      if (
+        err?.name === "AbortError" ||
+        constraintSeqRef.current !== reqSeq ||
+        actionSeqRef.current !== actionEpoch ||
+        activeIncidentIdRef.current !== targetIncId
+      ) {
+        return;
+      }
       setConstraintViolation({
         status: 500,
         code: "network_error",
@@ -1092,7 +1135,10 @@ export default function App() {
         reason: String(err.message || err),
       });
     } finally {
-      if (actionSeqRef.current === reqSeq) {
+      if (constraintAbortRef.current === ctrl) {
+        constraintAbortRef.current = null;
+      }
+      if (constraintSeqRef.current === reqSeq) {
         setConstraintBusy(false);
       }
     }
@@ -1103,7 +1149,7 @@ export default function App() {
       wipPreviewAbortRef.current.abort();
       wipPreviewAbortRef.current = null;
     }
-    actionSeqRef.current += 1;
+    wipPreviewSeqRef.current += 1;
     setWipPreviewBusy(false);
     clearWipPreview();
     setConstraintViolation(null);
@@ -1137,7 +1183,8 @@ export default function App() {
     }
     const ctrl = new AbortController();
     wipPreviewAbortRef.current = ctrl;
-    const reqSeq = ++actionSeqRef.current;
+    const reqSeq = ++wipPreviewSeqRef.current;
+    const actionEpoch = actionSeqRef.current;
     setWipPreviewBusy(true);
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
@@ -1156,7 +1203,13 @@ export default function App() {
         signal: ctrl.signal,
       });
       const body = await resp.json().catch(() => ({}));
-      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
+      if (
+        wipPreviewSeqRef.current !== reqSeq ||
+        actionSeqRef.current !== actionEpoch ||
+        activeIncidentIdRef.current !== targetIncId
+      ) {
+        return;
+      }
       if (resp.ok && body.schedule) {
         const nextPreviewTier = body.schedule.wip_scenario_id || targetTier;
         if (nextPreviewTier === persistedTier) {
@@ -1181,7 +1234,14 @@ export default function App() {
         });
       }
     } catch (err) {
-      if (err?.name === "AbortError" || actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
+      if (
+        err?.name === "AbortError" ||
+        wipPreviewSeqRef.current !== reqSeq ||
+        actionSeqRef.current !== actionEpoch ||
+        activeIncidentIdRef.current !== targetIncId
+      ) {
+        return;
+      }
       setConstraintViolation({
         status: 500,
         code: "network_error",
@@ -1192,7 +1252,7 @@ export default function App() {
       if (wipPreviewAbortRef.current === ctrl) {
         wipPreviewAbortRef.current = null;
       }
-      if (actionSeqRef.current === reqSeq) {
+      if (wipPreviewSeqRef.current === reqSeq) {
         setWipPreviewBusy(false);
       }
     }
@@ -1200,12 +1260,19 @@ export default function App() {
 
   const handleApproveDecision = async ({ decision, reviewer_note, reject_category }) => {
     const targetIncId = incidentId;
-    if (!targetIncId || approveBusy) return;
+    if (!targetIncId || approveBusy || constraintBusy || wipPreviewBusy) return;
     if (decision === "approved" && previewSchedule) {
       setApproveError("当前正在查看只读负载试算预览，为杜绝“所见非所签”，请先点击「返回待签批方案」核对后再批准签发。");
       return;
     }
-    const reqSeq = ++actionSeqRef.current;
+    if (approveAbortRef.current) {
+      approveAbortRef.current.abort();
+      approveAbortRef.current = null;
+    }
+    const ctrl = new AbortController();
+    approveAbortRef.current = ctrl;
+    const reqSeq = ++approveSeqRef.current;
+    const actionEpoch = actionSeqRef.current;
     setApproveBusy(true);
     setApproveError("");
 
@@ -1223,11 +1290,18 @@ export default function App() {
             reviewer_note: reviewer_note || "",
             reject_category: decision === "rejected" ? reject_category || "wrong_arbitration" : null,
           }),
+          signal: ctrl.signal,
         }
       );
 
       const body = await resp.json().catch(() => ({}));
-      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
+      if (
+        approveSeqRef.current !== reqSeq ||
+        actionSeqRef.current !== actionEpoch ||
+        activeIncidentIdRef.current !== targetIncId
+      ) {
+        return;
+      }
       if (!resp.ok) {
         if (resp.status === 409) {
           setApproveError("乐观锁版本不匹配 (409)，正在重新同步工单最新版本...");
@@ -1257,10 +1331,20 @@ export default function App() {
       }));
       fetchTelemetryAndLists();
     } catch (err) {
-      if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
+      if (
+        err?.name === "AbortError" ||
+        approveSeqRef.current !== reqSeq ||
+        actionSeqRef.current !== actionEpoch ||
+        activeIncidentIdRef.current !== targetIncId
+      ) {
+        return;
+      }
       setApproveError(String(err.message || err));
     } finally {
-      if (actionSeqRef.current === reqSeq) {
+      if (approveAbortRef.current === ctrl) {
+        approveAbortRef.current = null;
+      }
+      if (approveSeqRef.current === reqSeq) {
         setApproveBusy(false);
       }
     }
@@ -1370,6 +1454,7 @@ export default function App() {
   const handleOpenKnowledge = useCallback(
     (sub = "supervisor") => {
       setKnowledgeSubTab(sub);
+      setKnowledgeSubTabTick((t) => t + 1);
       handleSwitchTab("knowledge");
     },
     [handleSwitchTab]
@@ -1699,6 +1784,7 @@ export default function App() {
             <UnifiedKnowledgeCenter
               active={activeTab === "knowledge"}
               initialSubTab={knowledgeSubTab}
+              initialSubTabTick={knowledgeSubTabTick}
               authMode={health?.auth_mode || null}
               onOpenAuthKeyPopover={() => setAuthPopoverOpenTick((t) => t + 1)}
               onNavigateTab={handleSwitchTab}
