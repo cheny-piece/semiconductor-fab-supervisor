@@ -75,21 +75,21 @@ const QUICK_DEMOS = [
     lotId: "LOT-202612-01",
     waferId: "LOT-202612-01-W01",
     desc: "ONNX初筛 + Fisher命中刻蚀腔室 + SQL下钻 + 跨服务调 FDC 拿 FDC-01 波形证据",
-    accent: "border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200",
+    accent: "border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/30 dark:text-indigo-200",
   },
   {
     label: "② 复合缺陷 (触发VLM看图)",
     lotId: "LOT-202612-05",
     waferId: "LOT-202612-05-W01",
     desc: "边缘环+划痕叠加，自动路由至视觉模型复核",
-    accent: "border-purple-300 bg-purple-50 text-purple-800 hover:bg-purple-100 dark:border-purple-500/40 dark:bg-purple-500/15 dark:text-purple-200",
+    accent: "border-purple-300 bg-purple-50 text-purple-800 hover:bg-purple-100 dark:border-purple-500/40 dark:bg-purple-500/15 dark:hover:bg-purple-500/30 dark:text-purple-200",
   },
   {
     label: "③ 正常晶圆 (0-Token快路径)",
     lotId: "LOT-202612-06",
     waferId: "LOT-202612-06-W01",
     desc: "良率 >96%，本地 ONNX 毫秒级直接放行，0 Token 消耗",
-    accent: "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200",
+    accent: "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/30 dark:text-emerald-200",
   },
 ];
 
@@ -1306,7 +1306,7 @@ export default function YmsWorkbenchView({
                               <button
                                 type="button"
                                 onClick={() => handleJumpSuspectFdc(s)}
-                                className="px-1.5 py-0.5 rounded bg-sky-100 hover:bg-sky-200 text-sky-800 dark:bg-sky-500/20 dark:text-sky-200 text-[10px] font-semibold"
+                                className="px-1.5 py-0.5 rounded bg-sky-100 hover:bg-sky-200 text-sky-800 dark:bg-sky-500/20 dark:hover:bg-sky-500/35 dark:text-sky-200 text-[10px] font-semibold"
                               >
                                 看波形 ↗
                               </button>
@@ -1519,7 +1519,7 @@ export default function YmsWorkbenchView({
                               <button
                                 type="button"
                                 onClick={() => handleJumpSuspectFdc(h)}
-                                className="px-2 py-0.5 rounded-md bg-sky-100 hover:bg-sky-200 text-sky-800 dark:bg-sky-500/20 dark:text-sky-200 text-[11px] font-semibold flex items-center gap-1"
+                                className="px-2 py-0.5 rounded-md bg-sky-100 hover:bg-sky-200 text-sky-800 dark:bg-sky-500/20 dark:hover:bg-sky-500/35 dark:text-sky-200 text-[11px] font-semibold flex items-center gap-1"
                               >
                                 <Link2 className="w-3 h-3" />
                                 看 FDC 波形

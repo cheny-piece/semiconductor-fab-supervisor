@@ -287,7 +287,7 @@ export default function IncidentSidebar({
           onClick={onToggleCollapse}
           title="展开场景工单栏"
           aria-label="展开场景工单栏"
-          className="p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 transition inline-flex items-center gap-1.5 text-xs font-bold"
+          className="p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/30 text-indigo-700 dark:text-indigo-200 transition inline-flex items-center gap-1.5 text-xs font-bold"
         >
           <PanelLeftOpen className="w-4 h-4 shrink-0" />
           <span className="lg:hidden">展开场景工单栏 ({selectedScenarioId || "选择场景"})</span>
@@ -494,7 +494,7 @@ export default function IncidentSidebar({
             onClick={onStartConsultation}
             className={`w-full py-2 px-3 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold flex items-center justify-center gap-1.5 transition ${
               isAwaitingHitl
-                ? "border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50/70 hover:bg-indigo-100 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-200"
+                ? "border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50/70 hover:bg-indigo-100 dark:bg-indigo-500/10 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200"
                 : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
             }`}
           >

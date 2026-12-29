@@ -738,7 +738,48 @@ def grade_sim_incident(sim_rec: Dict[str, Any], inc_rec: Dict[str, Any]) -> Dict
         else 1.0
     )
 
-    overall_pass = bool(root_hit and quarantine_match and zero_false_quarantine and abstain_ok)
+    confounder_falsified = True
+    confounder_check: Optional[Dict[str, Any]] = None
+    if (
+        isinstance(expected_confounder, dict)
+        and expected_confounder.get("tool_id")
+        and expected_confounder.get("chamber_id")
+    ):
+        conf_key = f"{expected_confounder['tool_id']}:{expected_confounder['chamber_id']}".upper()
+        falsified_keys = {
+            f"{f.get('tool_id')}:{f.get('chamber_id')}".upper()
+            for f in (arb.get("falsified_suspects") or [])
+            if isinstance(f, dict)
+        }
+        conf_in_roots = conf_key in actual_root_keys
+        conf_quarantined = str(actual_quarantine or "").upper() == conf_key
+        confounder_falsified = (not conf_in_roots) and (not conf_quarantined)
+        if not confounder_falsified:
+            if conf_in_roots and conf_quarantined:
+                conf_actual = f"误指认并停腔 {conf_key}"
+            elif conf_in_roots:
+                conf_actual = f"误指认 {conf_key}"
+            else:
+                conf_actual = f"误停腔 {conf_key}"
+        elif conf_key in falsified_keys:
+            conf_actual = f"已证伪排除 {conf_key}"
+        else:
+            conf_actual = f"未误指认 {conf_key}"
+        confounder_check = {
+            "key": "confounder_falsified",
+            "label": "冤大头混杂腔室证伪",
+            "passed": confounder_falsified,
+            "expected": f"排除无辜腔室 {conf_key}",
+            "actual": conf_actual,
+        }
+
+    overall_pass = bool(
+        root_hit
+        and quarantine_match
+        and zero_false_quarantine
+        and abstain_ok
+        and confounder_falsified
+    )
     checks = [
         {
             "key": "root_identification",
@@ -759,22 +800,8 @@ def grade_sim_incident(sim_rec: Dict[str, Any], inc_rec: Dict[str, Any]) -> Dict
             "actual": actual_quarantine or "免停刻蚀腔",
         },
     ]
-    if expected_confounder:
-        conf_key = f"{expected_confounder['tool_id']}:{expected_confounder['chamber_id']}".upper()
-        falsified_keys = {
-            f"{f.get('tool_id')}:{f.get('chamber_id')}".upper()
-            for f in (arb.get("falsified_suspects") or [])
-            if isinstance(f, dict)
-        }
-        checks.append(
-            {
-                "key": "confounder_falsified",
-                "label": "冤大头混杂腔室证伪",
-                "passed": conf_key not in actual_root_keys and str(actual_quarantine or "").upper() != conf_key,
-                "expected": f"排除无辜腔室 {conf_key}",
-                "actual": f"已证伪排除 {conf_key}" if conf_key in falsified_keys else (f"未误指认 {conf_key}" if conf_key not in actual_root_keys else f"误指认 {conf_key}"),
-            }
-        )
+    if confounder_check is not None:
+        checks.append(confounder_check)
     if expected_blast_lots:
         checks.append(
             {
@@ -795,6 +822,7 @@ def grade_sim_incident(sim_rec: Dict[str, Any], inc_rec: Dict[str, Any]) -> Dict
         "root_hit": root_hit,
         "quarantine_match": quarantine_match,
         "zero_false_quarantine": zero_false_quarantine,
+        "confounder_falsified": confounder_falsified,
         "blast_radius_recall": blast_recall,
         "checks": checks,
         "sealed_ground_truth": truth,

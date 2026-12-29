@@ -129,6 +129,9 @@ export default function SimInjectorModal({
         resetAbortRef.current.abort();
         resetAbortRef.current = null;
       }
+      setLoadingTpl(false);
+      setBusy(false);
+      setResetBusy(false);
       return;
     }
     setErrMsg("");
@@ -173,6 +176,7 @@ export default function SimInjectorModal({
   };
 
   const handleInject = async () => {
+    if (busy || resetBusy) return;
     if (injectAbortRef.current) injectAbortRef.current.abort();
     const ctrl = new AbortController();
     injectAbortRef.current = ctrl;
@@ -219,6 +223,7 @@ export default function SimInjectorModal({
   };
 
   const handleResetAll = async () => {
+    if (busy || resetBusy) return;
     if (resetAbortRef.current) resetAbortRef.current.abort();
     const ctrl = new AbortController();
     resetAbortRef.current = ctrl;
@@ -320,7 +325,7 @@ export default function SimInjectorModal({
               className={`p-2.5 rounded-xl border text-left transition space-y-0.5 ${
                 injectMode === "random_blind"
                   ? "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/40"
-                  : "bg-slate-50/70 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 hover:border-slate-300"
+                  : "bg-slate-50/70 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
               }`}
             >
               <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100 text-xs">
@@ -341,7 +346,7 @@ export default function SimInjectorModal({
               className={`p-2.5 rounded-xl border text-left transition space-y-0.5 ${
                 injectMode === "custom"
                   ? "bg-indigo-50 dark:bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/40"
-                  : "bg-slate-50/70 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 hover:border-slate-300"
+                  : "bg-slate-50/70 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
               }`}
             >
               <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100 text-xs">
@@ -540,7 +545,7 @@ export default function SimInjectorModal({
                       <button
                         type="button"
                         onClick={() => setSeed(Math.floor(100000 + Math.random() * 899999))}
-                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-[11px] inline-flex items-center gap-1"
+                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] inline-flex items-center gap-1"
                       >
                         <RefreshCw className="w-3 h-3" />
                         换种子
@@ -645,7 +650,7 @@ export default function SimInjectorModal({
                     href={apiUrl(result.bundle_url)}
                     target="_blank"
                     rel="noreferrer"
-                    className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-emerald-50"
+                    className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-emerald-50 dark:hover:bg-emerald-950/60"
                   >
                     <Download className="w-3 h-3" />
                     <span>下载原始 CSV 验算包 (.zip)</span>
@@ -712,7 +717,7 @@ export default function SimInjectorModal({
                     onClose?.();
                     onJumpToYms?.({ lotId: result.lot_id, waferId: result.wafer_id });
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
                 >
                   <Cpu className="w-3.5 h-3.5 text-indigo-500" />
                   <span>先去 YMS 良率台看新晶圆</span>
@@ -728,7 +733,7 @@ export default function SimInjectorModal({
                         lotId: result.lot_id,
                       });
                     }}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
                   >
                     <Waves className="w-3.5 h-3.5 text-sky-500" />
                     <span>先去 FDC 波形台看新波形</span>
@@ -743,9 +748,9 @@ export default function SimInjectorModal({
         <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
-            disabled={resetBusy}
+            disabled={busy || resetBusy}
             onClick={handleResetAll}
-            className="px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+            className="px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{resetBusy ? "清空中..." : "一键清空三端仿真数据"}</span>
@@ -761,7 +766,7 @@ export default function SimInjectorModal({
             </button>
             <button
               type="button"
-              disabled={busy || (injectMode === "custom" && !activeTpl)}
+              disabled={busy || resetBusy || (injectMode === "custom" && !activeTpl)}
               onClick={handleInject}
               className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
             >

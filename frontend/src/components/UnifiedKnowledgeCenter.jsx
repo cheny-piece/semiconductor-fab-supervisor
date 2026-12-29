@@ -714,7 +714,7 @@ export default function UnifiedKnowledgeCenter({
                     setOcapQuery("");
                     loadSupervisorData("");
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-600 dark:text-slate-300"
                 >
                   全部
                 </button>
@@ -1046,7 +1046,7 @@ export default function UnifiedKnowledgeCenter({
                         loadYmsGovernance();
                         loadYmsKb(ymsQuery);
                       }}
-                      className="px-2 py-0.5 rounded border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 hover:bg-red-50 text-[11px] font-semibold shrink-0"
+                      className="px-2 py-0.5 rounded border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-950/60 text-[11px] font-semibold shrink-0"
                     >
                       重试连接
                     </button>
@@ -1072,7 +1072,7 @@ export default function UnifiedKnowledgeCenter({
                           type="button"
                           disabled={ymsBusy}
                           onClick={() => handleYmsCaseAction(c.case_id, "revoke")}
-                          className="px-2 py-1 rounded border border-red-300 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
+                          className="px-2 py-1 rounded border border-red-300 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
                         >
                           <Ban className="w-3 h-3" />
                           作废
@@ -1082,7 +1082,7 @@ export default function UnifiedKnowledgeCenter({
                           type="button"
                           disabled={ymsBusy}
                           onClick={() => handleYmsCaseAction(c.case_id, "restore")}
-                          className="px-2 py-1 rounded border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
+                          className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-500/40 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
                         >
                           <ArchiveRestore className="w-3 h-3" />
                           恢复
@@ -1250,7 +1250,7 @@ export default function UnifiedKnowledgeCenter({
                         loadFdcGovernance();
                         loadFdcKb(fdcQuery);
                       }}
-                      className="px-2 py-0.5 rounded border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 hover:bg-red-50 text-[11px] font-semibold shrink-0"
+                      className="px-2 py-0.5 rounded border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-950/60 text-[11px] font-semibold shrink-0"
                     >
                       重试连接
                     </button>
@@ -1284,7 +1284,7 @@ export default function UnifiedKnowledgeCenter({
                           type="button"
                           disabled={fdcBusy}
                           onClick={() => handleFdcCaseAction(c.chunk_id, "revoke")}
-                          className="px-2 py-1 rounded border border-red-300 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
+                          className="px-2 py-1 rounded border border-red-300 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-1"
                         >
                           <Ban className="w-3 h-3" />
                           作废
@@ -1294,7 +1294,7 @@ export default function UnifiedKnowledgeCenter({
                           type="button"
                           disabled={fdcBusy}
                           onClick={() => handleFdcCaseAction(c.chunk_id, "restore")}
-                          className="px-2 py-1 rounded border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
+                          className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-500/40 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center gap-1"
                         >
                           <ArchiveRestore className="w-3 h-3" />
                           恢复

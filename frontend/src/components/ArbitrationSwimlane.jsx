@@ -1123,7 +1123,7 @@ function ArbitrationDecisionCard({
                       waferId: primaryYmsArtifact.wafer_id,
                     })
                   }
-                  className="px-2 py-1 rounded border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 transition"
+                  className="px-2 py-1 rounded border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 transition"
                 >
                   <span>YMS 深挖</span>
                   <ExternalLink className="w-2.5 h-2.5" />
@@ -1150,7 +1150,7 @@ function ArbitrationDecisionCard({
                         chamber: fdcChamberLabel,
                       })
                     }
-                    className="px-2 py-0.5 rounded border border-sky-300 dark:border-sky-500/40 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-200 text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 transition"
+                    className="px-2 py-0.5 rounded border border-sky-300 dark:border-sky-500/40 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-700 dark:text-sky-200 text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 transition"
                   >
                     <span>FDC 波形</span>
                     <ExternalLink className="w-2.5 h-2.5" />

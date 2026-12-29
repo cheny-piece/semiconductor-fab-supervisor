@@ -986,7 +986,7 @@ export default function ProtocolAndEvalView({
               type="button"
               disabled={flywheelVerifyBusy}
               onClick={handleRunFlywheelVerify}
-              className="px-2 py-1 rounded-md border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+              className="px-2 py-1 rounded-md border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/30 text-indigo-700 dark:text-indigo-200 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
             >
               <PlayCircle className="w-3.5 h-3.5" />
               <span>{flywheelVerifyBusy ? "沙箱校验中..." : "沙箱回放自检"}</span>
@@ -995,7 +995,7 @@ export default function ProtocolAndEvalView({
               href={apiUrl("/api/evals/bad-cases.jsonl")}
               target="_blank"
               rel="noreferrer"
-              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
             >
               <Download className="w-3 h-3" />
               <span>导出避坑集</span>
@@ -1359,10 +1359,10 @@ export default function ProtocolAndEvalView({
                         preset.adversarial
                           ? active
                             ? "bg-rose-600 text-white border-rose-600"
-                            : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-200 dark:border-rose-500/50"
+                            : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 dark:text-rose-200 dark:border-rose-500/50"
                           : active
                           ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100 dark:bg-slate-800/80 dark:text-slate-200 dark:border-slate-700"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700"
                       }`}
                     >
                       {preset.label}

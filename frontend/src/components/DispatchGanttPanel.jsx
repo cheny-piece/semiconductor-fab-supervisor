@@ -936,10 +936,10 @@ export default function DispatchGanttPanel({
                             isSec
                               ? isSelected
                                 ? "bg-purple-600 text-white border-purple-600"
-                                : "bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100 dark:bg-purple-500/20 dark:text-purple-200 dark:border-purple-500/40"
+                                : "bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100 dark:bg-purple-500/20 dark:hover:bg-purple-500/35 dark:text-purple-200 dark:border-purple-500/40"
                               : isSelected
                               ? "bg-rose-600 text-white border-rose-600"
-                              : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40"
+                              : "bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 dark:bg-rose-500/20 dark:hover:bg-rose-500/35 dark:text-rose-200 dark:border-rose-500/40"
                           }`}
                         >
                           <span>{isSec ? "次生" : "主因"}</span>
