@@ -263,7 +263,7 @@ export default function FdcWorkbenchView({
     setPromoteBusy(false);
   };
 
-  const loadAlarms = ({ reloadDetail = false } = {}) => {
+  const loadAlarms = ({ reloadDetail = false, targetWafer = "" } = {}) => {
     if (alarmsAbortRef.current) alarmsAbortRef.current.abort();
     const controller = new AbortController();
     alarmsAbortRef.current = controller;
@@ -278,8 +278,12 @@ export default function FdcWorkbenchView({
         if (alarmsAbortRef.current !== controller) return;
         const arr = Array.isArray(list) ? list : [];
         setAlarms(arr);
-        const ctxW = String(activeContext?.fdcWaferId || "").trim();
-        if (selectedWafer) {
+        const ctxW = String(targetWafer || activeContext?.fdcWaferId || "").trim();
+        const currentIsDeletedSim =
+          Boolean(selectedWafer) &&
+          String(selectedWafer).toLowerCase().startsWith("sim_") &&
+          !arr.some((a) => String(a.wafer_id || "").toLowerCase() === String(selectedWafer).toLowerCase());
+        if (selectedWafer && !currentIsDeletedSim && (!targetWafer || selectedWafer === targetWafer)) {
           if (reloadDetail) setDetailReloadTick((t) => t + 1);
         } else if (ctxW) {
           setSelectedWafer(ctxW);
@@ -348,14 +352,29 @@ export default function FdcWorkbenchView({
     }
   }, [active, initialized]);
 
-  // Sync inbound global context waferId whenever Supervisor/YMS updates focus
+  // Sync inbound global context waferId whenever Supervisor/YMS updates focus or sandbox resets
   useEffect(() => {
     if (activeContext?.syncSource === "fdc") return;
+    const isSimReset = activeContext?.syncSource === "sim_reset";
     const ctxW = String(activeContext?.fdcWaferId || "").trim();
-    if (!ctxW) return;
-    const key = `${ctxW}|${activeContext?.syncToken || 0}`;
+    if (!ctxW && !isSimReset) return;
+    const key = `${ctxW}|${activeContext?.syncToken || 0}|${isSimReset ? "reset" : "sync"}`;
     if (key === lastSyncedFdcRef.current) return;
     lastSyncedFdcRef.current = key;
+    if (isSimReset) {
+      if (abortRef.current) {
+        abortActiveFdcStream();
+      }
+      if (ctxW) {
+        setSelectedWafer(ctxW);
+      } else if (String(selectedWafer || "").toLowerCase().startsWith("sim_")) {
+        setSelectedWafer("");
+      }
+      if (initialized) {
+        loadAlarms({ reloadDetail: false, targetWafer: ctxW });
+      }
+      return;
+    }
     if (abortRef.current && streamingWaferRef.current.toLowerCase() !== ctxW.toLowerCase()) {
       abortActiveFdcStream();
     }

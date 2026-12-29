@@ -329,9 +329,14 @@ export default function IncidentSidebar({
             {onOpenSimInjector && (
               <button
                 type="button"
+                disabled={streaming}
                 onClick={onOpenSimInjector}
-                title="按公开工业基准向三系统沙箱注入新测试工单"
-                className="px-1.5 py-0.5 rounded-md border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-bold inline-flex items-center gap-0.5 transition"
+                title={
+                  streaming
+                    ? "会诊流执行中，请等待完成或中止后再注入/清空仿真数据"
+                    : "按公开工业基准向三系统沙箱注入新测试工单"
+                }
+                className="px-1.5 py-0.5 rounded-md border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 disabled:opacity-50 disabled:cursor-not-allowed text-indigo-700 dark:text-indigo-200 text-[10px] font-bold inline-flex items-center gap-0.5 transition"
               >
                 <FlaskConical className="w-3 h-3 shrink-0" />
                 <span>+ 注入实测单</span>

@@ -141,6 +141,11 @@ const CONSTRAINT_CODE_META = {
     subtitle: "CP-SAT 可行性红线",
     tone: "red",
   },
+  solver_timeout_approval_forbidden: {
+    title: "排程求解超时暂不可签发",
+    subtitle: "CP-SAT 超时保护",
+    tone: "amber",
+  },
   preview_failed: {
     title: "负载预览求解未通过",
     subtitle: "只读试算",
@@ -781,14 +786,24 @@ export default function DispatchGanttPanel({
     displaySchedule?.secondary_quarantined_chamber,
   ].filter(Boolean);
   const healthyChamberCount = Math.max(1, chambers.length - quarantinedChambersList.length);
+  const isScheduleTimeout = Boolean(
+    schedule && String(schedule.solver_status || "").toUpperCase() === "SOLVER_TIMEOUT"
+  );
+  const isDisplayScheduleTimeout = Boolean(
+    displaySchedule &&
+      String(displaySchedule.solver_status || "").toUpperCase() === "SOLVER_TIMEOUT"
+  );
   const isScheduleInfeasible = Boolean(
     schedule &&
-      (schedule.ok === false || String(schedule.solver_status || "").toUpperCase() === "INFEASIBLE")
+      (schedule.ok === false ||
+        String(schedule.solver_status || "").toUpperCase() === "INFEASIBLE" ||
+        isScheduleTimeout)
   );
   const isDisplayScheduleInfeasible = Boolean(
     displaySchedule &&
       (displaySchedule.ok === false ||
-        String(displaySchedule.solver_status || "").toUpperCase() === "INFEASIBLE")
+        String(displaySchedule.solver_status || "").toUpperCase() === "INFEASIBLE" ||
+        isDisplayScheduleTimeout)
   );
   const canApproveAndEditSchedule = Boolean(incidentId) && arbStatus === "resolved" && !isFinalized;
   const canEditOrApproveNow = canApproveAndEditSchedule && !isWipPreviewActive;
@@ -1394,9 +1409,19 @@ export default function DispatchGanttPanel({
                   )}
 
                   {isScheduleInfeasible && canApproveAndEditSchedule && (
-                    <div className="p-2 rounded-lg border border-rose-300 dark:border-rose-500/45 bg-rose-50/90 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 text-[11px] leading-relaxed">
-                      <strong>CP-SAT 可行性红线拦截：</strong>
-                      当前追改约束下排程无可行解（有效排产批次为 0），禁止直接签发空排程；请先在上方解除部分腔室禁排或放宽 PM 窗口重新求解后再签批。
+                    <div
+                      className={`p-2 rounded-lg border text-[11px] leading-relaxed ${
+                        isScheduleTimeout
+                          ? "border-amber-300 dark:border-amber-500/45 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200"
+                          : "border-rose-300 dark:border-rose-500/45 bg-rose-50/90 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200"
+                      }`}
+                    >
+                      <strong>
+                        {isScheduleTimeout ? "CP-SAT 求解超时保护：" : "CP-SAT 可行性红线拦截："}
+                      </strong>
+                      {isScheduleTimeout
+                        ? "当前约束下求解器在限定时间内暂未收敛（不代表物理无解，有效排产批次为 0），不可直接签发空方案；请将 PM 窗口对齐 5 分钟整点或重新触发求解后再签批。"
+                        : "当前追改约束下排程无可行解（有效排产批次为 0），禁止直接签发空排程；请先在上方解除部分腔室禁排或放宽 PM 窗口重新求解后再签批。"}
                     </div>
                   )}
 
@@ -1409,6 +1434,8 @@ export default function DispatchGanttPanel({
                           ? "弃权升级人工专家会诊工单禁止自动签发停腔/改派"
                           : isWipPreviewActive
                           ? "当前处于只读负载试算预览，请先返回待签批原方案后再签发"
+                          : isScheduleTimeout
+                          ? "当前排程求解超时（SOLVER_TIMEOUT），请对齐 5 分钟刻度或重试求解后再签发"
                           : isScheduleInfeasible
                           ? "当前排程无可行解（INFEASIBLE），请先放宽约束重新求解后再签发"
                           : undefined
@@ -1428,6 +1455,8 @@ export default function DispatchGanttPanel({
                           ? "弃权工单禁止自动签发"
                           : isWipPreviewActive
                           ? "请先退出预览再签发"
+                          : isScheduleTimeout
+                          ? "求解超时请重算后再签发"
                           : isScheduleInfeasible
                           ? "无可行解方案禁止签发"
                           : "批准签发围堵与改派单"}
@@ -1592,24 +1621,52 @@ export default function DispatchGanttPanel({
                   </div>
                 )}
 
-                {/* Plain-Chinese "Why Re-Dispatch?" Dynamic Summary OR Infeasible Red Alert */}
+                {/* Plain-Chinese "Why Re-Dispatch?" Dynamic Summary OR Infeasible/Timeout Alert */}
                 {isDisplayScheduleInfeasible ? (
                   <div
                     role="alert"
-                    className="px-3 py-2.5 rounded-xl bg-rose-50/90 dark:bg-rose-950/35 border-2 border-rose-300 dark:border-rose-500/50 text-xs text-rose-950 dark:text-rose-100 leading-relaxed flex items-start gap-2"
+                    className={`px-3 py-2.5 rounded-xl border-2 text-xs leading-relaxed flex items-start gap-2 ${
+                      isDisplayScheduleTimeout
+                        ? "bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-500/50 text-amber-950 dark:text-amber-100"
+                        : "bg-rose-50/90 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/50 text-rose-950 dark:text-rose-100"
+                    }`}
                   >
-                    <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <ShieldAlert
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        isDisplayScheduleTimeout
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    />
                     <div className="space-y-1">
                       <div>
-                        <strong className="font-extrabold">CP-SAT 排程无可行解 (INFEASIBLE)：</strong>
+                        <strong className="font-extrabold">
+                          {isDisplayScheduleTimeout
+                            ? "CP-SAT 排程求解超时（非无解）："
+                            : "CP-SAT 排程无可行解 (INFEASIBLE)："}
+                        </strong>
                         坏腔{" "}
-                        <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                        <span
+                          className={`font-mono font-bold ${
+                            isDisplayScheduleTimeout
+                              ? "text-amber-800 dark:text-amber-300"
+                              : "text-rose-700 dark:text-rose-300"
+                          }`}
+                        >
                           {quarantinedChambersList.join(" + ")}
                         </span>{" "}
-                        停修 {downHours} 小时期间，叠加当前腔室禁排或 PM 保养窗后剩余产能不足以容纳全部待排批次（有效排产 0 批），禁止签发空排程；请在左侧解除部分禁排腔室或放宽 PM 窗口后重算。
+                        {isDisplayScheduleTimeout
+                          ? `停修 ${downHours} 小时期间，当前约束粒度较细或负载较高导致限定时间预算内暂未收敛（有效排产 0 批），已拦截空方案签发；建议将 PM 窗口对齐 5 分钟刻度或放宽次要约束后重算。`
+                          : `停修 ${downHours} 小时期间，叠加当前腔室禁排或 PM 保养窗后剩余产能不足以容纳全部待排批次（有效排产 0 批），禁止签发空排程；请在左侧解除部分禁排腔室或放宽 PM 窗口后重算。`}
                       </div>
                       {displaySchedule.conflict_reason && (
-                        <div className="text-[11px] text-rose-800 dark:text-rose-200/90">
+                        <div
+                          className={`text-[11px] ${
+                            isDisplayScheduleTimeout
+                              ? "text-amber-900/90 dark:text-amber-200/90"
+                              : "text-rose-800 dark:text-rose-200/90"
+                          }`}
+                        >
                           求解器诊断：{displaySchedule.conflict_reason}
                         </div>
                       )}

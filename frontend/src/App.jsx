@@ -1697,7 +1697,9 @@ export default function App() {
               onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
               onOpenYms={() => handleSwitchTab("yms")}
               onOpenFdc={() => handleSwitchTab("fdc")}
-              onOpenSimInjector={() => setSimModalOpen(true)}
+              onOpenSimInjector={() => {
+                if (!streaming) setSimModalOpen(true);
+              }}
             />
           </div>
 
@@ -1857,6 +1859,18 @@ export default function App() {
               if (res?.sim_id) setSelectedScenarioId(res.sim_id);
             }}
             onResetDone={async () => {
+              if (streamAbortRef.current) {
+                streamAbortRef.current.abort();
+                streamAbortRef.current = null;
+                stopElapsedTimer();
+                setStreaming(false);
+                setStageMessage("");
+              }
+              if (historyAbortRef.current) {
+                historyAbortRef.current.abort();
+                historyAbortRef.current = null;
+              }
+              historyLoadSeqRef.current += 1;
               invalidateInFlightActions();
               if (simGradeAbortRef.current) {
                 simGradeAbortRef.current.abort();
@@ -1866,6 +1880,13 @@ export default function App() {
               setSimGrade(null);
               setSimGradeError("");
               setSimGradeLoading(false);
+              setInboundHandoff((prev) =>
+                prev &&
+                (String(prev.scenarioId || "").toUpperCase().startsWith("SIM-") ||
+                  String(prev.lotId || "").toUpperCase().startsWith("LOT-SIM-"))
+                  ? null
+                  : prev
+              );
 
               const viewingDeletedSim =
                 String(activeIncidentScenarioId || "").toUpperCase().startsWith("SIM-") &&
@@ -1889,6 +1910,15 @@ export default function App() {
                   setSelectedScenarioId(fallback.scenario_id);
                 }
               }
+              setContextOverride((prev) => ({
+                lotId: "",
+                waferId: "",
+                fdcWaferId: "",
+                chamber: "",
+                pattern: "",
+                syncToken: (prev.syncToken || 0) + 1,
+                syncSource: "sim_reset",
+              }));
               fetchTelemetryAndLists(transportModeRef.current, false);
             }}
             onLaunchLiveConsultation={(sid) => {

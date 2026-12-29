@@ -44,6 +44,24 @@ _DEFAULT_OHT_CFG: dict[str, int] = {
     "same_tool_swap": 5,
     "cross_tool_oht": 10,
 }
+_PRIMARY_SOLVE_TIMEOUT_S = 0.085
+_FALLBACK_SOLVE_TIMEOUT_S = 0.35
+
+
+def _solve_cpsat_with_bounded_retry(cp_model: Any, model: Any, solver: Any) -> tuple[int, bool]:
+    """Run primary bounded solve and perform one bounded extended retry if CP-SAT returns UNKNOWN (timeout)."""
+    solver.parameters.max_time_in_seconds = float(_PRIMARY_SOLVE_TIMEOUT_S)
+    status_code = solver.Solve(model)
+    if (
+        status_code == cp_model.UNKNOWN
+        and float(_FALLBACK_SOLVE_TIMEOUT_S) > float(_PRIMARY_SOLVE_TIMEOUT_S)
+    ):
+        solver.parameters.max_time_in_seconds = float(_FALLBACK_SOLVE_TIMEOUT_S)
+        solver.parameters.relative_gap_limit = 0.08
+        solver.parameters.absolute_gap_limit = 1500
+        status_code = solver.Solve(model)
+        return status_code, True
+    return status_code, False
 
 
 def load_etch_cluster_config() -> dict[str, Any]:
@@ -977,16 +995,17 @@ def solve_etch_schedule(
     # while remaining 100% deterministic and sub-150ms thanks to warm-start hints.
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = 20261228
-    solver.parameters.max_time_in_seconds = 0.085
+    solver.parameters.max_time_in_seconds = float(_PRIMARY_SOLVE_TIMEOUT_S)
     solver.parameters.relative_gap_limit = 0.03
     solver.parameters.absolute_gap_limit = 600
     solver.parameters.cp_model_probing_level = 0
     solver.parameters.linearization_level = 0
 
     assigned_by_ch: dict[str, list[tuple[int, int, int]]] = {ch: [] for ch in CHAMBER_IDS}
+    used_fallback_timeout = False
     try:
         with _SOLVE_LOCK:
-            status_code = solver.Solve(model)
+            status_code, used_fallback_timeout = _solve_cpsat_with_bounded_retry(cp_model, model, solver)
             solve_time_ms = round((time.perf_counter() - t_cpsat) * 1000.0, 2)
             if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                 for j, lot in enumerate(lots):
@@ -1004,7 +1023,15 @@ def solve_etch_schedule(
         del model
 
     if status_code not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        reason = _diagnose_infeasibility(lots, qual_matrix, banned_set, baseline_blocks, horizon_min)
+        is_timeout = status_code == cp_model.UNKNOWN
+        if is_timeout:
+            reason = (
+                f"OR-Tools CP-SAT 求解超时（SOLVER_TIMEOUT，已完成二次有界回退，耗时 {solve_time_ms:.1f}ms，"
+                f"时间刻度 tick={tick}m），限定预算内暂未收敛出可行排程（不代表物理无解）。"
+                "建议将 PM 窗口对齐 5 分钟整点或适当放宽次要约束后重试。"
+            )
+        else:
+            reason = _diagnose_infeasibility(lots, qual_matrix, banned_set, baseline_blocks, horizon_min)
         return _build_infeasible_response(
             solve_time_ms=solve_time_ms,
             quarantined_chamber=norm_quarantined,
@@ -1022,6 +1049,9 @@ def solve_etch_schedule(
             base_q_viols=base_q_viols,
             base_q_scrap=base_q_scrap,
             conflict_reason=reason,
+            solver_status="SOLVER_TIMEOUT" if is_timeout else "INFEASIBLE",
+            used_fallback_timeout=used_fallback_timeout,
+            time_tick_min=tick,
         )
 
     solver_status = "OPTIMAL" if status_code == cp_model.OPTIMAL else "FEASIBLE"
@@ -1137,6 +1167,9 @@ def solve_etch_schedule(
         "ok": True,
         "evidence_id": "MCP:DISP-01",
         "solver_status": solver_status,
+        "timed_out": False,
+        "used_fallback_timeout": used_fallback_timeout,
+        "time_tick_min": tick,
         "solve_time_ms": solve_time_ms,
         "wip_scenario_id": resolved_wip_id,
         "wip_scenario_label": wip_scenario_label,
@@ -1191,11 +1224,18 @@ def _build_infeasible_response(
     base_q_viols: int,
     base_q_scrap: int,
     conflict_reason: str,
+    solver_status: str = "INFEASIBLE",
+    used_fallback_timeout: bool = False,
+    time_tick_min: int | None = None,
 ) -> dict[str, Any]:
+    norm_status = str(solver_status or "INFEASIBLE").strip().upper()
     return {
         "ok": False,
         "evidence_id": "MCP:DISP-01",
-        "solver_status": "INFEASIBLE",
+        "solver_status": norm_status,
+        "timed_out": norm_status == "SOLVER_TIMEOUT",
+        "used_fallback_timeout": bool(used_fallback_timeout),
+        "time_tick_min": time_tick_min,
         "solve_time_ms": solve_time_ms,
         "wip_scenario_id": wip_scenario_id,
         "wip_scenario_label": wip_scenario_label,

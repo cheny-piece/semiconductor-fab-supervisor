@@ -1203,7 +1203,13 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
     )
 
     # Retrieve OCAP SOPs based on arbitration status, conflict type, root subsystem / step, and defect pattern
-    ocap_sops = _retrieve_contextual_ocap_sops(scored, defect_pattern=defect_pattern, conflict_type=c_type, top_k=3)
+    ocap_sops = await asyncio.to_thread(
+        _retrieve_contextual_ocap_sops,
+        scored,
+        defect_pattern=defect_pattern,
+        conflict_type=c_type,
+        top_k=3,
+    )
 
     pitfalls = await asyncio.to_thread(
         ctx.store.get_matching_pitfalls,
@@ -1287,7 +1293,8 @@ async def _node_escalated(state: SupervisorGraphState) -> Dict[str, Any]:
     breakdown = arb.get("score_breakdown") or []
     if breakdown:
         top_b = breakdown[0]
-        blast = bridge_call_mcp_tool(
+        blast = await asyncio.to_thread(
+            bridge_call_mcp_tool,
             "calc_blast_radius",
             {
                 "step_id": top_b["step_id"],
@@ -1401,7 +1408,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
         },
     )
 
-    blast = bridge_call_mcp_tool(
+    blast = await asyncio.to_thread(
+        bridge_call_mcp_tool,
         "calc_blast_radius",
         {
             "step_id": primary["step_id"],
@@ -1468,7 +1476,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
         merged_lots: List[Dict[str, Any]] = list(primary_lots)
         for sec in secondaries:
             sec_key = f"{sec['tool_id']}:{sec['chamber_id']}"
-            sec_blast = bridge_call_mcp_tool(
+            sec_blast = await asyncio.to_thread(
+                bridge_call_mcp_tool,
                 "calc_blast_radius",
                 {
                     "step_id": sec["step_id"],

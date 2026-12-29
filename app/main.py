@@ -979,12 +979,22 @@ async def approve_or_reject_incident(
                         },
                     )
                 if is_schedule_infeasible(latest.get("schedule")):
+                    solver_st = str((latest.get("schedule") or {}).get("solver_status") or "INFEASIBLE").upper()
+                    is_timeout = solver_st == "SOLVER_TIMEOUT"
                     raise HTTPException(
                         status_code=422,
                         detail={
-                            "code": "infeasible_schedule_approval_forbidden",
-                            "solver_status": str((latest.get("schedule") or {}).get("solver_status") or "INFEASIBLE"),
-                            "reason": "当前排程方案无可行解（CP-SAT 返回 INFEASIBLE，有效排产批次为 0），严禁批准签发！请先解除部分腔室禁排或放宽 PM 窗口并重新求解后再签批。",
+                            "code": (
+                                "solver_timeout_approval_forbidden"
+                                if is_timeout
+                                else "infeasible_schedule_approval_forbidden"
+                            ),
+                            "solver_status": solver_st,
+                            "reason": (
+                                "当前排程求解超时（CP-SAT 返回 SOLVER_TIMEOUT，有效排产批次为 0），不可直接签发空方案！请将 PM 窗口对齐 5 分钟整点或重新触发求解后再签批。"
+                                if is_timeout
+                                else "当前排程方案无可行解（CP-SAT 返回 INFEASIBLE，有效排产批次为 0），严禁批准签发！请先解除部分腔室禁排或放宽 PM 窗口并重新求解后再签批。"
+                            ),
                         },
                     )
 
@@ -1733,12 +1743,23 @@ async def serve_spa_or_404(full_path: str) -> Response:
     if normalized.startswith("api/") or normalized == "api" or normalized.startswith(".well-known/"):
         raise HTTPException(status_code=404, detail={"code": "not_found", "path": f"/{normalized}"})
 
+    if "\x00" in normalized:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_path", "reason": "请求路径包含非法空字节。"},
+        )
+
     dist_dir: Path = get_settings().frontend_dist_dir
     if dist_dir.is_dir():
         dist_root = dist_dir.resolve()
         if normalized:
-            candidate = (dist_root / normalized).resolve()
-            if candidate.is_relative_to(dist_root) and candidate.is_file():
+            try:
+                candidate = (dist_root / normalized).resolve()
+                is_safe_file = candidate.is_relative_to(dist_root) and candidate.is_file()
+            except (ValueError, OSError):
+                candidate = None
+                is_safe_file = False
+            if is_safe_file and candidate is not None:
                 return FileResponse(str(candidate))
         index_html = dist_root / "index.html"
         if index_html.is_file():

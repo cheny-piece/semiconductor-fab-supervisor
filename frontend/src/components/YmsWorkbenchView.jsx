@@ -299,7 +299,7 @@ export default function YmsWorkbenchView({
     setReviewBusy(false);
   };
 
-  const loadYmsCatalog = ({ preferContextLot = false } = {}) => {
+  const loadYmsCatalog = ({ preferContextLot = false, targetLot = "", targetWafer = "" } = {}) => {
     if (initAbortRef.current) initAbortRef.current.abort();
     const controller = new AbortController();
     initAbortRef.current = controller;
@@ -328,14 +328,17 @@ export default function YmsWorkbenchView({
           if (hasPendingReplay && !preferContextLot && !selectedLot) {
             return;
           }
-          const ctxLot = activeContext?.lotId;
+          const ctxLot = targetLot || activeContext?.lotId;
+          const ctxWafer = targetWafer || activeContext?.waferId;
           const keepCurrent = !preferContextLot && selectedLot && list.some((l) => l.lot_id === selectedLot);
           const matched =
             !keepCurrent &&
             ctxLot &&
             list.find((l) => String(l.lot_id || "").toUpperCase() === String(ctxLot).toUpperCase());
-          if (matched && activeContext?.waferId) {
-            pendingWaferRef.current = activeContext.waferId;
+          if (matched) {
+            pendingWaferRef.current = ctxWafer || null;
+          } else if (!keepCurrent) {
+            pendingWaferRef.current = null;
           }
           if (keepCurrent) {
             setLotReloadTick((t) => t + 1);
@@ -406,6 +409,36 @@ export default function YmsWorkbenchView({
 
   // Sync inbound global context ONLY on initial mount or when an external module advances syncToken
   useEffect(() => {
+    const isSimReset = activeContext?.syncSource === "sim_reset";
+    if (isSimReset) {
+      if (!initialized || replayAnalysisId) return;
+      const ctxLot = String(activeContext?.lotId || "").trim();
+      const ctxWafer = String(activeContext?.waferId || "").trim();
+      const currentToken = Number(activeContext?.syncToken || 0);
+      const ctxKey = `${ctxLot}|${ctxWafer}|${currentToken}|reset`;
+      if (ctxKey === lastSyncedCtxKeyRef.current) return;
+      lastSyncedTokenRef.current = currentToken;
+      lastSyncedCtxKeyRef.current = ctxKey;
+      retriedCtxKeyRef.current = "";
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+        setRunning(false);
+      }
+      if (contextAbortRef.current) {
+        contextAbortRef.current.abort();
+        contextAbortRef.current = null;
+      }
+      if (replayAbortRef.current) {
+        replayAbortRef.current.abort();
+        replayAbortRef.current = null;
+      }
+      pendingWaferRef.current = ctxWafer || null;
+      resetAnalysis();
+      loadYmsCatalog({ preferContextLot: true, targetLot: ctxLot, targetWafer: ctxWafer });
+      return;
+    }
+
     if (!initialized || !lots.length || replayAnalysisId) return;
     if (activeContext?.syncSource === "yms") return;
     const ctxLot = String(activeContext?.lotId || "").trim();
@@ -415,7 +448,7 @@ export default function YmsWorkbenchView({
     const isFirstSync = lastSyncedTokenRef.current === null;
     const isTokenAdvanced = !isFirstSync && currentToken !== lastSyncedTokenRef.current;
     if (!isFirstSync && !isTokenAdvanced) return;
-    const ctxKey = `${ctxLot}|${ctxWafer}|${currentToken}`;
+    const ctxKey = `${ctxLot}|${ctxWafer}|${currentToken}|sync`;
     if (ctxKey === lastSyncedCtxKeyRef.current) return;
 
     const matchedLot = ctxLot
@@ -424,18 +457,37 @@ export default function YmsWorkbenchView({
     if (ctxLot && !matchedLot) {
       if (retriedCtxKeyRef.current !== ctxKey) {
         retriedCtxKeyRef.current = ctxKey;
-        loadYmsCatalog({ preferContextLot: true });
+        loadYmsCatalog({ preferContextLot: true, targetLot: ctxLot, targetWafer: ctxWafer });
       }
       return;
     }
     lastSyncedTokenRef.current = currentToken;
     lastSyncedCtxKeyRef.current = ctxKey;
     if (matchedLot) {
-      if (ctxWafer) pendingWaferRef.current = ctxWafer;
-      if (matchedLot.lot_id !== selectedLot) {
+      const isLotChanged = matchedLot.lot_id !== selectedLot;
+      const isWaferChanged = Boolean(ctxWafer && ctxWafer !== selectedWaferId);
+      const doneMatchesTarget = Boolean(
+        doneData &&
+          String(doneData.lot_id || "").toUpperCase() === matchedLot.lot_id.toUpperCase() &&
+          (!ctxWafer || String(doneData.wafer_id || "").toUpperCase() === ctxWafer.toUpperCase())
+      );
+      if (!abortRef.current && (isLotChanged || isWaferChanged || !doneMatchesTarget)) {
+        if (replayAbortRef.current) {
+          replayAbortRef.current.abort();
+          replayAbortRef.current = null;
+        }
+        resetAnalysis();
+      }
+      if (ctxWafer) {
+        pendingWaferRef.current = ctxWafer;
+      } else if (isLotChanged) {
+        pendingWaferRef.current = null;
+      }
+      if (isLotChanged) {
         setSelectedLot(matchedLot.lot_id);
       } else if (ctxWafer && ctxWafer !== selectedWaferId && wafers.some((w) => w.wafer_id === ctxWafer)) {
         setSelectedWaferId(ctxWafer);
+        pendingWaferRef.current = null;
       }
       // 0-Token historical auto-replay if an existing analysis matches (never abort an active live SSE stream)
       if (abortRef.current) return;
@@ -447,11 +499,11 @@ export default function YmsWorkbenchView({
         .then((d) => {
           if (contextAbortRef.current !== ctxCtrl || abortRef.current) return;
           const rows = d?.analyses || [];
-          const match =
-            (ctxWafer &&
-              rows.find((a) => String(a.wafer_id || "").toUpperCase() === ctxWafer.toUpperCase())) ||
-            rows.find((a) => String(a.lot_id || "").toUpperCase() === matchedLot.lot_id.toUpperCase());
-          if (match?.analysis_id && doneData?.analysis_id !== match.analysis_id) {
+          // When an explicit ctxWafer is requested, only replay an analysis for that exact wafer so we never clobber target wafer
+          const match = ctxWafer
+            ? rows.find((a) => String(a.wafer_id || "").toUpperCase() === ctxWafer.toUpperCase())
+            : rows.find((a) => String(a.lot_id || "").toUpperCase() === matchedLot.lot_id.toUpperCase());
+          if (match?.analysis_id && activeAnalysisIdRef.current !== String(match.analysis_id)) {
             handleOpenAnalysisInWorkbench(match.analysis_id);
           }
         })

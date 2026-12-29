@@ -470,7 +470,7 @@ async def inject_coupled_sim_scenario(
 
     sandbox_lock = _get_sim_sandbox_lock(st)
     async with sandbox_lock:
-        prior_sim_count = len(st.list_sim_scenarios())
+        prior_sim_count = len(await asyncio.to_thread(st.list_sim_scenarios))
         client = http_client if http_client is not None else get_sim_http_client()
         req_timeout = httpx.Timeout(connect=2.5, read=20.0, write=5.0, pool=3.0)
         yms_injected = False
@@ -599,7 +599,8 @@ async def inject_coupled_sim_scenario(
                 description = f"种子 #{eff_seed} · {target_desc} · 强制 Live 跨进程联调 YMS(:8002) + FDC(:8001) + OR-Tools。"
 
             trigger_wafer_id = str(yms_res.get("trigger_wafer_id") or f"{lot_id}-W01")
-            saved = st.save_sim_scenario(
+            saved = await asyncio.to_thread(
+                st.save_sim_scenario,
                 sim_id=sim_id,
                 lot_id=lot_id,
                 wafer_id=trigger_wafer_id,
@@ -615,7 +616,7 @@ async def inject_coupled_sim_scenario(
             )
         except Exception as exc:
             if yms_injected or fdc_injected_count > 0:
-                eff_prior = max(prior_sim_count, len(st.list_sim_scenarios()))
+                eff_prior = max(prior_sim_count, len(await asyncio.to_thread(st.list_sim_scenarios)))
                 comp_note = await _compensate_partial_injection(
                     client=client,
                     cfg=cfg,
@@ -897,7 +898,7 @@ async def reset_all_sim_sandboxes(
         except Exception as exc:
             warnings_list.append(f"FDC reset skipped ({type(exc).__name__})")
 
-        sup_cleared = st.clear_sim_scenarios()
+        sup_cleared = await asyncio.to_thread(st.clear_sim_scenarios)
         return {
             "ok": True,
             "sandbox_only": True,
