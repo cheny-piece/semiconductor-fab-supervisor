@@ -8,7 +8,7 @@ import json
 import re
 import threading
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, TypedDict
 import uuid
 import warnings
 
@@ -1603,6 +1603,8 @@ async def stream_supervisor_incident(
     settings: Optional[Settings] = None,
     trace_id: Optional[str] = None,
     llm_callable: Optional[LLMCallable] = None,
+    is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
+    disconnect_poll_interval: float = 0.25,
 ) -> AsyncIterator[Dict[str, Any]]:
     """Execute the LangGraph Supervisor workflow and yield ordered SSE event dicts in real time."""
     cfg = settings or get_settings()
@@ -1706,15 +1708,50 @@ async def stream_supervisor_incident(
         finally:
             ctx.queue.put_nowait(None)
 
+    async def _client_disconnected() -> bool:
+        if is_disconnected is None:
+            return False
+        try:
+            return bool(await is_disconnected())
+        except Exception:
+            return False
+
+    poll_interval = max(0.01, float(disconnect_poll_interval))
+    disconnected = False
+    get_task: Optional["asyncio.Task[Optional[Dict[str, Any]]]"] = None
     task = asyncio.create_task(_runner())
     try:
         while True:
-            item = await ctx.queue.get()
+            if await _client_disconnected():
+                disconnected = True
+                break
+            if is_disconnected is None:
+                item = await ctx.queue.get()
+            else:
+                if get_task is None:
+                    get_task = asyncio.create_task(ctx.queue.get())
+                done, _ = await asyncio.wait({get_task}, timeout=poll_interval)
+                if not done:
+                    continue
+                item = get_task.result()
+                get_task = None
             if item is None:
                 break
+            if await _client_disconnected():
+                disconnected = True
+                break
             yield item
-        await task
+        if not disconnected:
+            await task
+    except (asyncio.CancelledError, GeneratorExit):
+        raise
     finally:
+        if get_task is not None and not get_task.done():
+            get_task.cancel()
+            try:
+                await get_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if not task.done():
             task.cancel()
             try:

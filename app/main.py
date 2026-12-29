@@ -59,6 +59,42 @@ VALID_REJECT_CATEGORIES = {
     "unrealistic_schedule",
     "hallucinated_citation",
 }
+VALID_TRANSPORT_MODES = frozenset({"snapshot", "live"})
+VALID_DETECTION_SOURCES = frozenset({"auto", "inline_aei", "cp_wat"})
+
+
+def _normalize_optional_transport_mode(transport_mode: Optional[str]) -> Optional[str]:
+    if transport_mode is None:
+        return None
+    norm = transport_mode.strip().lower()
+    if not norm:
+        return None
+    if norm not in VALID_TRANSPORT_MODES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_transport_mode",
+                "allowed": sorted(VALID_TRANSPORT_MODES),
+                "reason": f"不支持的传输模式 '{transport_mode}'，允许值：{', '.join(sorted(VALID_TRANSPORT_MODES))}",
+            },
+        )
+    return norm
+
+
+def _normalize_detection_source(detection_source: Optional[str]) -> str:
+    norm = (detection_source or "auto").strip().lower()
+    if not norm:
+        return "auto"
+    if norm not in VALID_DETECTION_SOURCES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_detection_source",
+                "allowed": sorted(VALID_DETECTION_SOURCES),
+                "reason": f"不支持的检出口径 '{detection_source}'，允许值：{', '.join(sorted(VALID_DETECTION_SOURCES))}",
+            },
+        )
+    return norm
 
 
 class IncidentStreamRequest(BaseModel):
@@ -319,7 +355,8 @@ class SimInjectRequest(BaseModel):
 async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     cfg = get_settings()
     store = get_sqlite_store(cfg.supervisor_db_path)
-    transport = resolve_transport(transport_mode=transport_mode, settings=cfg)
+    norm_transport_mode = _normalize_optional_transport_mode(transport_mode)
+    transport = resolve_transport(transport_mode=norm_transport_mode, settings=cfg)
     sim_rows = store.list_sim_scenarios()
     sim_summaries = []
     for s in sim_rows:
@@ -410,7 +447,8 @@ async def get_agent_mesh(
 ) -> Dict[str, Any]:
     cfg = get_settings()
     trace_id = _trace_id_from_request(request)
-    transport = resolve_transport(transport_mode=transport_mode, settings=cfg)
+    norm_transport_mode = _normalize_optional_transport_mode(transport_mode)
+    transport = resolve_transport(transport_mode=norm_transport_mode, settings=cfg)
 
     mesh_cfg: Dict[str, Any] = {}
     if cfg.agent_mesh_path.is_file():
@@ -476,6 +514,8 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
             status_code=422,
             detail={"code": "invalid_incident_stream_request", "errors": exc.errors()},
         ) from exc
+    normalized_transport_mode = _normalize_optional_transport_mode(body.transport_mode)
+    normalized_detection_source = _normalize_detection_source(body.detection_source)
     trace_id = _trace_id_from_request(request)
     store = get_sqlite_store(cfg.supervisor_db_path)
 
@@ -515,7 +555,7 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
                 },
             )
         normalized_scenario_id = str(sim_rec.get("sim_id") or normalized_scenario_id).strip().upper()
-        effective_mode_override = "live" if body.custom_fixtures is None else body.transport_mode
+        effective_mode_override = "live" if body.custom_fixtures is None else normalized_transport_mode
         transport = resolve_transport(
             transport_mode=effective_mode_override,
             custom_fixtures=body.custom_fixtures,
@@ -523,7 +563,7 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
         )
     else:
         transport = resolve_transport(
-            transport_mode=body.transport_mode,
+            transport_mode=normalized_transport_mode,
             custom_fixtures=body.custom_fixtures,
             settings=cfg,
         )
@@ -537,19 +577,26 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
             )
 
     async def _sse_generator() -> AsyncIterator[str]:
-        async for ev in stream_supervisor_incident(
-            scenario_id=normalized_scenario_id,
-            transport_mode=transport.mode,
-            question=safety["sanitized"],
-            force_deep=body.force_deep,
-            wip_scenario_id=body.wip_scenario_id,
-            detection_source=body.detection_source,
-            transport=transport,
-            store=store,
-            settings=cfg,
-            trace_id=trace_id,
-        ):
-            yield format_sse_data(ev)
+        try:
+            async for ev in stream_supervisor_incident(
+                scenario_id=normalized_scenario_id,
+                transport_mode=transport.mode,
+                question=safety["sanitized"],
+                force_deep=body.force_deep,
+                wip_scenario_id=body.wip_scenario_id,
+                detection_source=normalized_detection_source,
+                transport=transport,
+                store=store,
+                settings=cfg,
+                trace_id=trace_id,
+                is_disconnected=request.is_disconnected,
+            ):
+                if await request.is_disconnected():
+                    break
+                yield format_sse_data(ev)
+        except (asyncio.CancelledError, GeneratorExit):
+            # Client disconnected mid-stream; propagate so inner runner task cancels cleanly.
+            raise
 
     return StreamingResponse(
         _sse_generator(),
