@@ -788,86 +788,109 @@ export default function App() {
         throw new Error(extractReadableError(rawText, resp.status));
       }
 
+      if (!resp.body) {
+        throw new Error("服务端未返回可读会诊事件流");
+      }
+
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let sseBuffer = "";
+      let receivedDone = false;
+      let receivedError = false;
+
+      const handleSseEvent = (evType, payload) => {
+        if (streamAbortRef.current !== controller) return;
+
+        if (payload.incident_id) {
+          setIncidentId(payload.incident_id);
+        }
+
+        if (evType === "stage") {
+          const node = payload.node || "ingest";
+          const idx = NODE_STAGE_INDEX[node] ?? 0;
+          setStageMessage(payload.message || `执行节点: ${node}`);
+          setPipelineState((prev) => ({
+            ...prev,
+            currentNode: node,
+            maxReachedIdx: Math.max(prev.maxReachedIdx, idx),
+            hasConflict: prev.hasConflict || node === "reverify",
+          }));
+        } else if (evType === "agent_report") {
+          setSwimlaneEvents((prev) => [...prev, payload]);
+          const isRound2 = Number(payload.round) > 1;
+          setPipelineState((prev) => ({
+            ...prev,
+            currentNode: isRound2 ? "reverify" : "parallel_triage",
+            maxReachedIdx: Math.max(prev.maxReachedIdx, isRound2 ? 2 : 1),
+            hasConflict: prev.hasConflict || isRound2,
+          }));
+        } else if (evType === "conflict_detected") {
+          setSwimlaneEvents((prev) => [...prev, payload]);
+          setPipelineState((prev) => ({
+            ...prev,
+            currentNode: "conflict_check",
+            maxReachedIdx: Math.max(prev.maxReachedIdx, 2),
+            hasConflict: true,
+          }));
+        } else if (evType === "arbitration") {
+          const dec = payload.decision || payload.arbitration || null;
+          setArbitration(dec);
+          setPipelineState((prev) => ({
+            ...prev,
+            currentNode: dec?.status === "escalated_human_council" ? "escalated" : "arbitration",
+            maxReachedIdx: Math.max(prev.maxReachedIdx, 3),
+            arbStatus: dec?.status || "resolved",
+          }));
+        } else if (evType === "dispatch_plan") {
+          if (payload.blast_radius !== undefined) setBlastRadius(payload.blast_radius);
+          if (payload.schedule !== undefined) {
+            setSchedule(payload.schedule);
+            if (payload.schedule?.wip_scenario_id) {
+              setWipScenarioId(payload.schedule.wip_scenario_id);
+            }
+          }
+          setPipelineState((prev) => ({
+            ...prev,
+            currentNode: "dispatch_mcp",
+            maxReachedIdx: Math.max(prev.maxReachedIdx, 4),
+          }));
+        } else if (evType === "done") {
+          receivedDone = true;
+          stopElapsedTimer();
+          const rec = payload.record || payload;
+          if (rec.latency_ms == null) {
+            setLatencyMs(Math.round(performance.now() - tStart));
+          }
+          hydrateRecordIntoWorkbench(rec, true);
+          if (rec?.incident_id) {
+            syncIncidentIdInUrl(rec.incident_id);
+          }
+          setStageMessage("");
+        } else if (evType === "error") {
+          receivedError = true;
+          setErrorMsg(payload.message || payload.error || "会诊流返回异常");
+          setStageMessage("");
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done || streamAbortRef.current !== controller) break;
+        if (done) {
+          sseBuffer += decoder.decode();
+          if (sseBuffer.trim() && streamAbortRef.current === controller) {
+            parseSseChunks(`${sseBuffer}\n\n`, handleSseEvent);
+          }
+          break;
+        }
+        if (streamAbortRef.current !== controller) break;
 
         sseBuffer += decoder.decode(value, { stream: true });
-        sseBuffer = parseSseChunks(sseBuffer, (evType, payload) => {
-          if (streamAbortRef.current !== controller) return;
+        sseBuffer = parseSseChunks(sseBuffer, handleSseEvent);
+      }
 
-          if (payload.incident_id) {
-            setIncidentId(payload.incident_id);
-          }
-
-          if (evType === "stage") {
-            const node = payload.node || "ingest";
-            const idx = NODE_STAGE_INDEX[node] ?? 0;
-            setStageMessage(payload.message || `执行节点: ${node}`);
-            setPipelineState((prev) => ({
-              ...prev,
-              currentNode: node,
-              maxReachedIdx: Math.max(prev.maxReachedIdx, idx),
-              hasConflict: prev.hasConflict || node === "reverify",
-            }));
-          } else if (evType === "agent_report") {
-            setSwimlaneEvents((prev) => [...prev, payload]);
-            const isRound2 = Number(payload.round) > 1;
-            setPipelineState((prev) => ({
-              ...prev,
-              currentNode: isRound2 ? "reverify" : "parallel_triage",
-              maxReachedIdx: Math.max(prev.maxReachedIdx, isRound2 ? 2 : 1),
-              hasConflict: prev.hasConflict || isRound2,
-            }));
-          } else if (evType === "conflict_detected") {
-            setSwimlaneEvents((prev) => [...prev, payload]);
-            setPipelineState((prev) => ({
-              ...prev,
-              currentNode: "conflict_check",
-              maxReachedIdx: Math.max(prev.maxReachedIdx, 2),
-              hasConflict: true,
-            }));
-          } else if (evType === "arbitration") {
-            const dec = payload.decision || payload.arbitration || null;
-            setArbitration(dec);
-            setPipelineState((prev) => ({
-              ...prev,
-              currentNode: dec?.status === "escalated_human_council" ? "escalated" : "arbitration",
-              maxReachedIdx: Math.max(prev.maxReachedIdx, 3),
-              arbStatus: dec?.status || "resolved",
-            }));
-          } else if (evType === "dispatch_plan") {
-            if (payload.blast_radius !== undefined) setBlastRadius(payload.blast_radius);
-            if (payload.schedule !== undefined) {
-              setSchedule(payload.schedule);
-              if (payload.schedule?.wip_scenario_id) {
-                setWipScenarioId(payload.schedule.wip_scenario_id);
-              }
-            }
-            setPipelineState((prev) => ({
-              ...prev,
-              currentNode: "dispatch_mcp",
-              maxReachedIdx: Math.max(prev.maxReachedIdx, 4),
-            }));
-          } else if (evType === "done") {
-            stopElapsedTimer();
-            const rec = payload.record || payload;
-            if (rec.latency_ms == null) {
-              setLatencyMs(Math.round(performance.now() - tStart));
-            }
-            hydrateRecordIntoWorkbench(rec, true);
-            if (rec?.incident_id) {
-              syncIncidentIdInUrl(rec.incident_id);
-            }
-            setStageMessage("");
-          } else if (evType === "error") {
-            setErrorMsg(payload.message || payload.error || "会诊流返回异常");
-          }
-        });
+      if (streamAbortRef.current === controller && !receivedDone && !receivedError) {
+        setStageMessage("");
+        setErrorMsg("多 Agent 会诊事件流意外中断（连接提前关闭，未收到最终裁决），请重新发起会诊。");
       }
     } catch (err) {
       if (streamAbortRef.current !== controller) return;

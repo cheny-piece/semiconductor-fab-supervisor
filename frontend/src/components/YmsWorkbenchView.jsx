@@ -94,9 +94,11 @@ const QUICK_DEMOS = [
 ];
 
 function parseSseBuffer(buffer, onEvent) {
-  const parts = buffer.split("\n\n");
+  const normalized = buffer.replace(/\r\n/g, "\n");
+  const parts = normalized.split("\n\n");
   const remainder = parts.pop() || "";
   for (const part of parts) {
+    if (!part.trim()) continue;
     let eventName = "message";
     const dataLines = [];
     for (const line of part.split("\n")) {
@@ -266,6 +268,30 @@ export default function YmsWorkbenchView({
   const contextAbortRef = useRef(null);
   const abortRef = useRef(null);
   const replayAbortRef = useRef(null);
+  const followupAbortRef = useRef(null);
+  const followupSeqRef = useRef(0);
+  const reviewAbortRef = useRef(null);
+  const reviewSeqRef = useRef(0);
+  const activeAnalysisIdRef = useRef("");
+
+  useEffect(() => {
+    activeAnalysisIdRef.current = doneData?.analysis_id ? String(doneData.analysis_id) : "";
+  }, [doneData?.analysis_id]);
+
+  const invalidateYmsActions = () => {
+    followupSeqRef.current += 1;
+    reviewSeqRef.current += 1;
+    if (followupAbortRef.current) {
+      followupAbortRef.current.abort();
+      followupAbortRef.current = null;
+    }
+    if (reviewAbortRef.current) {
+      reviewAbortRef.current.abort();
+      reviewAbortRef.current = null;
+    }
+    setYmsFollowupBusy(false);
+    setReviewBusy(false);
+  };
 
   const loadYmsCatalog = ({ preferContextLot = false } = {}) => {
     if (initAbortRef.current) initAbortRef.current.abort();
@@ -345,6 +371,16 @@ export default function YmsWorkbenchView({
       if (replayAbortRef.current) {
         replayAbortRef.current.abort();
         replayAbortRef.current = null;
+      }
+      followupSeqRef.current += 1;
+      reviewSeqRef.current += 1;
+      if (followupAbortRef.current) {
+        followupAbortRef.current.abort();
+        followupAbortRef.current = null;
+      }
+      if (reviewAbortRef.current) {
+        reviewAbortRef.current.abort();
+        reviewAbortRef.current = null;
       }
     };
   }, []);
@@ -459,6 +495,8 @@ export default function YmsWorkbenchView({
   }, [selectedWaferId, waferReloadTick]);
 
   const resetAnalysis = () => {
+    invalidateYmsActions();
+    activeAnalysisIdRef.current = "";
     setStageMsg("");
     setClassifyData(null);
     setVlmData(null);
@@ -507,36 +545,57 @@ export default function YmsWorkbenchView({
       if (!resp.ok) {
         throw new Error(await readHttpError(resp));
       }
+      if (!resp.body) {
+        throw new Error("YMS 服务未返回可读事件流");
+      }
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
+      let receivedDone = false;
+      let receivedError = false;
+      const handleSseEvent = (eventName, data) => {
+        if (abortRef.current !== controller) return;
+        if (eventName === "stage") setStageMsg(data.message || "");
+        else if (eventName === "classify") setClassifyData(data);
+        else if (eventName === "vlm_review") setVlmData(data);
+        else if (eventName === "commonality") setCommonalityData(data);
+        else if (eventName === "tool_call") setToolCalls((prev) => [...prev, data]);
+        else if (eventName === "verify") setVerifyEvents((prev) => [...prev, data]);
+        else if (eventName === "done") {
+          receivedDone = true;
+          activeAnalysisIdRef.current = data?.analysis_id ? String(data.analysis_id) : "";
+          setDoneData(data);
+          setReviewStatus(data.status || "pending_review");
+          setStageMsg("");
+          const topHyp = data?.report?.root_cause_hypotheses?.[0];
+          onContextChange?.({
+            lotId: data.lot_id || selectedLot,
+            waferId: data.wafer_id || selectedWaferId,
+            chamber: topHyp?.tool_id && topHyp?.chamber_id ? `${topHyp.tool_id}:${topHyp.chamber_id}` : undefined,
+            pattern: data?.report?.defect_pattern || undefined,
+          });
+        } else if (eventName === "error") {
+          receivedError = true;
+          setErrorMsg(data.error || "分析流发生错误");
+          setStageMsg("");
+        }
+      };
       while (true) {
         const { done, value } = await reader.read();
-        if (done || abortRef.current !== controller) break;
-        buffer += decoder.decode(value, { stream: true });
-        buffer = parseSseBuffer(buffer, (eventName, data) => {
-          if (abortRef.current !== controller) return;
-          if (eventName === "stage") setStageMsg(data.message || "");
-          else if (eventName === "classify") setClassifyData(data);
-          else if (eventName === "vlm_review") setVlmData(data);
-          else if (eventName === "commonality") setCommonalityData(data);
-          else if (eventName === "tool_call") setToolCalls((prev) => [...prev, data]);
-          else if (eventName === "verify") setVerifyEvents((prev) => [...prev, data]);
-          else if (eventName === "done") {
-            setDoneData(data);
-            setReviewStatus(data.status || "pending_review");
-            setStageMsg("");
-            const topHyp = data?.report?.root_cause_hypotheses?.[0];
-            onContextChange?.({
-              lotId: data.lot_id || selectedLot,
-              waferId: data.wafer_id || selectedWaferId,
-              chamber: topHyp?.tool_id && topHyp?.chamber_id ? `${topHyp.tool_id}:${topHyp.chamber_id}` : undefined,
-              pattern: data?.report?.defect_pattern || undefined,
-            });
-          } else if (eventName === "error") {
-            setErrorMsg(data.error || "分析流发生错误");
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.trim() && abortRef.current === controller) {
+            parseSseBuffer(`${buffer}\n\n`, handleSseEvent);
           }
-        });
+          break;
+        }
+        if (abortRef.current !== controller) break;
+        buffer += decoder.decode(value, { stream: true });
+        buffer = parseSseBuffer(buffer, handleSseEvent);
+      }
+      if (abortRef.current === controller && !receivedDone && !receivedError) {
+        setStageMsg("");
+        setErrorMsg("YMS 归因事件流意外中断（连接提前关闭，未收到最终报告），请重试。");
       }
     } catch (e) {
       if (abortRef.current !== controller) return;
@@ -684,57 +743,81 @@ export default function YmsWorkbenchView({
   };
 
   const handleYmsFollowup = async () => {
+    const targetAnalysisId = doneData?.analysis_id ? String(doneData.analysis_id) : "";
     const q = ymsFollowupInput.trim();
-    if (ymsFollowupBusy || !doneData?.analysis_id || !q) return;
+    if (ymsFollowupBusy || !targetAnalysisId || !q) return;
+    if (followupAbortRef.current) followupAbortRef.current.abort();
+    const ctrl = new AbortController();
+    followupAbortRef.current = ctrl;
+    const seq = ++followupSeqRef.current;
     setYmsFollowupBusy(true);
     try {
       const history = ymsFollowups.slice(-5).flatMap((turn) => [
         { role: "user", content: turn.q },
         { role: "assistant", content: turn.a },
       ]);
-      const r = await fetch(ymsApiUrl(`api/yms/analyses/${doneData.analysis_id}/followup`), {
+      const r = await fetch(ymsApiUrl(`api/yms/analyses/${encodeURIComponent(targetAnalysisId)}/followup`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q, history }),
+        signal: ctrl.signal,
       });
-      const d = await r.json().catch(() => ({}));
+      if (followupSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) return;
       if (!r.ok) {
-        const msg = typeof d?.detail === "string" ? d.detail : d?.detail?.message || d?.error || `HTTP ${r.status}`;
+        const msg = await readHttpError(r);
+        if (followupSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) return;
         throw new Error(msg);
       }
+      const d = await r.json().catch(() => ({}));
+      if (followupSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) return;
       setYmsFollowups((prev) => [...prev, { q, a: d.answer || "暂无回复内容。" }]);
       setYmsFollowupInput("");
     } catch (e) {
+      if (e?.name === "AbortError" || followupSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) {
+        return;
+      }
       setErrorMsg(`追问失败: ${e.message}`);
     } finally {
-      setYmsFollowupBusy(false);
+      if (followupAbortRef.current === ctrl) followupAbortRef.current = null;
+      if (followupSeqRef.current === seq) setYmsFollowupBusy(false);
     }
   };
 
   const handleReview = async (decision) => {
-    if (reviewBusy || !doneData?.analysis_id) return;
+    const targetAnalysisId = doneData?.analysis_id ? String(doneData.analysis_id) : "";
+    if (reviewBusy || !targetAnalysisId) return;
+    if (reviewAbortRef.current) reviewAbortRef.current.abort();
+    const ctrl = new AbortController();
+    reviewAbortRef.current = ctrl;
+    const seq = ++reviewSeqRef.current;
     setReviewBusy(true);
     try {
-      const resp = await fetch(ymsApiUrl(`api/yms/analyses/${doneData.analysis_id}/review`), {
+      const resp = await fetch(ymsApiUrl(`api/yms/analyses/${encodeURIComponent(targetAnalysisId)}/review`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           decision,
           rejection_reason: decision === "rejected" ? rejectReason : null,
         }),
+        signal: ctrl.signal,
       });
-      const body = await resp.json().catch(() => ({}));
+      if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) return;
       if (!resp.ok) {
-        const msg = typeof body?.detail === "string" ? body.detail : body?.detail?.message || `HTTP ${resp.status}`;
+        const msg = await readHttpError(resp);
+        if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) return;
         setErrorMsg(`人工复核提交失败: ${msg}`);
         return;
       }
       setReviewStatus(decision);
       setShowRejectBox(false);
     } catch (e) {
+      if (e?.name === "AbortError" || reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== targetAnalysisId) {
+        return;
+      }
       setErrorMsg(`人工复核提交失败: ${e.message}`);
     } finally {
-      setReviewBusy(false);
+      if (reviewAbortRef.current === ctrl) reviewAbortRef.current = null;
+      if (reviewSeqRef.current === seq) setReviewBusy(false);
     }
   };
 

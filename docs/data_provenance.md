@@ -75,5 +75,5 @@
 
 1. **三端独立沙箱**：YMS 使用独立 `data/yms_sim_sandbox.duckdb`（绝不触碰主库 `yms_analytics.duckdb`）；FDC 使用独立 `data/sim_wafers.npz`（绝不污染 129 片参考基线窗）；总控使用 `sim_scenarios` 表与 `incidents.is_simulated=1` 隔离标记。
 2. **内存与数量上限**：最多同时保留 **5 个 `SIM-*` 仿真批次**（超出自动淘汰最旧批次），三服务合计新增内存 `< 4 MB`，满足 2GB ECS 长期稳态运行。
-3. **正式记忆零污染**：仿真工单默认不写入正式长期案例记忆库（`verified_arbitration_cases`），并支持 RBAC 受控的一键全链路清空（`DELETE /api/sim/reset`，严格限定沙箱作用域并在 `DEMO_PROTECT_DELETE=1` 下 100% 保护正式数据）。
+3. **正式记忆零污染与并发串行保护**：仿真工单无论签批或驳回均严格沙箱隔离，绝不写入正式长期案例记忆库（`verified_arbitration_cases`）或正式避坑库（`pitfall_cases`）；并发注入/补偿回滚/重置按 `(event_loop, db_path)` 作用域加 `asyncio.Lock` 串行保护杜绝误清同胞数据，并支持 RBAC 受控的一键全链路清空（`DELETE /api/sim/reset`，严格限定沙箱作用域并在 `DEMO_PROTECT_DELETE=1` 下 100% 保护正式数据）。
 4. **盲盒零剧透与拆封防错配**：随机盲盒模式（`blind_sealed=true`）生成中性无剧透 FDC 晶圆编号 `sim_<hex>_w1`（绝不暴露 `_conf`/`_root` 题型后缀），`GET /api/sim/scenarios` 自动隐藏真值元信息，未完成任意 Live 仲裁前下载 `bundle.zip` 返回 `403 blind_box_sealed`，且 `GET /api/sim/scenarios/{sim_id}/grade/{incident_id}` 强制校验工单归属匹配（跨场景错配返 `422 sim_incident_mismatch`）。

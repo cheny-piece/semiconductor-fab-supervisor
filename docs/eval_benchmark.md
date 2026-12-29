@@ -2,7 +2,7 @@
 
 > **评测日期**：2026-12-28（Profile：`single_thread_cpsat_five_domain_bff_v2`；回归基线同步至 2026-12-29）  
 > **运行环境**：Windows 11 / Python 3.9.13（本地 `.venv`，兼容容器 Python 3.11 与 2GB 阿里云 ECS Linux systemd cgroup v2）  
-> **回归测试基线**：`pytest -q` 全量 **`228 passed`（`0 warnings`）**，覆盖多 Agent 仲裁（含 `fdc_round2` 局部降级语义与多非刻蚀次生根因治理）、单线程 CP-SAT（含自然语言跨午夜/多窗合并/多腔解禁、固定阻塞段去重叠与 `/dispatch/preview` 嵌套 `extra_constraints` 前置强校验）、五域 BFF 安全/连接池/动态载荷上限与流式断连释放、弃权与快路径双端状态机守卫、前端异步防跨工单竞态覆写与报错横幅全中文化、M2 坏案例回放飞轮、双口径内存遥测、`4 MiB` JSON 载荷防 OOM、SQLite 终态事务守卫/6 组复合局部索引/令牌级联回收与存储治理、随机盲盒零泄密封口与中性编号 `sim_<hex>_w1`、源头枚举脱敏与 `?incident_id=` 深链、耦合数字孪生盲测沙箱及历史工单服务端多维筛选。  
+> **回归测试基线**：`pytest -q` 全量 **`247 passed`（`0 warnings`）**，覆盖多 Agent 仲裁（含 `fdc_round2` 局部降级语义、`_has_normal_wat_hint()` 否定词防误判、`sanitize_pitfall_note()` 历史 `reviewer_note` 未注册引用清洗与多非刻蚀次生根因治理）、单线程 CP-SAT（含自然语言跨午夜/多窗合并/多腔解禁、固定阻塞段去重叠、`/dispatch/preview` 嵌套 `extra_constraints` 与显式 `null` 前置强校验及 `duration_min` 生效）、`SUPERVISOR_APPROVER_KEY` 双模式 RBAC 鉴权（`open_demo` / `approver_key_required`）、全站 `_BoundedJsonBodyMiddleware` `4 MiB` JSON 载荷与字段上限、五域 BFF 安全/连接池/动态载荷上限与流式断连释放、弃权与快路径双端状态机守卫、前端全站 SSE 异常 EOF 提示与总控/YMS/FDC 异步防竞态与切片过期态守卫、OCAP/子系统全中文映射与报错横幅全中文化、M2 坏案例回放飞轮与 `SIM-*` 驳回沙箱隔离、双口径内存遥测、`hitl_write_guard()` 并发签批串行化与 SQLite 终态事务守卫/6 组复合局部索引/单连接观测/超千条分批裁剪与令牌级联回收、并发 `/api/sim/inject` 加锁防补偿误删、随机盲盒零泄密封口与中性编号 `sim_<hex>_w1`、源头枚举脱敏与 `?incident_id=` 深链及历史工单服务端多维筛选。  
 > **状态隔离说明**：所有评测与压测脚本均通过 `tempfile.TemporaryDirectory()` 将 `SUPERVISOR_DB_PATH` 指向独立临时 SQLite 库，**零污染开发/生产数据库**；原始指标 JSON 已固化于 [`logs/benchmark_summary.json`](../logs/benchmark_summary.json) 并同步至受 Git 追踪的 [`config/benchmark_summary.json`](../config/benchmark_summary.json)（线上/容器部署时若未挂载 `logs/`，`/api/observability` 自动回落读取 `config/benchmark_summary.json`）。  
 > **模式与账本说明**：本次基准采用由确定性种子生成器 [`scripts/generate_fab_ledger.py`](../scripts/generate_fab_ledger.py)（`seed=20261228`）构建的 **LAM 9600 全导体刻蚀统一账本**（`RCP_ETCH_GATE/METAL/SI/BARC` + Seasoning + OHT 搬运 + 柔性 Q-Time + 三档 20/24 批负载 + 18 腔室双检出口径 MES 履历），在 **单线程 BLAS/CP-SAT（`num_search_workers=1`）+ `asyncio.to_thread` 非阻塞卸载 + 五域 Keep-Alive BFF 代理** 架构下重跑并与工厂规则派工 **Greedy EDD** 基线展开诚实对比，**零虚报 LLM 在线得分**。
 
@@ -104,7 +104,7 @@
 
 ---
 
-## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–28 增量基线）
+## 六、 准生产长时稳态治理与耦合数字孪生盲测校验（Round 19–31 增量基线）
 
 - **入口载荷、路径边界、BFF 断连与 SQLite 事务/索引防线**：
   - `POST /api/mcp/rpc`、`POST /api/supervisor/incidents/stream`（含 `custom_fixtures`）与五域 BFF 反代统一动态对齐 `MAX_JSON_BODY_BYTES`（默认 **`4 MiB`**，BFF 保留 `MAX_PROXY_BODY_BYTES` 覆盖兼容），超限直返 `HTTP 413 payload_too_large`；BFF SSE 流式反代补齐 `request.is_disconnected()` 与 `asyncio.CancelledError`/`GeneratorExit` 显式退出释放上游连接；`serve_spa_or_404` 采用 `Path.is_relative_to()` 精确目录边界防兄弟前缀绕过；
@@ -124,4 +124,9 @@
   - `app/dispatch/nl_constraint_compiler.py` 支持跨午夜时钟窗（如 `22点到次日2点` / `23:00-01:00`）、同句多窗提取、重叠/紧邻 PM 窗口自动合并及逗号分隔多腔禁排与中英文/全量解禁；`app/dispatch/etch_cpsat.py` 在构造 CP-SAT `AddNoOverlap` 前按腔室合并固定阻塞段，彻底杜绝故障停腔与 PM 窗重叠导致的假 `INFEASIBLE`；
   - `app/arbitration/scorer.py` 精准区分局部非竞争腔室 FDC 瞬断（`partial_fdc_degraded` 保留一轮铁证与已确证主根因停腔保护）与高统计竞争腔室失联阻塞，并在复合缺陷下保留一轮复合语义、支持同机台不同工位并过滤二轮淘汰幽灵与无 WAT 弱噪声次生根因。
 - **排障可回溯、评测台韧性与源头脱敏**：
-  - `app/arbitration/verifier.py` 与 `conflict_detector.py` 源头清洗用户可见摘要中的内部枚举码；总控台支持 `?incident_id=` URL 深链同步与一键复制分享，并通过 `GET /api/supervisor/incidents`（支持 `status` / `scenario_id` / `is_simulated` / `q` 服务端过滤）驱动左侧历史回看抽屉快速定位工单；`ProtocolAndEvalView` 补齐 `AbortController` 卸载清理与公网 HTTP 站点 `execCommand` 剪贴板复制降级。
+  - `app/arbitration/verifier.py` 与 `conflict_detector.py` 源头清洗用户可见摘要中的内部枚举码，并通过 `sanitize_pitfall_note()` 与 `strip_unregistered_inline_citations()` 清洗历史 `reviewer_note` 嵌入的旧证据 ID（含 36 字符截断边界防残片），确保确定性降级摘要与 LLM 提示词零未注册幻觉引用；总控台支持 `?incident_id=` URL 深链同步与一键复制分享，并通过 `GET /api/supervisor/incidents`（支持 `status` / `scenario_id` / `is_simulated` / `q` 服务端过滤）驱动左侧历史回看抽屉快速定位工单；`ProtocolAndEvalView` 补齐 `AbortController` 卸载清理与公网 HTTP 站点 `execCommand` 剪贴板复制降级。
+- **双模式 RBAC 鉴权、SQLite 规模化稳态与全站 SSE/切片防竞态（Round 29–31 · `FAB-38`~`FAB-43`）**：
+  - `app/security.py` 落地 `SUPERVISOR_APPROVER_KEY` **开放演示（`open_demo`）/受控密钥（`approver_key_required`）**双模式，受控模式下缺省 `X-Role` 回落只读 `viewer`、`X-Role: approver`/`admin` 均恒时校验 `X-API-Key`（杜绝 `admin` 伪造绕过），`/health` 与 `/api/observability` 透出非敏感 `auth_mode`，前端 `apiBase.js` 仅存 `sessionStorage` 并按需注入受控审批头；
+  - `app/main.py` 引入纯 ASGI `_BoundedJsonBodyMiddleware` 覆盖全站非反代 JSON 写路由（超 `MAX_JSON_BODY_BYTES` 返 `413`）并补齐 Pydantic `max_length`，将 `/api/observability` 与 `/api/supervisor/incidents` 卸载至 `asyncio.to_thread`；`app/db/sqlite_store.py` 引入 `hitl_write_guard()` 串行化并发签批防双提交、`SIM-*` 驳回沙箱隔离不污染正式 `pitfall_cases`、`prune_old_records()`/`clear_sim_scenarios()` 按 `_SQLITE_IN_CHUNK_SIZE=400` 分批裁剪（压测超千条零报错）与 `get_observability_stats()` 单连接收敛；`app/sim/coupled_injector.py` 新增按 `(event_loop, db_path)` 隔离的 `asyncio.Lock` 串行化并发注入与补偿回滚；
+  - `app/arbitration/scorer.py` 升级 `_has_normal_wat_hint()` 词边界与中文否定前缀正则消除 `"abnormal"`/`"偏离正常"` 误降分；`frontend/src/utils/httpError.js` 提取 `detail.reason`、`UnifiedKnowledgeCenter.jsx` 对齐全部 7 类 OCAP `action_type` 与 `rf_power` 中文映射、`YmsWorkbenchView.jsx`/`FdcWorkbenchView.jsx` 打通 `ETCH-01` 与 `SIM-*` 跳转刷新；
+  - `App.jsx`、`YmsWorkbenchView.jsx` 与 `FdcWorkbenchView.jsx` 全面补齐 SSE 异常 EOF 断流显错提示（含 `decoder.decode()` 尾帧刷新）与 YMS/FDC 追问、复核、沉淀操作的 `AbortController` + 序号 + `activeAnalysisIdRef` 切片过期态守卫（`invalidateYmsActions` / `invalidateFdcActions`）。

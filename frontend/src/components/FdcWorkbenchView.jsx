@@ -79,6 +79,28 @@ function fmtAxis(v, span) {
   return clean.toFixed(0);
 }
 
+function parseFdcSseBuffer(rawBuffer, onEvent) {
+  const normalized = rawBuffer.replace(/\r\n/g, "\n");
+  const parts = normalized.split("\n\n");
+  const remainder = parts.pop() || "";
+  for (const p of parts) {
+    if (!p.trim()) continue;
+    const dataLines = [];
+    for (const line of p.split("\n")) {
+      if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (!dataLines.length) continue;
+    try {
+      onEvent(JSON.parse(dataLines.join("\n")));
+    } catch {
+      // ignore malformed/partial JSON chunk
+    }
+  }
+  return remainder;
+}
+
 function WaveformCard({ name, points, isDark, highlight }) {
   if (!points || points.length < 2) return null;
   const sorted = [...points].sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
@@ -193,7 +215,40 @@ export default function FdcWorkbenchView({
   const abortRef = useRef(null);
   const channelAbortRef = useRef(null);
   const uploadDetailAbortRef = useRef(null);
+  const followupAbortRef = useRef(null);
+  const followupSeqRef = useRef(0);
+  const reviewAbortRef = useRef(null);
+  const reviewSeqRef = useRef(0);
+  const promoteAbortRef = useRef(null);
+  const promoteSeqRef = useRef(0);
+  const activeAnalysisIdRef = useRef("");
   const lastSyncedFdcRef = useRef("");
+
+  useEffect(() => {
+    const aid = analysisResult?.id || analysisResult?.analysis_id;
+    activeAnalysisIdRef.current = aid ? String(aid) : "";
+  }, [analysisResult?.id, analysisResult?.analysis_id]);
+
+  const invalidateFdcActions = () => {
+    followupSeqRef.current += 1;
+    reviewSeqRef.current += 1;
+    promoteSeqRef.current += 1;
+    if (followupAbortRef.current) {
+      followupAbortRef.current.abort();
+      followupAbortRef.current = null;
+    }
+    if (reviewAbortRef.current) {
+      reviewAbortRef.current.abort();
+      reviewAbortRef.current = null;
+    }
+    if (promoteAbortRef.current) {
+      promoteAbortRef.current.abort();
+      promoteAbortRef.current = null;
+    }
+    setFollowupBusy(false);
+    setReviewBusy(false);
+    setPromoteBusy(false);
+  };
 
   const loadAlarms = ({ reloadDetail = false } = {}) => {
     if (alarmsAbortRef.current) alarmsAbortRef.current.abort();
@@ -254,6 +309,21 @@ export default function FdcWorkbenchView({
         uploadDetailAbortRef.current.abort();
         uploadDetailAbortRef.current = null;
       }
+      followupSeqRef.current += 1;
+      reviewSeqRef.current += 1;
+      promoteSeqRef.current += 1;
+      if (followupAbortRef.current) {
+        followupAbortRef.current.abort();
+        followupAbortRef.current = null;
+      }
+      if (reviewAbortRef.current) {
+        reviewAbortRef.current.abort();
+        reviewAbortRef.current = null;
+      }
+      if (promoteAbortRef.current) {
+        promoteAbortRef.current.abort();
+        promoteAbortRef.current = null;
+      }
     };
   }, []);
 
@@ -288,6 +358,8 @@ export default function FdcWorkbenchView({
       uploadDetailAbortRef.current = null;
     }
     const controller = new AbortController();
+    invalidateFdcActions();
+    activeAnalysisIdRef.current = "";
     setExtraChannel(null);
     setSelectedChannelVar("");
     setAnalysisResult(null);
@@ -356,6 +428,8 @@ export default function FdcWorkbenchView({
     const q = questionOverride || question;
     if (!wid) return;
     if (abortRef.current) abortRef.current.abort();
+    invalidateFdcActions();
+    activeAnalysisIdRef.current = "";
     const controller = new AbortController();
     abortRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), 38000);
@@ -378,40 +452,50 @@ export default function FdcWorkbenchView({
         signal: controller.signal,
       });
       if (!resp.ok) throw new Error(await readHttpError(resp));
+      if (!resp.body) throw new Error("FDC 服务未返回可读事件流");
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buf = "";
+      let receivedDone = false;
+      let receivedError = false;
+      const handleFdcEvt = (evt) => {
+        if (abortRef.current !== controller) return;
+        if (evt.stage === "detect") {
+          setStageMsg(`确定性 FDC 检测完成：健康度 ${evt.health_index} · Top1 ${evt.top1}`);
+        } else if (evt.stage === "retrieve") {
+          setStageMsg(`混合 RAG 检索命中 ${evt.evidence_count} 条维修手册/案例证据...`);
+        } else if (evt.stage === "generate") {
+          setStageMsg("FDC 5 工具 Agent 正在自主求证与生成排障报告...");
+        } else if (evt.stage === "tool_call") {
+          setToolTrace((prev) => [...prev, evt]);
+        } else if (evt.stage === "done") {
+          receivedDone = true;
+          const aid = evt.result?.id || evt.result?.analysis_id;
+          activeAnalysisIdRef.current = aid ? String(aid) : "";
+          setAnalysisResult(evt.result);
+          setStageMsg("");
+        } else if (evt.stage === "error") {
+          receivedError = true;
+          setErr(evt.message || "FDC 流式分析失败");
+          setStageMsg("");
+        }
+      };
       while (true) {
         const { done, value } = await reader.read();
-        if (done || abortRef.current !== controller) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split("\n\n");
-        buf = parts.pop() || "";
-        for (const p of parts) {
-          if (abortRef.current !== controller) break;
-          const line = p.split("\n").find((l) => l.startsWith("data:"));
-          if (!line) continue;
-          try {
-            const evt = JSON.parse(line.slice(5).trim());
-            if (evt.stage === "detect") {
-              setStageMsg(`确定性 FDC 检测完成：健康度 ${evt.health_index} · Top1 ${evt.top1}`);
-            } else if (evt.stage === "retrieve") {
-              setStageMsg(`混合 RAG 检索命中 ${evt.evidence_count} 条维修手册/案例证据...`);
-            } else if (evt.stage === "generate") {
-              setStageMsg("FDC 5 工具 Agent 正在自主求证与生成排障报告...");
-            } else if (evt.stage === "tool_call") {
-              setToolTrace((prev) => [...prev, evt]);
-            } else if (evt.stage === "done") {
-              setAnalysisResult(evt.result);
-              setStageMsg("");
-            } else if (evt.stage === "error") {
-              setErr(evt.message || "FDC 流式分析失败");
-              setStageMsg("");
-            }
-          } catch {
-            // ignore
+        if (done) {
+          buf += decoder.decode();
+          if (buf.trim() && abortRef.current === controller) {
+            parseFdcSseBuffer(`${buf}\n\n`, handleFdcEvt);
           }
+          break;
         }
+        if (abortRef.current !== controller) break;
+        buf += decoder.decode(value, { stream: true });
+        buf = parseFdcSseBuffer(buf, handleFdcEvt);
+      }
+      if (abortRef.current === controller && !receivedDone && !receivedError) {
+        setStageMsg("");
+        setErr("FDC 排障事件流意外中断（连接提前关闭，未收到最终结论），请重新发起排障。");
       }
     } catch (e) {
       if (abortRef.current !== controller) return;
@@ -477,6 +561,8 @@ export default function FdcWorkbenchView({
       }
 
       if (abortRef.current) abortRef.current.abort();
+      invalidateFdcActions();
+      activeAnalysisIdRef.current = "";
       const controller = new AbortController();
       abortRef.current = controller;
       const timeoutId = setTimeout(() => controller.abort(), 45000);
@@ -498,56 +584,66 @@ export default function FdcWorkbenchView({
           signal: controller.signal,
         });
         if (!resp.ok) throw new Error(await readHttpError(resp));
+        if (!resp.body) throw new Error("FDC 服务未返回可读上传分析流");
         const streamReader = resp.body.getReader();
         const decoder = new TextDecoder("utf-8");
         let buf = "";
+        let receivedDone = false;
+        let receivedError = false;
+        const handleUploadEvt = (evt) => {
+          if (abortRef.current !== controller) return;
+          if (evt.stage === "detect") {
+            setStageMsg(`上传检测完成：健康度 ${evt.health_index} · Top1 ${evt.top1}`);
+          } else if (evt.stage === "retrieve") {
+            setStageMsg(`混合 RAG 检索命中 ${evt.evidence_count} 条维修手册/案例证据...`);
+          } else if (evt.stage === "generate") {
+            setStageMsg("FDC 5 工具 Agent 正在自主求证与生成排障报告...");
+          } else if (evt.stage === "tool_call") {
+            setToolTrace((prev) => [...prev, evt]);
+          } else if (evt.stage === "done") {
+            receivedDone = true;
+            const aid = evt.result?.id || evt.result?.analysis_id;
+            activeAnalysisIdRef.current = aid ? String(aid) : "";
+            setAnalysisResult(evt.result);
+            if (evt.result?.wafer_id) {
+              if (uploadDetailAbortRef.current) uploadDetailAbortRef.current.abort();
+              const detailCtrl = new AbortController();
+              uploadDetailAbortRef.current = detailCtrl;
+              fetch(fdcApiUrl(`api/wafers/${encodeURIComponent(evt.result.wafer_id)}`), {
+                signal: detailCtrl.signal,
+              })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d && uploadDetailAbortRef.current === detailCtrl) setDetail(d);
+                })
+                .catch(() => {})
+                .finally(() => {
+                  if (uploadDetailAbortRef.current === detailCtrl) uploadDetailAbortRef.current = null;
+                });
+            }
+            setStageMsg("");
+          } else if (evt.stage === "error") {
+            receivedError = true;
+            setErr(evt.message || "上传流式分析失败");
+            setStageMsg("");
+          }
+        };
         while (true) {
           const { done, value } = await streamReader.read();
-          if (done || abortRef.current !== controller) break;
-          buf += decoder.decode(value, { stream: true });
-          const parts = buf.split("\n\n");
-          buf = parts.pop() || "";
-          for (const p of parts) {
-            if (abortRef.current !== controller) break;
-            const line = p.split("\n").find((l) => l.startsWith("data:"));
-            if (!line) continue;
-            try {
-              const evt = JSON.parse(line.slice(5).trim());
-              if (evt.stage === "detect") {
-                setStageMsg(`上传检测完成：健康度 ${evt.health_index} · Top1 ${evt.top1}`);
-              } else if (evt.stage === "retrieve") {
-                setStageMsg(`混合 RAG 检索命中 ${evt.evidence_count} 条维修手册/案例证据...`);
-              } else if (evt.stage === "generate") {
-                setStageMsg("FDC 5 工具 Agent 正在自主求证与生成排障报告...");
-              } else if (evt.stage === "tool_call") {
-                setToolTrace((prev) => [...prev, evt]);
-              } else if (evt.stage === "done") {
-                setAnalysisResult(evt.result);
-                if (evt.result?.wafer_id) {
-                  if (uploadDetailAbortRef.current) uploadDetailAbortRef.current.abort();
-                  const detailCtrl = new AbortController();
-                  uploadDetailAbortRef.current = detailCtrl;
-                  fetch(fdcApiUrl(`api/wafers/${encodeURIComponent(evt.result.wafer_id)}`), {
-                    signal: detailCtrl.signal,
-                  })
-                    .then((r) => (r.ok ? r.json() : null))
-                    .then((d) => {
-                      if (d && uploadDetailAbortRef.current === detailCtrl) setDetail(d);
-                    })
-                    .catch(() => {})
-                    .finally(() => {
-                      if (uploadDetailAbortRef.current === detailCtrl) uploadDetailAbortRef.current = null;
-                    });
-                }
-                setStageMsg("");
-              } else if (evt.stage === "error") {
-                setErr(evt.message || "上传流式分析失败");
-                setStageMsg("");
-              }
-            } catch {
-              // ignore
+          if (done) {
+            buf += decoder.decode();
+            if (buf.trim() && abortRef.current === controller) {
+              parseFdcSseBuffer(`${buf}\n\n`, handleUploadEvt);
             }
+            break;
           }
+          if (abortRef.current !== controller) break;
+          buf += decoder.decode(value, { stream: true });
+          buf = parseFdcSseBuffer(buf, handleUploadEvt);
+        }
+        if (abortRef.current === controller && !receivedDone && !receivedError) {
+          setStageMsg("");
+          setErr("CSV 上传排障事件流意外中断（连接提前关闭，未收到最终结论），请重新上传分析。");
         }
       } catch (ex) {
         if (abortRef.current !== controller) return;
@@ -566,74 +662,109 @@ export default function FdcWorkbenchView({
   };
 
   const handleFollowup = async () => {
-    const aid = analysisResult?.id || analysisResult?.analysis_id;
+    const rawAid = analysisResult?.id || analysisResult?.analysis_id;
+    const aid = rawAid ? String(rawAid) : "";
     const q = followupInput.trim();
     if (followupBusy || !aid || !q) return;
+    if (followupAbortRef.current) followupAbortRef.current.abort();
+    const ctrl = new AbortController();
+    followupAbortRef.current = ctrl;
+    const seq = ++followupSeqRef.current;
     setFollowupBusy(true);
     try {
-      const resp = await fetch(fdcApiUrl(`api/analyses/${aid}/followup`), {
+      const resp = await fetch(fdcApiUrl(`api/analyses/${encodeURIComponent(aid)}/followup`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q }),
+        signal: ctrl.signal,
       });
-      const data = await resp.json().catch(() => ({}));
+      if (followupSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       if (!resp.ok) {
-        const msg = typeof data?.detail === "string" ? data.detail : data?.detail?.message || data?.error || `HTTP ${resp.status}`;
+        const msg = await readHttpError(resp);
+        if (followupSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
         throw new Error(msg);
       }
+      const data = await resp.json().catch(() => ({}));
+      if (followupSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       const answer = data.answer || data.reply;
       if (!answer) throw new Error("FDC 服务未返回有效追问内容");
       setFollowups((prev) => [...prev, { q, a: answer }]);
       setFollowupInput("");
     } catch (e) {
+      if (e?.name === "AbortError" || followupSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       setErr(`追问失败: ${e.message}`);
     } finally {
-      setFollowupBusy(false);
+      if (followupAbortRef.current === ctrl) followupAbortRef.current = null;
+      if (followupSeqRef.current === seq) setFollowupBusy(false);
     }
   };
 
   const handleReview = async (decision) => {
-    const aid = analysisResult?.id || analysisResult?.analysis_id;
+    const rawAid = analysisResult?.id || analysisResult?.analysis_id;
+    const aid = rawAid ? String(rawAid) : "";
     if (reviewBusy || !aid) return;
+    if (reviewAbortRef.current) reviewAbortRef.current.abort();
+    const ctrl = new AbortController();
+    reviewAbortRef.current = ctrl;
+    const seq = ++reviewSeqRef.current;
     setReviewBusy(true);
     try {
-      const resp = await fetch(fdcApiUrl(`api/analyses/${aid}/review`), {
+      const resp = await fetch(fdcApiUrl(`api/analyses/${encodeURIComponent(aid)}/review`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision, note: reviewNote || "EE 复核确认" }),
+        signal: ctrl.signal,
       });
+      if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       if (resp.ok) {
         setReviewStatus(decision === "confirmed" ? "confirmed" : "rejected");
         setReviewMsg(decision === "confirmed" ? "已提交 EE 确认复核，可继续一键沉淀为长期案例。" : "已提交驳回标注。");
       } else {
-        setReviewMsg(`复核失败: HTTP ${resp.status}`);
+        const msg = await readHttpError(resp);
+        if (reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
+        setReviewMsg(`复核失败: ${msg}`);
       }
     } catch (e) {
+      if (e?.name === "AbortError" || reviewSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       setReviewMsg(`复核请求异常：${e.message}`);
     } finally {
-      setReviewBusy(false);
+      if (reviewAbortRef.current === ctrl) reviewAbortRef.current = null;
+      if (reviewSeqRef.current === seq) setReviewBusy(false);
     }
   };
 
   const handlePromoteCase = async () => {
-    const aid = analysisResult?.id || analysisResult?.analysis_id;
-    if (!aid) return;
+    const rawAid = analysisResult?.id || analysisResult?.analysis_id;
+    const aid = rawAid ? String(rawAid) : "";
+    if (promoteBusy || !aid) return;
+    if (promoteAbortRef.current) promoteAbortRef.current.abort();
+    const ctrl = new AbortController();
+    promoteAbortRef.current = ctrl;
+    const seq = ++promoteSeqRef.current;
     setPromoteBusy(true);
     setReviewMsg("正在写入 FDC Case Memory 并热更新索引...");
     try {
-      const resp = await fetch(fdcApiUrl(`api/analyses/${aid}/promote-case`), { method: "POST" });
-      const data = await resp.json().catch(() => ({}));
+      const resp = await fetch(fdcApiUrl(`api/analyses/${encodeURIComponent(aid)}/promote-case`), {
+        method: "POST",
+        signal: ctrl.signal,
+      });
+      if (promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
         setReviewStatus("promoted");
         setReviewMsg(`已成功沉淀至 FDC 案例记忆（${data.chunk_id || data.title || "OK"}），可在「知识与案例」中心管理。`);
       } else {
-        const msg = data?.detail?.message || data?.detail || `HTTP ${resp.status}`;
+        const msg = await readHttpError(resp);
+        if (promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
         setReviewMsg(`沉淀未通过：${msg}`);
       }
     } catch (e) {
+      if (e?.name === "AbortError" || promoteSeqRef.current !== seq || activeAnalysisIdRef.current !== aid) return;
       setReviewMsg(`沉淀请求异常：${e.message}`);
     } finally {
-      setPromoteBusy(false);
+      if (promoteAbortRef.current === ctrl) promoteAbortRef.current = null;
+      if (promoteSeqRef.current === seq) setPromoteBusy(false);
     }
   };
 
@@ -734,6 +865,12 @@ export default function FdcWorkbenchView({
             id="fdc-wafer-select"
             value={selectedWafer}
             onChange={(e) => {
+              if (abortRef.current) {
+                abortRef.current.abort();
+                abortRef.current = null;
+                setStreaming(false);
+                setStageMsg("");
+              }
               setSelectedWafer(e.target.value);
               onContextChange?.({ fdcWaferId: e.target.value });
             }}

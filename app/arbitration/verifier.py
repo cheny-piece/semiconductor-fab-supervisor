@@ -47,6 +47,34 @@ def sanitize_user_facing_summary(text: Optional[str]) -> str:
     cleaned = re.sub(r"(路由混杂假阳性|亚阈值漂移漏报|复合双源叠加)\1+", r"\1", cleaned)
     return cleaned.strip()
 
+
+def sanitize_pitfall_note(note: Optional[str], max_len: int = 36) -> str:
+    """Strip historical evidence IDs (and internal enums) from reviewer_note before truncation/embedding."""
+    if not note:
+        return ""
+    cleaned = _INLINE_CITATION_RE.sub("历史证据", str(note))
+    cleaned = sanitize_user_facing_summary(cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if max_len > 0 and len(cleaned) > max_len:
+        return cleaned[:max_len].rstrip()
+    return cleaned
+
+
+def strip_unregistered_inline_citations(
+    text: Optional[str],
+    allowed_evidence_ids: Optional[Set[str]] = None,
+) -> str:
+    """Replace any inline YMS:/FDC:/OCAP:/MCP: token absent from allowed_evidence_ids with a neutral Chinese marker."""
+    if not text:
+        return ""
+    allowed = allowed_evidence_ids or set()
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        return token if token in allowed else "历史参考"
+
+    return _INLINE_CITATION_RE.sub(_replace, str(text))
+
 LLMCallable = Callable[[List[Dict[str, str]]], Awaitable[Tuple[str, Dict[str, int]]]]
 
 
@@ -214,6 +242,7 @@ def build_deterministic_executive_summary(
     decision: Dict[str, Any],
     cited_ids: List[str],
     pitfall_warnings: Optional[List[Dict[str, Any]]] = None,
+    allowed_evidence_ids: Optional[Set[str]] = None,
 ) -> str:
     """Zero-latency, zero-hallucination Chinese engineering arbitration summary."""
     status = str(decision.get("status") or "")
@@ -222,21 +251,30 @@ def build_deterministic_executive_summary(
 
     pitfall_suffix = ""
     if pitfall_warnings:
-        pf_tags = [f"{p['pitfall_id']}({p.get('reviewer_note', '')[:36]})" for p in pitfall_warnings[:2]]
+        pf_tags = [
+            f"{p['pitfall_id']}({sanitize_pitfall_note(p.get('reviewer_note', ''), max_len=36)})"
+            for p in pitfall_warnings[:2]
+        ]
         pitfall_suffix = f" [历史避坑警示：{'; '.join(pf_tags)}]"
 
+    def _finalize(raw: str) -> str:
+        cleaned = sanitize_user_facing_summary(raw)
+        if allowed_evidence_ids is not None:
+            cleaned = strip_unregistered_inline_citations(cleaned, allowed_evidence_ids)
+        return cleaned
+
     if status == "fast_pass_normal":
-        return sanitize_user_facing_summary(
+        return _finalize(
             f"批次 {lot_id} 经 ONNX 0-Token 快路径核验良率与晶圆空间分布正常，关联刻蚀腔室无活跃物理告警，直接放行归档{cite_tag}。"
         )
 
     if status == "escalated_human_council":
         if decision.get("fdc_degraded"):
-            return sanitize_user_facing_summary(
+            return _finalize(
                 f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 FDC 物理探针服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
                 f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
             )
-        return sanitize_user_facing_summary(
+        return _finalize(
             f"批次 {lot_id}（缺陷特征：{defect_pattern}）跨源核查后最高联合置信度仅为 {c_joint:.2f}（低于 0.65 裁决门槛）。"
             f"系统执行诚实弃权：拒绝强行指认唯一根因或自动停腔，已转交人工专家会诊并建议预防性抽检{cite_tag}{pitfall_suffix}。"
         )
@@ -267,7 +305,7 @@ def build_deterministic_executive_summary(
     if sops:
         parts.append(f"匹配规程《{sops[0].get('title', 'OCAP')}》生成受控围堵与排程提案，待 HITL 签批生效。")
 
-    return sanitize_user_facing_summary("".join(parts) + cite_tag + pitfall_suffix)
+    return _finalize("".join(parts) + cite_tag + pitfall_suffix)
 
 
 def _normalize_llm_content(raw_content: Any) -> str:
@@ -321,7 +359,7 @@ def _build_compact_llm_prompt_json(
     compact_pitfalls = [
         {
             "pitfall_id": str(p.get("pitfall_id") or ""),
-            "note": str(p.get("reviewer_note") or "")[:80],
+            "note": sanitize_pitfall_note(p.get("reviewer_note", ""), max_len=80),
         }
         for p in (pitfall_warnings or [])[:3]
     ]
@@ -430,6 +468,7 @@ async def verify_and_finalize_arbitration(
     decision["pitfall_warnings"] = list(pitfall_warnings or [])
 
     valid_entities, falsified_entities = collect_valid_candidate_entities(decision.get("score_breakdown") or [])
+    allowed_evidence_set = set(evidence_registry.keys())
     det_citations = select_deterministic_citations(decision, evidence_registry)
     det_summary = build_deterministic_executive_summary(
         lot_id=lot_id,
@@ -438,6 +477,7 @@ async def verify_and_finalize_arbitration(
         decision=decision,
         cited_ids=det_citations,
         pitfall_warnings=pitfall_warnings,
+        allowed_evidence_ids=allowed_evidence_set,
     )
 
     token_usage = {
@@ -560,4 +600,7 @@ async def verify_and_finalize_arbitration(
     if not ok:
         # Defensive cleanup if any edge case remained
         decision["cited_evidence_ids"] = [c for c in det_citations if c in evidence_registry]
+        decision["executive_summary"] = strip_unregistered_inline_citations(
+            decision.get("executive_summary"), allowed_evidence_set
+        )
     return decision, token_usage
