@@ -28,6 +28,11 @@ import {
   ymsApiUrl,
 } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
+import {
+  formatOcapActionLabel,
+  formatRejectCategoryLabel,
+  formatSubsystemLabel,
+} from "../utils/labels.js";
 
 const OCAP_QUICK_TAGS = [
   "Conflict-A 混杂",
@@ -41,50 +46,11 @@ const OCAP_QUICK_TAGS = [
 const YMS_QUICK_TAGS = ["Edge-Ring", "Scratch", "Center", "Donut", "聚焦环"];
 const FDC_QUICK_TAGS = ["Pressure", "Vat Valve", "RF Match", "He Press", "OES 光谱"];
 
-const OCAP_ACTION_ZH = {
-  chamber_quarantine: "停腔隔离检修",
-  subthreshold_probe: "降阈复核探测",
-  preventive_maintenance: "预防性清腔保养",
-  lot_hold_containment: "爆炸半径扣批围堵",
-  qual_release: "复机首件 Qual 验收",
-  dispatch_governance: "排程红线与审批门禁",
-  cross_process_arbitration: "跨工序联合仲裁",
-  threshold_reverify: "降阈复核",
-  containment_hold: "围堵扣留",
-  pm_qualification: "保养与首件放行",
-  dispatch_redline: "排程资质红线",
-  abstain_escalation: "低信度弃权升级",
-  fault_remediation: "故障排障处置",
-};
-
-const REJECT_CATEGORY_ZH = {
-  wrong_arbitration: "仲裁归因偏差",
-  missed_secondary_root: "漏判复合次根因",
-  unrealistic_schedule: "排程方案不切实际",
-  hallucinated_citation: "证据引用失真",
-};
-
 const YMS_STATUS_ZH = {
   pending_review: "待人工复核",
   confirmed: "已确认并沉淀",
   rejected: "已驳回标注",
   fast_pass: "0-Token 已放行",
-};
-
-const SUBSYSTEM_ZH = {
-  vacuum_pressure: "真空压力子系统",
-  rf_power: "射频功率子系统",
-  bottom_rf: "底部射频子系统",
-  top_rf: "顶部射频子系统",
-  tcp_rf: "顶部射频子系统",
-  gas_mfc: "气体流量子系统",
-  gas_flow: "工艺气路子系统",
-  helium_chuck: "氦气背冷卡盘",
-  esc_helium: "静电卡盘与背冷氦气",
-  optical_oes: "光学终点/OES",
-  endpoint_oes: "光学终点/OES",
-  rf_match: "射频匹配器",
-  temperature: "腔室控温子系统",
 };
 
 function cleanMdText(raw) {
@@ -764,7 +730,7 @@ export default function UnifiedKnowledgeCenter({
                         {doc.title}
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium">
-                        {OCAP_ACTION_ZH[doc.action_type] || doc.action_type}
+                        {formatOcapActionLabel(doc.action_type, doc.action_type)}
                       </span>
                     </div>
                     <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">{doc.body}</p>
@@ -828,7 +794,7 @@ export default function UnifiedKnowledgeCenter({
                       key={cat}
                       className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-amber-800 dark:text-amber-200"
                     >
-                      {REJECT_CATEGORY_ZH[cat] || "其他驳回"} × {cnt}
+                      {formatRejectCategoryLabel(cat, "其他驳回")} × {cnt}
                     </span>
                   ))}
                 </div>
@@ -919,7 +885,7 @@ export default function UnifiedKnowledgeCenter({
                       <div key={p.pitfall_id} className="p-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 text-xs space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
                           <span className="font-bold text-amber-800 dark:text-amber-300">
-                            <span className="font-mono mr-1">{p.scenario_id}</span>· {REJECT_CATEGORY_ZH[p.reject_category] || "人工驳回"}
+                            <span className="font-mono mr-1">{p.scenario_id}</span>· {formatRejectCategoryLabel(p.reject_category, "人工驳回")}
                           </span>
                           <div className="flex items-center gap-1.5">
                             <span
@@ -1271,7 +1237,7 @@ export default function UnifiedKnowledgeCenter({
                           <span className="font-mono text-[10px] text-indigo-600">{c.chunk_id}</span>
                           {c.subsystem && (
                             <span className="ml-1.5 text-[10px] text-slate-500">
-                              {SUBSYSTEM_ZH[c.subsystem] || c.subsystem}
+                              {formatSubsystemLabel(c.subsystem, c.subsystem)}
                             </span>
                           )}
                         </div>

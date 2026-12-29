@@ -58,7 +58,7 @@ def test_round47_happy_path_four_surface_production_closure() -> None:
     # Surface 3: Stage 2 Verdict Card finalized closure receipt + direct exits
     assert "本工单已签发闭环（单号 ${stage2OrderId}）" in swimlane
     assert "查看签发回执与锁定排程" in swimlane
-    assert "继续处置下一待办场景 ({nextScenarioId})" in swimlane
+    assert "处理下一待签批" in swimlane
 
     # Surface 4: Left Rail scenario cards reflect finalized status
     assert "scenarioClosureMap" in sidebar
@@ -75,11 +75,10 @@ def test_round47_boundary_approved_rejected_and_next_scenario_routing() -> None:
     gantt = _read_frontend("components/DispatchGanttPanel.jsx")
     swimlane = _read_frontend("components/ArbitrationSwimlane.jsx")
 
-    assert "nextUnhandledScenarioId" in app_jsx
-    assert "handleLaunchNextScenario" in app_jsx
-    assert "finalizedSet.has(sid)" in app_jsx
-    assert "nextScenarioId={nextUnhandledScenarioId}" in app_jsx
-    assert "onLaunchNextScenario={handleLaunchNextScenario}" in app_jsx
+    assert "nextPendingIncident" in app_jsx
+    assert "handleOpenNextPendingIncident" in app_jsx
+    assert "hasNextPending={hasNextPending}" in app_jsx
+    assert "onOpenNextPending={handleOpenNextPendingIncident}" in app_jsx
 
     # Rejected branch preserves flywheel traceability & bad-cases download
     assert "提案已驳回归档 · 已写入避坑飞轮库（未下发 MES）" in gantt

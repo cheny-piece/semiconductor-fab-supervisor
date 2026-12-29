@@ -329,15 +329,17 @@ def test_round29_frontend_backend_contracts() -> None:
     assert len(kb_action_types) >= 7
 
     ukc_src = (REPO_ROOT / "frontend" / "src" / "components" / "UnifiedKnowledgeCenter.jsx").read_text(encoding="utf-8")
-    m = re.search(r"const OCAP_ACTION_ZH\s*=\s*\{(.*?)\};", ukc_src, re.S)
-    assert m is not None, "OCAP_ACTION_ZH block missing in UnifiedKnowledgeCenter.jsx"
+    labels_src = (REPO_ROOT / "frontend" / "src" / "utils" / "labels.js").read_text(encoding="utf-8")
+    assert "../utils/labels.js" in ukc_src and "formatOcapActionLabel" in ukc_src
+    m = re.search(r"export const OCAP_ACTION_LABELS\s*=\s*\{(.*?)\};", labels_src, re.S)
+    assert m is not None, "OCAP_ACTION_LABELS block missing in frontend/src/utils/labels.js"
     action_block = m.group(1)
     for act in sorted(kb_action_types):
         assert re.search(rf"\b{re.escape(act)}\s*:", action_block), f"Unmapped OCAP action_type: {act}"
-    assert "rf_power:" in ukc_src
+    assert "rf_power:" in labels_src
 
     fdc_src = (REPO_ROOT / "frontend" / "src" / "components" / "FdcWorkbenchView.jsx").read_text(encoding="utf-8")
-    assert "rf_power:" in fdc_src
+    assert "../utils/labels.js" in fdc_src and "formatSubsystemLabel" in fdc_src
     assert "当前联动/实测晶圆" in fdc_src
     assert "loadAlarms({ reloadDetail: false })" in fdc_src
 

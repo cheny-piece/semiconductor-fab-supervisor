@@ -15,6 +15,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronRight,
+  ClipboardList,
   Clock,
   Cpu,
   HelpCircle,
@@ -72,6 +73,7 @@ export default function PipelineStatusBar({
   authMode = null,
   authPopoverOpenTick = 0,
   onEscalateFromContext,
+  onCrossSwitchSpecialistTab,
   onReturnToStage,
 }) {
   const [glossaryOpen, setGlossaryOpen] = useState(false);
@@ -277,20 +279,13 @@ export default function PipelineStatusBar({
   const ledgerApprovedCount = Number(ledgerSummary?.approved_count ?? 0);
   const ledgerPendingCount = Number(ledgerSummary?.awaiting_hitl_count ?? 0);
   const ledgerRescuedWafers = Number(ledgerSummary?.approved_rescued_wafers ?? 0);
-  const ledgerStepValue = isApproved
-    ? `已入账 ${committedOrderId} · 累计签发 ${ledgerApprovedCount} 单 / 救回 ${ledgerRescuedWafers}片`
-    : isRejected
-    ? `已入避坑库 ${pitfallReceiptId} · 累计签发 ${ledgerApprovedCount} 单`
-    : ledgerSummary
-    ? `已签发 ${ledgerApprovedCount} · 待签批 ${ledgerPendingCount} · 累计救回 ${ledgerRescuedWafers}片`
-    : "查看历史处置汇总与复盘台账";
 
-  // 4-Step Live Causal Rail (1:1 mapping with welcome / verdict / action / ledger focus stages)
+  // Pure 3-Step Single-Incident Causal Rail (welcome / verdict / action)
   const causalSteps = [
     {
       id: "trigger",
       num: "①",
-      title: "异常触发",
+      title: "异常接入",
       stageTarget: "welcome",
       completed: isClosed || Boolean(arbitration),
       completedBadge: isClosed ? "已接单" : "",
@@ -389,34 +384,6 @@ export default function PipelineStatusBar({
           : "bg-indigo-500 animate-pulse",
       activeRing: activeStage === "action",
       disabled: !arbitration,
-    },
-    {
-      id: "ledger",
-      num: "④",
-      title: "闭环台账与复盘",
-      stageTarget: "ledger",
-      completed: isClosed,
-      completedBadge: isApproved ? "已入账" : isRejected ? "已归档" : "",
-      value: ledgerStepValue,
-      tone:
-        activeStage === "ledger"
-          ? isApproved
-            ? "bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 dark:border-emerald-400/70 text-emerald-950 dark:text-emerald-100"
-            : isRejected
-            ? "bg-rose-50 dark:bg-rose-500/20 border-rose-500 dark:border-rose-400/70 text-rose-950 dark:text-rose-100"
-            : "bg-indigo-50/90 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-400 text-indigo-950 dark:text-indigo-100"
-          : isApproved
-          ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100"
-          : isRejected
-          ? "bg-rose-50/60 dark:bg-rose-950/25 border-rose-300 dark:border-rose-500/45 text-rose-950 dark:text-rose-100"
-          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200",
-      dotCls: isApproved
-        ? "bg-emerald-500"
-        : isRejected
-        ? "bg-rose-500"
-        : "bg-indigo-500",
-      activeRing: activeStage === "ledger",
-      disabled: false,
     },
   ];
 
@@ -796,6 +763,64 @@ export default function PipelineStatusBar({
                 )}
               </React.Fragment>
             ))}
+
+            <div className="hidden md:block w-px bg-slate-200 dark:bg-slate-800 my-0.5 shrink-0" />
+
+            <button
+              type="button"
+              aria-pressed={activeStage === "ledger"}
+              onClick={() =>
+                onStageSelect?.(
+                  activeStage === "ledger"
+                    ? arbitration || incidentId
+                      ? "verdict"
+                      : "welcome"
+                    : "ledger"
+                )
+              }
+              className={`shrink-0 min-w-[185px] sm:min-w-[210px] px-2.5 py-1.5 rounded-lg border text-left transition flex flex-col justify-between gap-0.5 ${
+                activeStage === "ledger"
+                  ? isApproved
+                    ? "bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 dark:border-emerald-400/70 text-emerald-950 dark:text-emerald-100 ring-2 ring-indigo-500/70 dark:ring-indigo-400/70 shadow-sm"
+                    : isRejected
+                    ? "bg-rose-50 dark:bg-rose-500/20 border-rose-500 dark:border-rose-400/70 text-rose-950 dark:text-rose-100 ring-2 ring-indigo-500/70 dark:ring-indigo-400/70 shadow-sm"
+                    : "bg-indigo-50/90 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-400 text-indigo-950 dark:text-indigo-100 ring-2 ring-indigo-500/70 dark:ring-indigo-400/70 shadow-sm"
+                  : isApproved
+                  ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/35"
+                  : isRejected
+                  ? "bg-rose-50/60 dark:bg-rose-950/25 border-rose-300 dark:border-rose-500/45 text-rose-950 dark:text-rose-100 hover:bg-rose-100/70 dark:hover:bg-rose-900/35"
+                  : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-indigo-300 dark:hover:border-indigo-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold truncate">
+                  <ClipboardList className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <span className="truncate">处置台账与复盘</span>
+                </span>
+                <span className="inline-flex items-center gap-1 shrink-0">
+                  {activeStage === "ledger" ? (
+                    <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-indigo-600 text-white shrink-0">
+                      当前
+                    </span>
+                  ) : isApproved || isRejected ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 inline-flex items-center gap-1 ${
+                        isApproved ? "bg-emerald-700 text-white" : "bg-rose-700 text-white"
+                      }`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                      {isApproved ? "已入账" : "已归档"}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+              <div
+                className="text-[10px] font-mono font-semibold opacity-90 truncate"
+                title={`已签 ${ledgerApprovedCount} · 待批 ${ledgerPendingCount} · 救回 ${ledgerRescuedWafers}片`}
+              >
+                {`已签 ${ledgerApprovedCount} · 待批 ${ledgerPendingCount} · 救回 ${ledgerRescuedWafers}片`}
+              </div>
+            </button>
           </div>
         </div>
       )}
@@ -822,7 +847,11 @@ export default function PipelineStatusBar({
             {activeTab === "yms" ? (
               <button
                 type="button"
-                onClick={() => onTabChange("fdc")}
+                onClick={() =>
+                  onCrossSwitchSpecialistTab
+                    ? onCrossSwitchSpecialistTab("fdc")
+                    : onTabChange("fdc")
+                }
                 className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded border border-sky-300 dark:border-sky-500/40 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition"
               >
                 同批切至 FDC 波形台
@@ -830,7 +859,11 @@ export default function PipelineStatusBar({
             ) : (
               <button
                 type="button"
-                onClick={() => onTabChange("yms")}
+                onClick={() =>
+                  onCrossSwitchSpecialistTab
+                    ? onCrossSwitchSpecialistTab("yms")
+                    : onTabChange("yms")
+                }
                 className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded border border-indigo-300 dark:border-indigo-500/40 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold transition"
               >
                 同批切至 YMS 良率台

@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl, buildApproverHeaders, readSharedTheme, writeSharedTheme } from "./utils/apiBase.js";
+import { resolveCrossSpecialistTarget } from "./utils/contextSync.js";
 import { extractErrorMessage } from "./utils/httpError.js";
 import PipelineStatusBar from "./components/PipelineStatusBar.jsx";
 import IncidentSidebar from "./components/IncidentSidebar.jsx";
@@ -119,18 +120,31 @@ function normalizeHistoricalEvents(rec) {
   return synth;
 }
 
+function isIncidentPendingHitl(inc) {
+  const st = String(inc?.status || "").toLowerCase();
+  const hitl = String(inc?.hitl_status || "").toLowerCase();
+  return (
+    (st === "awaiting_hitl" || st === "resolved") &&
+    hitl !== "approved" &&
+    hitl !== "rejected"
+  );
+}
+
 function pickFeaturedIncidentForAutoHydrate(incList) {
   if (!Array.isArray(incList) || incList.length === 0) return null;
-  const isPendingHitl = (i) =>
-    (i.status === "awaiting_hitl" || i.status === "resolved") &&
-    i.hitl_status !== "approved" &&
-    i.hitl_status !== "rejected";
   const preferredScenarios = ["SCEN-19", "SCEN-10", "SCEN-15"];
   for (const sid of preferredScenarios) {
     const awaiting = incList.find(
-      (i) => String(i.scenario_id || "").toUpperCase() === sid && isPendingHitl(i)
+      (i) => String(i.scenario_id || "").toUpperCase() === sid && isIncidentPendingHitl(i)
     );
     if (awaiting?.incident_id) return awaiting.incident_id;
+  }
+  const anyPending =
+    incList.find(
+      (i) => isIncidentPendingHitl(i) && (i.quarantined_chamber || Number(i.rescued_wafers || 0) > 0)
+    ) || incList.find((i) => isIncidentPendingHitl(i));
+  if (anyPending?.incident_id) return anyPending.incident_id;
+  for (const sid of preferredScenarios) {
     const resolved = incList.find(
       (i) =>
         String(i.scenario_id || "").toUpperCase() === sid &&
@@ -138,10 +152,8 @@ function pickFeaturedIncidentForAutoHydrate(incList) {
     );
     if (resolved?.incident_id) return resolved.incident_id;
   }
-  const anyConflict = incList.find(
-    (i) => isPendingHitl(i) || i.hitl_status === "approved"
-  );
-  return anyConflict?.incident_id || incList[0]?.incident_id || null;
+  const anyApproved = incList.find((i) => i.hitl_status === "approved");
+  return anyApproved?.incident_id || incList[0]?.incident_id || null;
 }
 
 export default function App() {
@@ -224,6 +236,7 @@ export default function App() {
   const [approveBusy, setApproveBusy] = useState(false);
   const [approveError, setApproveError] = useState("");
   const [hitlSpotlightTick, setHitlSpotlightTick] = useState(0);
+  const [newTriageRequestTick, setNewTriageRequestTick] = useState(0);
   const [authPopoverOpenTick, setAuthPopoverOpenTick] = useState(0);
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [simGrade, setSimGrade] = useState(null);
@@ -248,6 +261,7 @@ export default function App() {
   const approveSeqRef = useRef(0);
   const wipPreviewSeqRef = useRef(0);
   const activeIncidentIdRef = useRef(null);
+  const nextPendingBusyRef = useRef(false);
   const timerRef = useRef(null);
   const transportModeRef = useRef(transportMode);
   const autoHydratedRef = useRef(false);
@@ -1362,6 +1376,18 @@ export default function App() {
 
       const nextVer = body.version ?? version + 1;
       const nextStatus = body.hitl_status || decision;
+      const wasPending =
+        (arbitration?.status === "resolved" || arbitration?.status === "awaiting_hitl") &&
+        hitlStatus !== "approved" &&
+        hitlStatus !== "rejected";
+      const committedOrderId =
+        body.committed_order?.order_id ||
+        body.committed_order?.disposition_id ||
+        body.committed_order?.audit_id ||
+        null;
+      const rescuedIncrement =
+        nextStatus === "approved" ? Number(schedule?.kpis?.q_time_rescued_wafers ?? 0) : 0;
+
       setVersion(nextVer);
       setHitlStatus(nextStatus);
       clearWipPreview();
@@ -1378,9 +1404,49 @@ export default function App() {
         isDone: true,
         hitlStatus: nextStatus,
       }));
-      // Smoothly transition into Stage 4 (Closure Receipt & Operations Ledger) so the operator
-      // sees their finalized order immediately enter the live disposition ledger.
-      setWorkbenchStage("ledger");
+
+      const patchIncidentRow = (row) => {
+        const rid = row?.incident_id || row?.id;
+        if (rid !== targetIncId) return row;
+        return {
+          ...row,
+          hitl_status: nextStatus,
+          version: nextVer,
+          committed_order_id: committedOrderId ?? row.committed_order_id,
+        };
+      };
+      setIncidents((prev) => (Array.isArray(prev) ? prev.map(patchIncidentRow) : prev));
+      setFilteredIncidents((prev) => {
+        if (!Array.isArray(prev)) return prev;
+        if (historyFilterStateRef.current.filter === "awaiting_hitl") {
+          return prev.filter((row) => (row?.incident_id || row?.id) !== targetIncId);
+        }
+        return prev.map(patchIncidentRow);
+      });
+      if (historyFilterStateRef.current.filter === "awaiting_hitl") {
+        setFilteredIncidentsTotal((prev) =>
+          typeof prev === "number" ? Math.max(0, prev - 1) : prev
+        );
+      }
+      setLedgerSummary((prev) => {
+        if (!prev || typeof prev !== "object") return prev;
+        const prevPending = Number(prev.awaiting_hitl_count ?? 0);
+        return {
+          ...prev,
+          awaiting_hitl_count: wasPending ? Math.max(0, prevPending - 1) : prevPending,
+          approved_count:
+            nextStatus === "approved"
+              ? Number(prev.approved_count ?? 0) + 1
+              : Number(prev.approved_count ?? 0),
+          rejected_count:
+            nextStatus === "rejected"
+              ? Number(prev.rejected_count ?? 0) + 1
+              : Number(prev.rejected_count ?? 0),
+          approved_rescued_wafers:
+            Number(prev.approved_rescued_wafers ?? 0) + rescuedIncrement,
+        };
+      });
+
       fetchTelemetryAndLists();
     } catch (err) {
       if (
@@ -1484,11 +1550,12 @@ export default function App() {
   }, [selectedScenarioObj, arbitration, incidentId, selectedScenarioId, contextOverride]);
 
   const handleJumpToYms = useCallback(
-    ({ lotId, waferId } = {}) => {
+    ({ lotId, waferId, chamber } = {}) => {
       setContextOverride((prev) => ({
         ...prev,
         lotId: lotId || prev.lotId,
         waferId: waferId || (lotId && lotId !== prev.lotId ? "" : prev.waferId),
+        chamber: chamber || prev.chamber,
         syncToken: (prev.syncToken || 0) + 1,
         syncSource: "jump_yms",
       }));
@@ -1511,6 +1578,35 @@ export default function App() {
       handleSwitchTab("fdc");
     },
     [handleSwitchTab]
+  );
+
+  const handleCrossSwitchSpecialistTab = useCallback(
+    (targetTab) => {
+      const resolved = resolveCrossSpecialistTarget({
+        targetTab,
+        activeContext,
+        scenarios,
+        selectedScenarioObj,
+      });
+      if (targetTab === "fdc") {
+        handleJumpToFdc({
+          fdcWaferId: resolved.fdcWaferId,
+          chamber: resolved.chamber,
+          lotId: resolved.lotId,
+        });
+        return;
+      }
+      if (targetTab === "yms") {
+        handleJumpToYms({
+          lotId: resolved.lotId,
+          waferId: resolved.waferId,
+          chamber: resolved.chamber,
+        });
+        return;
+      }
+      handleSwitchTab(targetTab);
+    },
+    [activeContext, scenarios, selectedScenarioObj, handleJumpToFdc, handleJumpToYms, handleSwitchTab]
   );
 
   const handleOpenKnowledge = useCallback(
@@ -1570,53 +1666,86 @@ export default function App() {
 
   const isAwaitingHitl = Boolean(
     incidentId &&
-      arbitration?.status === "resolved" &&
+      (arbitration?.status === "resolved" || arbitration?.status === "awaiting_hitl") &&
       hitlStatus !== "approved" &&
       hitlStatus !== "rejected"
   );
 
-  const nextUnhandledScenarioId = useMemo(() => {
-    const list = Array.isArray(scenarios) ? scenarios : [];
-    if (!list.length) return "";
-    const latestStatusByScenario = new Map();
-    (Array.isArray(incidents) ? incidents : []).forEach((inc) => {
-      const sid = String(inc?.scenario_id || "").trim().toUpperCase();
-      if (!sid || latestStatusByScenario.has(sid)) return;
-      latestStatusByScenario.set(sid, String(inc?.hitl_status || "").toLowerCase());
-    });
-    const finalizedSet = new Set();
-    latestStatusByScenario.forEach((st, sid) => {
-      if (st === "approved" || st === "rejected") finalizedSet.add(sid);
-    });
-    const currentSid = String(activeIncidentScenarioId || selectedScenarioId || "")
-      .trim()
-      .toUpperCase();
-    const featuredPending = list.find((s) => {
-      const sid = String(s?.scenario_id || "").trim().toUpperCase();
-      return s?.featured && !s?.is_simulated && sid && sid !== currentSid && !finalizedSet.has(sid);
-    });
-    if (featuredPending) return featuredPending.scenario_id;
-    const anyPending = list.find((s) => {
-      const sid = String(s?.scenario_id || "").trim().toUpperCase();
-      return !s?.is_simulated && sid && sid !== currentSid && !finalizedSet.has(sid);
-    });
-    if (anyPending) return anyPending.scenario_id;
-    const fallbackNext = list.find((s) => {
-      const sid = String(s?.scenario_id || "").trim().toUpperCase();
-      return sid && sid !== currentSid;
-    });
-    return fallbackNext?.scenario_id || "";
-  }, [scenarios, incidents, activeIncidentScenarioId, selectedScenarioId]);
+  const nextPendingIncident = useMemo(() => {
+    const list = Array.isArray(incidents) ? incidents : [];
+    return (
+      list.find((inc) => {
+        const id = inc?.incident_id || inc?.id || "";
+        return Boolean(id) && id !== incidentId && isIncidentPendingHitl(inc);
+      }) || null
+    );
+  }, [incidents, incidentId]);
 
-  const handleLaunchNextScenario = useCallback(
-    (sid) => {
-      const targetSid = sid || nextUnhandledScenarioId;
-      if (!targetSid || streaming) return;
-      setSelectedScenarioId(targetSid);
-      handleStartConsultation(targetSid);
-    },
-    [nextUnhandledScenarioId, streaming]
-  );
+  const nextPendingIncidentId =
+    nextPendingIncident?.incident_id || nextPendingIncident?.id || "";
+
+  const pendingRemainingCount = useMemo(() => {
+    if (ledgerSummary && ledgerSummary.awaiting_hitl_count != null) {
+      return Math.max(0, Number(ledgerSummary.awaiting_hitl_count));
+    }
+    return (Array.isArray(incidents) ? incidents : []).filter(isIncidentPendingHitl).length;
+  }, [ledgerSummary, incidents]);
+
+  const hasNextPending = Boolean(nextPendingIncidentId || pendingRemainingCount > 0);
+
+  const handleOpenNextPendingIncident = useCallback(async () => {
+    if (streaming || approveBusy || nextPendingBusyRef.current) return;
+    nextPendingBusyRef.current = true;
+    try {
+      if (nextPendingIncidentId) {
+        await handleSelectHistoricalIncident(nextPendingIncidentId, { targetStage: "verdict" });
+        return;
+      }
+      if (pendingRemainingCount > 0) {
+        if (isAwaitingHitl && pendingRemainingCount === 1) {
+          setWorkbenchStage("verdict");
+          return;
+        }
+        try {
+          const resp = await fetch(
+            apiUrl("/api/supervisor/incidents?summary=true&status=awaiting_hitl&limit=5")
+          );
+          if (resp.ok) {
+            const data = await resp.json();
+            const list = Array.isArray(data?.incidents) ? data.incidents : [];
+            const cand =
+              list.find((c) => {
+                const cid = c?.incident_id || c?.id || "";
+                return Boolean(cid) && cid !== incidentId;
+              }) || list[0];
+            const candId = cand?.incident_id || cand?.id || "";
+            if (candId) {
+              await handleSelectHistoricalIncident(candId, { targetStage: "verdict" });
+              return;
+            }
+          }
+        } catch {
+          // Fall through to ledger fallback
+        }
+      }
+      setWorkbenchStage("ledger");
+    } finally {
+      nextPendingBusyRef.current = false;
+    }
+  }, [
+    streaming,
+    approveBusy,
+    nextPendingIncidentId,
+    pendingRemainingCount,
+    isAwaitingHitl,
+    incidentId,
+  ]);
+
+  const handleRequestNewTriage = useCallback(() => {
+    setActiveTab("workbench");
+    setSidebarCollapsed(false);
+    setNewTriageRequestTick((t) => t + 1);
+  }, []);
 
   const handleStageSelect = useCallback(
     (nextStage, focusTarget = null) => {
@@ -1674,6 +1803,7 @@ export default function App() {
         authMode={health?.auth_mode || null}
         authPopoverOpenTick={authPopoverOpenTick}
         onReturnToStage={(stg) => handleStageSelect(stg)}
+        onCrossSwitchSpecialistTab={handleCrossSwitchSpecialistTab}
         onEscalateFromContext={(srcTab) => {
           if (activeContext.incidentId) {
             handleStageSelect("verdict");
@@ -1777,6 +1907,7 @@ export default function App() {
               activeIncidentId={incidentId}
               activeStage={workbenchStage}
               ledgerSummary={ledgerSummary}
+              newTriageRequestTick={newTriageRequestTick}
               onSelectIncident={handleSelectHistoricalIncident}
               onOpenLedger={() => handleStageSelect("ledger")}
               onRefreshMesh={() => fetchTelemetryAndLists(transportModeRef.current, true)}
@@ -1824,8 +1955,10 @@ export default function App() {
                   setWorkbenchStage(arbitration || schedule || blastRadius ? "action" : "verdict")
                 }
                 onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
-                nextScenarioId={nextUnhandledScenarioId}
-                onLaunchNextScenario={handleLaunchNextScenario}
+                pendingCount={pendingRemainingCount}
+                hasNextPending={hasNextPending}
+                onOpenNextPending={handleOpenNextPendingIncident}
+                onRequestNewTriage={handleRequestNewTriage}
                 streaming={streaming}
               />
             ) : workbenchStage === "action" && (arbitration || schedule || blastRadius) ? (
@@ -1860,8 +1993,9 @@ export default function App() {
                 onBackToVerdict={() => setWorkbenchStage("verdict")}
                 onOpenLedger={() => setWorkbenchStage("ledger")}
                 onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
-                nextScenarioId={nextUnhandledScenarioId}
-                onLaunchNextScenario={handleLaunchNextScenario}
+                pendingCount={pendingRemainingCount}
+                hasNextPending={hasNextPending}
+                onOpenNextPending={handleOpenNextPendingIncident}
               />
             ) : (
               <ArbitrationSwimlane
@@ -1890,9 +2024,11 @@ export default function App() {
                 onJumpToYms={handleJumpToYms}
                 onJumpToFdc={handleJumpToFdc}
                 onGoToActionStage={() => setWorkbenchStage("action")}
+                onOpenLedger={() => setWorkbenchStage("ledger")}
                 onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
-                nextScenarioId={nextUnhandledScenarioId}
-                onLaunchNextScenario={handleLaunchNextScenario}
+                pendingCount={pendingRemainingCount}
+                hasNextPending={hasNextPending}
+                onOpenNextPending={handleOpenNextPendingIncident}
               />
             )}
           </div>

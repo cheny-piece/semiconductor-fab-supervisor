@@ -1,0 +1,130 @@
+/**
+ * Unified Chinese display label dictionaries & formatters shared across
+ * ArbitrationSwimlane, UnifiedKnowledgeCenter, and FdcWorkbenchView.
+ * Eliminates cross-component enum drift and raw snake_case leakage.
+ */
+
+export const SUBSYSTEM_LABELS = {
+  rf_power: "射频功率子系统 (RF Power)",
+  bottom_rf: "底部射频子系统 (Bottom RF)",
+  top_rf: "顶部射频子系统 (Top RF)",
+  tcp_rf: "顶部射频子系统 (TCP RF)",
+  rf_match: "射频匹配网络 (RF Match)",
+  vacuum_pressure: "真空压力子系统 (Vacuum/Pressure)",
+  pressure: "腔室压力子系统 (Pressure)",
+  gas_flow: "工艺气路子系统 (Gas Flow)",
+  gas_mfc: "气体流量子系统 (Gas MFC)",
+  temperature: "腔室控温子系统 (ESC Temp)",
+  esc_temp: "静电卡盘控温 (ESC Temp)",
+  esc_cooling: "静电卡盘背冷氦气 (ESC Cooling)",
+  helium_chuck: "氦气背冷卡盘 (He Chuck)",
+  esc_helium: "静电卡盘与背冷氦气 (ESC He)",
+  endpoint: "终点检测光学 (OES Endpoint)",
+  optical_oes: "光学终点检测 (Optical OES)",
+  endpoint_oes: "光学终点检测 (Endpoint OES)",
+  non_etch_process: "非刻蚀工序 (Non-Etch)",
+  fdc_service_unreachable: "FDC 探针离线（安全降级）",
+  yms_service_unreachable: "YMS 服务离线（安全降级）",
+  none: "全通道平稳",
+};
+
+export const OCAP_ACTION_LABELS = {
+  chamber_quarantine: "停腔隔离检修",
+  subthreshold_probe: "降阈复核探测",
+  preventive_maintenance: "预防性清腔保养",
+  lot_hold_containment: "爆炸半径扣批围堵",
+  qual_release: "复机首件 Qual 验收",
+  dispatch_governance: "排程红线与审批门禁",
+  cross_process_arbitration: "跨工序联合仲裁",
+  containment_and_qual: "停腔围堵与首件 Qual",
+  containment: "紧急围堵扣留",
+  containment_hold: "围堵扣留",
+  quarantine: "故障停腔隔离",
+  inspection: "抽检与工艺复核",
+  reschedule: "CP-SAT 跨腔重排",
+  maintenance: "预防性保养检修",
+  escalation: "升级专家会诊",
+  fast_pass: "常规放行归档",
+  threshold_reverify: "降阈复核",
+  pm_qualification: "保养与首件放行",
+  dispatch_redline: "排程资质红线",
+  abstain_escalation: "低信度弃权升级",
+  fault_remediation: "故障排障处置",
+};
+
+export const WAVEFORM_SHAPE_LABELS = {
+  transient_spike: "瞬态尖峰",
+  spike: "瞬态尖峰",
+  step_shift: "台阶突变",
+  step_change: "台阶突变",
+  sustained_shift: "持续偏移",
+  linear_ramp: "线性爬坡",
+  ramp_drift: "单调爬坡漂移",
+  monotonic_drift: "单调漂移",
+  drift: "缓慢漂移",
+  oscillation: "高频振荡",
+  periodic_oscillation: "周期振荡",
+  normal_flat: "平稳正常",
+  flat: "平稳正常",
+  normal: "平稳正常",
+};
+
+export const REJECT_CATEGORY_LABELS = {
+  wrong_arbitration: "仲裁根因偏差",
+  missed_secondary_root: "漏判复合次生根因",
+  unrealistic_schedule: "排程方案失真",
+  hallucinated_citation: "证据引用不实",
+};
+
+export const DEFECT_PATTERN_LABELS = {
+  none: "正常无缺陷",
+  unknown: "未识别（服务降级）",
+  Unknown: "未识别（服务降级）",
+  "Edge-Ring": "Edge-Ring (边缘环状)",
+  "Edge-Loc": "Edge-Loc (边缘局部)",
+  Scratch: "Scratch (机械划伤)",
+  Center: "Center (中心圆斑)",
+  Donut: "Donut (环形圆斑)",
+  Loc: "Loc (局部聚集)",
+  Random: "Random (随机散点)",
+  "Near-full": "Near-full (整片失效)",
+  "Edge-Ring+Scratch": "Edge-Ring + Scratch (复合双源)",
+};
+
+export function formatSubsystemLabel(raw, fallback = "") {
+  const key = String(raw || "").trim();
+  if (!key) return fallback;
+  const norm = key.toLowerCase();
+  return SUBSYSTEM_LABELS[key] || SUBSYSTEM_LABELS[norm] || fallback || key;
+}
+
+export function formatOcapActionLabel(actionType, fallback = "标准规程") {
+  const key = String(actionType || "").trim();
+  if (!key) return fallback;
+  const norm = key.toLowerCase();
+  return OCAP_ACTION_LABELS[key] || OCAP_ACTION_LABELS[norm] || fallback || key;
+}
+
+export function formatWaveformShapeLabel(shape, shapeLabel = "") {
+  const rawLabel = String(shapeLabel || "").trim();
+  if (rawLabel) {
+    const labelNorm = rawLabel.toLowerCase();
+    return WAVEFORM_SHAPE_LABELS[rawLabel] || WAVEFORM_SHAPE_LABELS[labelNorm] || rawLabel;
+  }
+  const key = String(shape || "").trim();
+  if (!key) return "";
+  const norm = key.toLowerCase();
+  return WAVEFORM_SHAPE_LABELS[key] || WAVEFORM_SHAPE_LABELS[norm] || key;
+}
+
+export function formatRejectCategoryLabel(category, fallback = "历史驳回") {
+  const key = String(category || "").trim();
+  if (!key) return fallback;
+  const norm = key.toLowerCase();
+  return REJECT_CATEGORY_LABELS[key] || REJECT_CATEGORY_LABELS[norm] || fallback || key;
+}
+
+export function formatDefectPatternLabel(pattern) {
+  const key = String(pattern || "none").trim();
+  return DEFECT_PATTERN_LABELS[key] || DEFECT_PATTERN_LABELS[key.toLowerCase()] || key;
+}

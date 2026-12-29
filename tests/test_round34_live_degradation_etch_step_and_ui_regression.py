@@ -282,13 +282,15 @@ def test_round34_contract_frontend_degradation_abstention_and_backend_prompt_fie
     verifier_src = (REPO_ROOT / "app" / "arbitration" / "verifier.py").read_text(encoding="utf-8")
 
     # 1. Enum labels present so raw backend codes never leak on degraded artifacts
+    labels_src = (REPO_ROOT / "frontend" / "src" / "utils" / "labels.js").read_text(encoding="utf-8")
+    combined_swimlane = swimlane_src + "\n" + labels_src
     for token in (
         "fdc_service_unreachable:",
         "yms_service_unreachable:",
         "degraded_unreachable:",
         'unknown: "未识别（服务降级）"',
     ):
-        assert token in swimlane_src, f"ArbitrationSwimlane.jsx missing degradation label token: {token}"
+        assert token in combined_swimlane, f"ArbitrationSwimlane.jsx / labels.js missing degradation label token: {token}"
 
     # 2. ArbitrationDecisionCard must NOT collapse escalated_human_council into 正常放行
     assert 'status === "fast_pass_normal"' in swimlane_src

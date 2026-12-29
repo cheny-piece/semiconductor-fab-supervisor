@@ -199,7 +199,7 @@ def test_round38_mobile_390px_popover_and_sidebar_height_contract(api_client: Te
 
     # FAB-59: IncidentSidebar bounds mobile height so Stage 2 verdict stays in first viewport while desktop keeps lg:h-full
     assert "max-h-[360px] sm:max-h-[420px] lg:max-h-none" in sidebar_src
-    assert "min-h-[96px] max-h-[176px] sm:max-h-[220px] lg:min-h-0 lg:max-h-none" in sidebar_src
+    assert "min-h-[120px] max-h-[240px] lg:min-h-0 lg:max-h-none" in sidebar_src
 
     # Backend contract consumed by Keep-Alive Knowledge Center & PipelineStatusBar
     r_health = api_client.get("/health")

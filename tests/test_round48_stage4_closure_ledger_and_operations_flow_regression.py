@@ -41,29 +41,47 @@ def test_round48_happy_path_stage4_closure_ledger_and_auto_transition() -> None:
     ledger = _read_frontend("components/ClosureLedgerPanel.jsx")
     sidebar = _read_frontend("components/IncidentSidebar.jsx")
 
-    # App auto-transitions to Stage 4 ("ledger") upon approval/rejection
+    # App stamps Stage 3 in-place on approval/rejection while rendering ClosureLedgerPanel on ledger stage
     assert "import ClosureLedgerPanel from \"./components/ClosureLedgerPanel.jsx\";" in app_jsx
-    assert 'setWorkbenchStage("ledger");' in app_jsx
+    approve_idx = app_jsx.index("const handleApproveDecision = async")
+    brace_start = app_jsx.index("=> {", approve_idx) + 3
+    depth = 0
+    approve_end = brace_start
+    for idx in range(brace_start, len(app_jsx)):
+        if app_jsx[idx] == "{":
+            depth += 1
+        elif app_jsx[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                approve_end = idx + 1
+                break
+    approve_block = app_jsx[approve_idx:approve_end]
+    assert 'setWorkbenchStage("ledger")' not in approve_block
     assert "setJustFinalizedIncidentId(targetIncId);" in app_jsx
     assert 'workbenchStage === "ledger"' in app_jsx
 
-    # Top rail has 4th stage always accessible
-    assert 'id: "ledger"' in top_rail
-    assert 'title: "闭环台账与复盘"' in top_rail
-    assert 'stageTarget: "ledger"' in top_rail
+    # Top rail keeps pure 3-step single-incident causal rail + standalone right-side ledger toggle
+    assert 'id: "trigger"' in top_rail
+    assert 'id: "verdict"' in top_rail
+    assert 'id: "action"' in top_rail
+    assert 'id: "ledger"' not in top_rail
+    assert "处置台账与复盘" in top_rail
+    assert 'aria-pressed={activeStage === "ledger"}' in top_rail
 
     # Stage 4 ClosureLedgerPanel renders formal handover receipt + 5 KPI rollups + full-width table
-    assert "闭环回执与处置台账（全厂战果汇总 · 历史工单复盘）" in ledger
+    assert "全厂处置台账与复盘（累计战果汇总 · 历史工单钻取）" in ledger
     assert "已签发下发 MES · 本工单已正式入账闭环" in ledger
     assert "累计签发扣留止血" in ledger
     assert "AI 重排累计救回" in ledger
     assert "历史处置台账" in ledger
-    assert "看证据" in ledger and "看回执/排程" in ledger
+    assert "立即处理 →" in ledger
+    assert "复盘证据" in ledger and "看排程" in ledger
 
-    # Left Sidebar elevates operations queue to top dual-tab switcher + full-width shortcut
-    assert 'aria-label="左侧工作栏模式切换"' in sidebar
-    assert "展开全宽闭环台账" in sidebar
-    assert "全宽台账" in sidebar
+    # Left Sidebar defaults to pure incident queue + inline new triage drawer + full-width ledger shortcut
+    assert "工单队列" in sidebar
+    assert "发起新排查" in sidebar
+    assert "返回工单队列" in sidebar
+    assert "展开全宽台账" in sidebar
 
 
 # ---------------- Category 2: Boundary — Pending Reminder, Rejected Archive & Drill-Down ----------------
@@ -78,19 +96,32 @@ def test_round48_boundary_pending_rejected_and_drilldown_stages() -> None:
     assert 'onInspectIncident={(incId, stageTarget) =>' in app_jsx
     assert "当前活跃工单" in ledger and "返回 ③ 完成签批" in ledger
     assert "已驳回归档 · 已写入避坑飞轮库（未下发 MES）" in ledger
-    assert "进入 ④ 闭环台账复盘" in gantt
+    assert "去台账复盘" in gantt
 
 
 # ---------------- Category 3: Negative — Step ④ Never Disabled & Mobile Touch Targets ----------------
 
 
 def test_round48_negative_step4_always_enabled_and_mobile_ready() -> None:
+    import re
+
     top_rail = _read_frontend("components/PipelineStatusBar.jsx")
     ledger = _read_frontend("components/ClosureLedgerPanel.jsx")
 
-    ledger_step_idx = top_rail.index('id: "ledger"')
-    ledger_step_block = top_rail[ledger_step_idx : ledger_step_idx + 1600]
-    assert "disabled: false" in ledger_step_block
+    causal_idx = top_rail.index("const causalSteps = [")
+    causal_end = top_rail.index("];", causal_idx)
+    causal_block = top_rail[causal_idx:causal_end]
+    assert 'id: "ledger"' not in causal_block
+
+    btn_matches = [
+        m.group(0)
+        for m in re.finditer(r"<button\b.*?</button>", top_rail, re.DOTALL)
+        if "处置台账与复盘" in m.group(0)
+    ]
+    assert btn_matches, "Standalone ledger toggle <button> not found in PipelineStatusBar.jsx"
+    btn_block = btn_matches[0]
+    assert "disabled={true}" not in btn_block
+    assert "disabled=" not in btn_block or "disabled={false}" in btn_block
     assert ledger.count("min-h-[32px] sm:min-h-0") >= 5
     assert "overflow-x-auto" in ledger
 

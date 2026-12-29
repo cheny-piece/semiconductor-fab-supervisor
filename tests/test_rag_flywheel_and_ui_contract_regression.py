@@ -227,6 +227,7 @@ def test_frontend_covers_all_score_breakdown_fields_ocap_actions_and_flywheel_la
     swimlane_src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(
         encoding="utf-8"
     )
+    labels_src = (REPO_ROOT / "frontend" / "src" / "utils" / "labels.js").read_text(encoding="utf-8")
     protocol_src = (REPO_ROOT / "frontend" / "src" / "components" / "ProtocolAndEvalView.jsx").read_text(
         encoding="utf-8"
     )
@@ -239,12 +240,13 @@ def test_frontend_covers_all_score_breakdown_fields_ocap_actions_and_flywheel_la
     kb_records = _load_kb_records()
     kb_actions = {str(r["action_type"]) for r in kb_records if r.get("action_type")}
     assert kb_actions
+    assert "../utils/labels.js" in swimlane_src
     for action_type in sorted(kb_actions):
-        assert action_type in swimlane_src, f"Missing Chinese OCAP_ACTION_LABELS mapping for '{action_type}'"
+        assert action_type in labels_src, f"Missing Chinese OCAP_ACTION_LABELS mapping for '{action_type}'"
 
     # 3. Pitfall warning banner & telemetry NONE_OR_ALIGNED + memory_flywheel
     assert "pitfallWarnings" in swimlane_src
-    assert "REJECT_CATEGORY_LABELS" in swimlane_src
+    assert "formatRejectCategoryLabel" in swimlane_src and "REJECT_CATEGORY_LABELS" in labels_src
     assert "NONE_OR_ALIGNED" in protocol_src
     assert "memoryFlywheel" in protocol_src
 
@@ -254,7 +256,7 @@ def test_frontend_covers_all_score_breakdown_fields_ocap_actions_and_flywheel_la
     gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
     assert "lg:h-screen" in app_src and "lg:grid-rows-[minmax(0,1fr)]" in app_src and "lg:min-h-0" in app_src
     assert "awaiting_hitl" in sidebar_src
-    assert "none: \"全通道平稳\"" in swimlane_src
+    assert 'none: "全通道平稳"' in labels_src
     assert "formatManualSnippet" in swimlane_src
     assert "省 {" in gantt_src
 

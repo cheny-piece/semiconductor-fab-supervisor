@@ -223,7 +223,7 @@ def test_incident_sidebar_filter_and_docs_sync_contracts() -> None:
 
     for label in ("全部", "待签批", "已签发", "已驳回", "实测注入", "重置筛选"):
         assert label in sidebar_src, f"IncidentSidebar missing filter label/control '{label}'"
-    assert "按场景 / 批次 / 工单号筛选" in sidebar_src
+    assert "按单号 / 批次 / 场景筛选" in sidebar_src
     assert "onHistoryFilterChange" in sidebar_src
     assert "onHistoryQueryChange" in sidebar_src
     assert "historyFilterError" in sidebar_src

@@ -262,11 +262,12 @@ def test_bff_http_client_pool_reuses_and_closes_cleanly() -> None:
 def test_unified_knowledge_center_maps_all_enums_and_handles_errors_and_empty_states() -> None:
     """Ensure UnifiedKnowledgeCenter maps reject_category/YMS status to Chinese, surfaces errors, and renders empty states."""
     src = (REPO_ROOT / "frontend" / "src" / "components" / "UnifiedKnowledgeCenter.jsx").read_text(encoding="utf-8")
+    labels_src = (REPO_ROOT / "frontend" / "src" / "utils" / "labels.js").read_text(encoding="utf-8")
 
     # 1. All backend VALID_REJECT_CATEGORIES must have Chinese labels (zero raw enum leakage)
-    assert "REJECT_CATEGORY_ZH" in src
+    assert "formatRejectCategoryLabel" in src and "../utils/labels.js" in src
     for cat in sorted(VALID_REJECT_CATEGORIES):
-        assert cat in src, f"Missing Chinese label mapping for reject_category '{cat}'"
+        assert cat in labels_src, f"Missing Chinese label mapping for reject_category '{cat}'"
 
     # 2. All YMS review statuses must have Chinese labels
     assert "YMS_STATUS_ZH" in src
@@ -331,7 +332,7 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     swimlane_src = (REPO_ROOT / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
     gantt_src = (REPO_ROOT / "frontend" / "src" / "components" / "DispatchGanttPanel.jsx").read_text(encoding="utf-8")
 
-    assert "场景工单池" in sidebar_src
+    assert "工单队列" in sidebar_src
     assert "② → ③ 联动" in swimlane_src
     assert "承接 ② 锁定故障源" in gantt_src
     assert "来源故障腔" in gantt_src
@@ -343,7 +344,7 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     assert "pickFeaturedIncidentForAutoHydrate" in app_src and "autoHydratedRef" in app_src
     # 2. Top 3-Step 1:1 Live Causal Rail (strictly 1 active step per stage) + Lightweight Glossary Popover + YMS/FDC Return Ribbon
     assert "术语与数据说明" in bar_src and "GLOSSARY_ITEMS" in bar_src
-    for step_label in ("异常触发", "破案锁定", "止损方案与签批"):
+    for step_label in ("异常接入", "破案锁定", "止损方案与签批"):
         assert step_label in bar_src, f"PipelineStatusBar missing Plan A 3-step causal item '{step_label}'"
     assert bar_src.count('activeRing: activeStage === "action"') == 1, (
         "Only 1 causal step may bind activeRing to activeStage === 'action' (prevent duplicate '当前' badges)"
@@ -353,10 +354,10 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     assert "回到破案结论" in bar_src and "直达止损签批" in bar_src
     # 3. Collapsible Slim Left Rail with tucked engineering drawer
     assert "onToggleCollapse" in sidebar_src and "联调与节点状态" in sidebar_src
-    assert "isAwaitingHitl" in sidebar_src and "重跑选中场景会诊" in sidebar_src and "启动多 Agent 联合会诊" in sidebar_src
+    assert "isAwaitingHitl" in sidebar_src and "重跑选中场景会诊" in sidebar_src and "启动联合排查" in sidebar_src
     # 4. Wide Stage 2 verdict + proof split + primary next-stage CTA + raw-enum text sanitizer
     assert "useState(false)" in swimlane_src and "showCitedIds" in swimlane_src
-    assert "下一步：查看止损方案与签批" in swimlane_src and "onGoToActionStage" in swimlane_src
+    assert "下一步：核对方案与签批" in swimlane_src and "onGoToActionStage" in swimlane_src
     assert "sanitizeDisplayText" in swimlane_src
     # 5. Wide Stage 3 plain-Chinese primary + cross-chart lot highlight + HITL panel
     assert "A. 查过去账 · 扣留已流出污染货（止血）" in gantt_src

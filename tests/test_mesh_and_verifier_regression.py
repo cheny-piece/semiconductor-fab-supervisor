@@ -260,9 +260,12 @@ def test_write_readback_and_frontend_enum_label_coverage(api_client: TestClient)
     # Verify frontend label dictionaries cover all backend-emitted enum tokens
     repo_root = Path(__file__).resolve().parents[1]
     swimlane_src = (repo_root / "frontend" / "src" / "components" / "ArbitrationSwimlane.jsx").read_text(encoding="utf-8")
+    labels_src = (repo_root / "frontend" / "src" / "utils" / "labels.js").read_text(encoding="utf-8")
     protocol_src = (repo_root / "frontend" / "src" / "components" / "ProtocolAndEvalView.jsx").read_text(encoding="utf-8")
 
+    assert "../utils/labels.js" in swimlane_src
+    combined_swimlane = swimlane_src + "\n" + labels_src
     for token in ("onnx_plus_vlm", "esc_cooling", "non_etch_process", "containment_and_qual"):
-        assert token in swimlane_src, f"Missing enum label for {token} in ArbitrationSwimlane.jsx"
+        assert token in combined_swimlane, f"Missing enum label for {token} in ArbitrationSwimlane.jsx / labels.js"
     for token in ("awaiting_hitl", "fast_pass_normal", "CONFLICT_A_CONFOUNDER", "CONFLICT_B_SUBTHRESHOLD", "CONFLICT_C_COMPOSITE", "online_inprocess"):
         assert token in protocol_src, f"Missing enum label for {token} in ProtocolAndEvalView.jsx"

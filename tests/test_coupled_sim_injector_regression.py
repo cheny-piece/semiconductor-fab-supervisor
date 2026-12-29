@@ -819,5 +819,5 @@ def test_spa_static_sibling_prefix_guard_and_frontend_blind_hydration_contracts(
     assert "activeIncidentScenarioId" in app_src
     assert "fetchSimGradeForIncident(activeIncidentScenarioId, incidentId)" in app_src
     assert 'i.hitl_status === "awaiting_hitl"' not in app_src
-    assert 'i.status === "awaiting_hitl"' in app_src
+    assert 'st === "awaiting_hitl"' in app_src or 'i.status === "awaiting_hitl"' in app_src
     assert "仲裁后自动解锁 CSV 验算包" in modal_src

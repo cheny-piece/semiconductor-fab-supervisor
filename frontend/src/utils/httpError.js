@@ -61,14 +61,65 @@ export function formatValidationErrorList(arr) {
   return `请求参数校验未通过：${parts.join("；")}${suffix}`;
 }
 
+const GATEWAY_STATUS_ZH = {
+  502: "上游网关暂不可用（HTTP 502 Bad Gateway），后端服务可能正在重启，请稍后重试。",
+  503: "后端服务暂时不可用或维护中（HTTP 503 Service Unavailable），请稍后重试。",
+  504: "网关响应超时（HTTP 504 Gateway Timeout），上游推理或排程计算耗时较长，请稍后重试。",
+  413: "请求载荷超过网关体积上限（HTTP 413），请精简上传文件或请求内容后重试。",
+  429: "请求过于频繁触发网关限流（HTTP 429），请稍候再试。",
+  500: "网关或服务端内部异常（HTTP 500），请稍后重试。",
+};
+
+const HTML_ERROR_TAG_RE = /<\s*(?:!doctype\s+html|html|head|body|title|h1|center)\b/i;
+
+function isHtmlErrorPayload(text) {
+  if (typeof text !== "string") return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return (
+    HTML_ERROR_TAG_RE.test(trimmed) ||
+    /<\/\s*(?:html|body|title|h1)\s*>/i.test(trimmed)
+  );
+}
+
+export function formatGatewayHtmlError(rawText, status = 0) {
+  const s = String(rawText || "");
+  const numericStatus = Number(status) || 0;
+  const titleMatch =
+    s.match(/<title[^>]*>([\s\S]*?)<\/title>/i) ||
+    s.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const heading = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : "";
+  const codeMatch = (heading || s).match(/\b(502|503|504|413|429|500|404|403|401)\b/);
+  const inferredStatus = numericStatus >= 400 ? numericStatus : codeMatch ? Number(codeMatch[1]) : 0;
+
+  if (inferredStatus && GATEWAY_STATUS_ZH[inferredStatus]) {
+    return GATEWAY_STATUS_ZH[inferredStatus];
+  }
+  if (/bad gateway/i.test(heading) || /bad gateway/i.test(s)) return GATEWAY_STATUS_ZH[502];
+  if (/service\s+(?:temporarily\s+)?unavailable/i.test(heading) || /service\s+(?:temporarily\s+)?unavailable/i.test(s)) {
+    return GATEWAY_STATUS_ZH[503];
+  }
+  if (/gateway\s+time-?out/i.test(heading) || /gateway\s+time-?out/i.test(s)) {
+    return GATEWAY_STATUS_ZH[504];
+  }
+  if (/entity too large/i.test(heading) || /entity too large/i.test(s)) {
+    return GATEWAY_STATUS_ZH[413];
+  }
+  return `服务端返回异常页面（HTTP ${inferredStatus || status || "错误"}），请稍后重试。`;
+}
+
 export function extractErrorMessage(payload, status = 500) {
-  const fallback = status ? `HTTP ${status}` : "请求失败";
+  const fallback =
+    GATEWAY_STATUS_ZH[Number(status)] || (status ? `HTTP ${status}` : "请求失败");
   if (payload == null) return fallback;
 
   let obj = payload;
   if (typeof payload === "string") {
     const trimmed = payload.trim();
     if (!trimmed) return fallback;
+    if (isHtmlErrorPayload(trimmed)) {
+      return formatGatewayHtmlError(trimmed, status);
+    }
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
       try {
         obj = JSON.parse(trimmed);

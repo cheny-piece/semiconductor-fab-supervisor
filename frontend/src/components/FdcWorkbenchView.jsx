@@ -22,30 +22,7 @@ import {
 import { buildApproverHeaders, fdcApiUrl } from "../utils/apiBase.js";
 import { InlineBoldText } from "../utils/formatText.jsx";
 import { readHttpError } from "../utils/httpError.js";
-
-const SUBSYSTEM_ZH = {
-  vacuum_pressure: "真空压力子系统",
-  rf_power: "射频功率子系统",
-  bottom_rf: "底部射频子系统",
-  top_rf: "顶部射频子系统",
-  tcp_rf: "顶部射频子系统",
-  gas_mfc: "气体流量子系统",
-  gas_flow: "工艺气路子系统",
-  helium_chuck: "氦气背冷卡盘",
-  esc_helium: "静电卡盘与背冷氦气",
-  optical_oes: "光学终点/OES",
-  endpoint_oes: "光学终点/OES",
-  rf_match: "射频匹配器",
-  temperature: "腔室控温子系统",
-};
-
-const SHAPE_ZH = {
-  transient_spike: "瞬态尖峰",
-  step_shift: "台阶突变",
-  linear_ramp: "线性爬坡",
-  normal_flat: "平稳正常",
-  oscillation: "高频振荡",
-};
+import { formatSubsystemLabel, formatWaveformShapeLabel } from "../utils/labels.js";
 
 const MODE_ZH = {
   react_agent: "ReAct 自主工具推理",
@@ -882,7 +859,7 @@ export default function FdcWorkbenchView({
     }
     if (!hasAnalysis) {
       const rootLabel = upstreamRoots.length
-        ? upstreamRoots.map((r) => SUBSYSTEM_ZH[r] || r).join("、")
+        ? upstreamRoots.map((r) => formatSubsystemLabel(r, r)).join("、")
         : "";
       const healthTxt = det.health_index != null ? `健康度 ${Number(det.health_index).toFixed(1)}` : "波形已就绪";
       return {
@@ -979,7 +956,7 @@ export default function FdcWorkbenchView({
               )}
             {alarms.map((a) => (
               <option key={a.wafer_id} value={a.wafer_id}>
-                {a.wafer_id} ({a.experiment}) · 健康度 {a.health_index} · {a.top_variable} [{SUBSYSTEM_ZH[a.subsystem] || a.subsystem}]
+                {a.wafer_id} ({a.experiment}) · 健康度 {a.health_index} · {a.top_variable} [{formatSubsystemLabel(a.subsystem, a.subsystem)}]
               </option>
             ))}
           </select>
@@ -1159,7 +1136,7 @@ export default function FdcWorkbenchView({
                         key={r}
                         className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 dark:bg-red-500/20 dark:text-red-300 font-semibold"
                       >
-                        {SUBSYSTEM_ZH[r] || r}
+                        {formatSubsystemLabel(r, r)}
                       </span>
                     ))
                   ) : (
@@ -1174,7 +1151,7 @@ export default function FdcWorkbenchView({
                         const sub = typeof s === "string" ? s : s.subsystem;
                         return (
                           <span key={i} className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                            {SUBSYSTEM_ZH[sub] || sub}
+                            {formatSubsystemLabel(sub, sub)}
                           </span>
                         );
                       })}
@@ -1221,7 +1198,7 @@ export default function FdcWorkbenchView({
                     <span className="text-red-600 dark:text-red-400">{Number(c.z_score).toFixed(1)}σ</span>
                     {(c.shape_label || c.shape) && (
                       <span className="text-[10px] text-indigo-600 dark:text-indigo-300 font-sans">
-                        {c.shape_label || SHAPE_ZH[c.shape] || c.shape}
+                        {formatWaveformShapeLabel(c.shape, c.shape_label)}
                       </span>
                     )}
                   </button>
@@ -1265,7 +1242,7 @@ export default function FdcWorkbenchView({
             {extraChannel?.series && (
               <div className="mb-3">
                 <WaveformCard
-                  name={`${extraChannel.variable} (${SUBSYSTEM_ZH[extraChannel.subsystem] || extraChannel.subsystem} · ${Number(extraChannel.z_score).toFixed(2)}σ)`}
+                  name={`${extraChannel.variable} (${formatSubsystemLabel(extraChannel.subsystem, extraChannel.subsystem)} · ${Number(extraChannel.z_score).toFixed(2)}σ)`}
                   points={extraChannel.series}
                   isDark={isDark}
                   highlight
