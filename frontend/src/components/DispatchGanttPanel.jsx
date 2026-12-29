@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
   FileCheck2,
@@ -582,6 +584,7 @@ export default function DispatchGanttPanel({
   const [rejectCategory, setRejectCategory] = useState("wrong_arbitration");
   const [blastSourceFilter, setBlastSourceFilter] = useState("all");
   const [spotlightActive, setSpotlightActive] = useState(false);
+  const [mobileNlExpanded, setMobileNlExpanded] = useState(false);
   const hitlPanelRef = useRef(null);
 
   useEffect(() => {
@@ -589,6 +592,7 @@ export default function DispatchGanttPanel({
     setPinnedLotId(null);
     setShowRejectPanel(false);
     setBlastSourceFilter("all");
+    setMobileNlExpanded(false);
   }, [incidentId]);
 
   useEffect(() => {
@@ -815,6 +819,14 @@ export default function DispatchGanttPanel({
   const canRejectForFlywheel = Boolean(incidentId) && !isFastPass && !isFinalized;
   const canInteractHitl = canApproveAndEditSchedule;
   const hitlActionBusy = Boolean(constraintBusy || approveBusy || wipPreviewBusy);
+  const showMobileNlControls = Boolean(
+    mobileNlExpanded ||
+      constraintViolation ||
+      constraintSuccessMsg ||
+      nlInput.trim() ||
+      reviewerNote.trim() ||
+      showRejectPanel
+  );
 
   const handleChipClick = (chipText) => {
     setNlInput(chipText);
@@ -850,7 +862,7 @@ export default function DispatchGanttPanel({
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
       {/* Stage 3 Header */}
-      <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2 sm:px-3.5 sm:py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-5 h-5 rounded-full text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
@@ -1065,12 +1077,12 @@ export default function DispatchGanttPanel({
       )}
 
       {/* Wide 2-Column Stage 3 Split Body */}
-      <div className="flex-1 lg:min-h-0 overflow-y-auto xl:overflow-hidden p-3">
-        <div className="xl:h-full grid grid-cols-1 xl:grid-cols-12 gap-3.5 xl:min-h-0">
+      <div className="flex-1 lg:min-h-0 overflow-y-auto xl:overflow-hidden p-2 sm:p-3">
+        <div className="xl:h-full grid grid-cols-1 xl:grid-cols-12 gap-2.5 sm:gap-3.5 xl:min-h-0">
           {/* LEFT COLUMN (5/12): A. Past Account (Blast Radius Hold) + HITL Sign-Off Console */}
-          <div className="xl:col-span-5 flex flex-col gap-3 min-w-0 xl:min-h-0 xl:overflow-y-auto pr-0.5">
+          <div className="xl:col-span-5 flex flex-col gap-2 sm:gap-3 min-w-0 xl:min-h-0 xl:overflow-y-auto pr-0.5">
             {/* A. Blast Radius Containment Area */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-2 shrink-0">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2 sm:p-2.5 space-y-1.5 sm:space-y-2 shrink-0">
               <div className="flex flex-wrap items-start justify-between gap-1.5">
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
@@ -1110,7 +1122,7 @@ export default function DispatchGanttPanel({
 
               {/* Linked Culprit Sources Strip */}
               {linkedSourceRoots.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-[10px]">
+                <div className="flex flex-wrap items-center justify-between gap-1 sm:gap-1.5 px-2 py-1 sm:py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-[10px]">
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
                       承接 ② 锁定故障源：
@@ -1196,7 +1208,7 @@ export default function DispatchGanttPanel({
                           (lot.source_role === "secondary" ||
                             (primaryRootKey && srcChambers[0] && srcChambers[0] !== primaryRootKey));
                         return (
-                          <tr key={`${lot.lot_id || idx}`}>
+                          <tr key={`${lot.lot_id || idx}`} className="align-top">
                             <td className="py-1 px-2 font-mono">
                               <div className="font-bold text-slate-900 dark:text-slate-100">
                                 {lot.lot_id || `LOT-${idx + 1}`}
@@ -1273,7 +1285,7 @@ export default function DispatchGanttPanel({
             <div
               ref={hitlPanelRef}
               id="hitl-action-panel"
-              className={`rounded-xl border p-3 space-y-2.5 shrink-0 transition-all ${
+              className={`rounded-xl border p-2.5 sm:p-3 space-y-2 sm:space-y-2.5 shrink-0 transition-all ${
                 spotlightActive
                   ? "border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-emerald-400"
                   : canInteractHitl
@@ -1329,57 +1341,79 @@ export default function DispatchGanttPanel({
                 </div>
               )}
 
-              {/* Draft-only NL Constraint Controls: hidden once finalized so closed orders never look like grayed-out forms */}
+              {/* Draft-only NL Constraint Controls: collapsible on narrow <sm mobile so Primary Sign-Off CTA stays above the fold; always expanded on >=sm desktop */}
               {!isFinalized && (
                 <>
-                  {/* 3 Preset Constraint Bubbles */}
-                  <div className="flex flex-wrap gap-1.5 sm:gap-1">
-                    {NL_PRESET_CHIPS.map((chip) => (
-                      <button
-                        key={chip.text}
-                        type="button"
-                        disabled={!canEditOrApproveNow || hitlActionBusy}
-                        onClick={() => handleChipClick(chip.text)}
-                        className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
-                          chip.adversarial
-                            ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-200 dark:border-rose-500/50"
-                            : "bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
-                        }`}
-                      >
-                        {chip.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* NL Constraint Input + Re-solve Button */}
-                  <form onSubmit={handleSubmitConstraint} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={nlInput}
-                      onChange={(e) => setNlInput(e.target.value)}
-                      disabled={!canEditOrApproveNow || hitlActionBusy}
-                      placeholder={
-                        isWipPreviewActive
-                          ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
-                          : canInteractHitl
-                          ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
-                          : isEscalated
-                          ? "已诚实弃权升级人工会诊，无需排程改派..."
-                          : isFastPass
-                          ? "0-Token 正常批次无需排程改派..."
-                          : "请先运行需排产签批的异常会诊工单..."
-                      }
-                      className="flex-1 min-w-0 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
-                    />
+                  {!isFastPass && (
                     <button
-                      type="submit"
-                      disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}
-                      className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
+                      type="button"
+                      onClick={() => setMobileNlExpanded((v) => !v)}
+                      aria-expanded={showMobileNlControls}
+                      className="sm:hidden w-full min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/90 hover:bg-indigo-50 dark:bg-slate-900/90 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1.5 transition"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
-                      <span>重算排程</span>
+                      <span className="truncate">
+                        {showMobileNlControls
+                          ? "收起现场临时追改与签批备注"
+                          : "展开现场临时约束追改 / 签批备注（可选）"}
+                      </span>
+                      {showMobileNlControls ? (
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      )}
                     </button>
-                  </form>
+                  )}
+
+                  <div className={showMobileNlControls ? "space-y-2" : "hidden sm:block space-y-2"}>
+                    {/* 3 Preset Constraint Bubbles */}
+                    <div className="flex flex-wrap gap-1.5 sm:gap-1">
+                      {NL_PRESET_CHIPS.map((chip) => (
+                        <button
+                          key={chip.text}
+                          type="button"
+                          disabled={!canEditOrApproveNow || hitlActionBusy}
+                          onClick={() => handleChipClick(chip.text)}
+                          className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
+                            chip.adversarial
+                              ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-200 dark:border-rose-500/50"
+                              : "bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* NL Constraint Input + Re-solve Button */}
+                    <form onSubmit={handleSubmitConstraint} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={nlInput}
+                        onChange={(e) => setNlInput(e.target.value)}
+                        disabled={!canEditOrApproveNow || hitlActionBusy}
+                        placeholder={
+                          isWipPreviewActive
+                            ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
+                            : canInteractHitl
+                            ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
+                            : isEscalated
+                            ? "已诚实弃权升级人工会诊，无需排程改派..."
+                            : isFastPass
+                            ? "0-Token 正常批次无需排程改派..."
+                            : "请先运行需排产签批的异常会诊工单..."
+                        }
+                        className="flex-1 min-w-0 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}
+                        className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
+                        <span>重算排程</span>
+                      </button>
+                    </form>
+                  </div>
                 </>
               )}
 
@@ -1602,7 +1636,9 @@ export default function DispatchGanttPanel({
                         ? "驳回/避坑备注（可选，说明人工专家复核发现的真实根因）"
                         : "签批备注（可选，如：首件 Qual Wafer 复测合格后恢复）"
                     }
-                    className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200 disabled:opacity-50"
+                    className={`${
+                      showMobileNlControls ? "block" : "hidden sm:block"
+                    } w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-800 dark:text-slate-200 disabled:opacity-50`}
                   />
 
                   {showRejectPanel && (

@@ -338,6 +338,35 @@ async def get_health() -> Dict[str, Any]:
     }
 
 
+@app.get("/health/ready")
+async def get_health_ready() -> JSONResponse:
+    """Strict JSON readiness probe for Nginx/K8s/automated smoke checks (never falls through to SPA HTML)."""
+    cfg = get_settings()
+    store = get_sqlite_store(cfg.supervisor_db_path)
+    sqlite_ready = bool(await asyncio.to_thread(store.ping))
+    cpsat_ready = bool(_check_cpsat_ready())
+    ocap_kb_ready = bool(_check_ocap_kb_ready())
+    ready = sqlite_ready and cpsat_ready and ocap_kb_ready
+    mem = get_memory_telemetry(
+        rss_budget_mb=cfg.rss_budget_mb,
+        container_mem_limit_mb=cfg.container_mem_limit_mb,
+    )
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "ready": ready,
+        "service": "semiconductor-fab-supervisor",
+        "transport_mode": cfg.transport_mode,
+        "checks": {
+            "sqlite_ready": sqlite_ready,
+            "cpsat_ready": cpsat_ready,
+            "ocap_kb_ready": ocap_kb_ready,
+        },
+        "rss_mb": mem["rss_mb"],
+        "cgroup_current_mb": mem["cgroup_current_mb"],
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
+
+
 @app.get("/.well-known/agent.json")
 async def get_agent_card() -> Dict[str, Any]:
     return build_supervisor_agent_card()
@@ -1742,7 +1771,13 @@ if (_DEFAULT_DIST / "assets").is_dir():
 @app.get("/{full_path:path}", include_in_schema=False)
 async def serve_spa_or_404(full_path: str) -> Response:
     normalized = full_path.lstrip("/")
-    if normalized.startswith("api/") or normalized == "api" or normalized.startswith(".well-known/"):
+    if (
+        normalized.startswith("api/")
+        or normalized == "api"
+        or normalized.startswith(".well-known/")
+        or normalized == "health"
+        or normalized.startswith("health/")
+    ):
         raise HTTPException(status_code=404, detail={"code": "not_found", "path": f"/{normalized}"})
 
     if "\x00" in normalized:

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../utils/apiBase.js";
+import { formatDefectPatternLabel } from "../utils/labels.js";
 import {
   ArrowRight,
   CheckCircle2,
@@ -635,11 +636,20 @@ export default function ClosureLedgerPanel({
                         ? inc.hitl_status
                         : inc.status || "resolved";
                     const badge = STATUS_BADGE_MAP[rawSt] || {
-                      text: rawSt,
+                      text: "已归档",
                       cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
                     };
                     const rootLabel = inc.primary_root_label || inc.quarantined_chamber || "-";
-                    const conflictZh = CONFLICT_LABELS[inc.conflict_type] || inc.conflict_type || "常规诊断";
+                    const conflictZh =
+                      CONFLICT_LABELS[inc.conflict_type] ||
+                      (rawSt === "fast_pass_normal"
+                        ? CONFLICT_LABELS.NORMAL_FAST_PASS
+                        : rawSt === "escalated_human_council"
+                        ? CONFLICT_LABELS.UNRESOLVED_ABSTAIN
+                        : "常规诊断");
+                    const defectZh = inc.defect_pattern
+                      ? formatDefectPatternLabel(inc.defect_pattern)
+                      : "";
                     const rowHoldLots = Number(inc.affected_lot_count ?? 0);
                     const rowRescued = Number(inc.rescued_wafers ?? 0);
                     const rowOrder = inc.committed_order_id || "";
@@ -691,7 +701,7 @@ export default function ClosureLedgerPanel({
                           </div>
                           <div className="text-[10px] text-slate-500 dark:text-slate-400">
                             {conflictZh}
-                            {inc.defect_pattern ? ` · ${inc.defect_pattern}` : ""}
+                            {defectZh ? ` · ${defectZh}` : ""}
                           </div>
                         </td>
                         <td className="py-2.5 px-3">
