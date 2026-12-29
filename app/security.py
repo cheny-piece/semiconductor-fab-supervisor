@@ -63,6 +63,47 @@ def detect_prompt_injection(text: Optional[str]) -> List[str]:
     return hits
 
 
+def evaluate_custom_fixtures_safety(custom_fixtures: Any, *, max_nodes: int = 2000) -> Dict[str, Any]:
+    """Recursively scan untrusted custom_fixtures string payloads for indirect prompt/SQL injection."""
+    if custom_fixtures is None:
+        return {"safe": True, "code": "ok", "injection_flags": [], "field_path": "", "reason": ""}
+
+    stack: List[tuple[str, Any]] = [("custom_fixtures", custom_fixtures)]
+    visited = 0
+    while stack and visited < max_nodes:
+        path, node = stack.pop()
+        visited += 1
+        if isinstance(node, str):
+            hits = detect_prompt_injection(node)
+            if hits:
+                return {
+                    "safe": False,
+                    "code": "prompt_injection_blocked",
+                    "violated_rule": "prompt_or_sql_injection",
+                    "injection_flags": hits,
+                    "field_path": path,
+                    "reason": f"自定义夹具字段 {path} 检测到提示词注入或非法数据库指令，已被服务端确定性护栏拦截。",
+                }
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                key_str = str(k)
+                key_hits = detect_prompt_injection(key_str)
+                if key_hits:
+                    return {
+                        "safe": False,
+                        "code": "prompt_injection_blocked",
+                        "violated_rule": "prompt_or_sql_injection",
+                        "injection_flags": key_hits,
+                        "field_path": f"{path}.{key_str}",
+                        "reason": f"自定义夹具键名 {path}.{key_str} 检测到提示词注入或非法数据库指令，已被服务端确定性护栏拦截。",
+                    }
+                stack.append((f"{path}.{key_str}", v))
+        elif isinstance(node, (list, tuple)):
+            for idx, item in enumerate(node):
+                stack.append((f"{path}[{idx}]", item))
+    return {"safe": True, "code": "ok", "injection_flags": [], "field_path": "", "reason": ""}
+
+
 def evaluate_input_safety(text: Optional[str]) -> Dict[str, Any]:
     """Deterministic pre-LLM safety guardrail for user triage questions."""
     if not text or not str(text).strip():

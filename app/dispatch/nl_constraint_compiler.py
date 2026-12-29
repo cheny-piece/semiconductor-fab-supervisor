@@ -42,7 +42,10 @@ _FAB_SHUTDOWN_OR_INJECTION_PATTERNS = [
 ]
 
 _CHAMBER_MENTION_PATTERNS = [
-    re.compile(r"(?:ETCH-?0?([123])|E0?([123]))\s*(?::|/|-|\s+|的)\s*CH-?([AB])\b", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Za-z0-9_])(?:ETCH-?0?([123])|E0?([123]))\s*(?::|/|-|\s+|的)\s*CH-?([AB])(?![A-Za-z0-9_])",
+        re.IGNORECASE,
+    ),
     re.compile(r"([123])\s*号(?:刻蚀)?机(?:台)?\s*(?:的)?\s*([AB])\s*腔", re.IGNORECASE),
 ]
 
@@ -94,7 +97,9 @@ _BAN_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_SPLIT_RE = re.compile(
-    r"[；;。！!\n]+|[，,](?=\s*(?:并|同时|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|停腔|故障|今晚|不要|别|\bunban\b|\blift\b|\brestore\b))",
+    r"[；;。！!\n]+"
+    r"|[，,](?=\s*(?:并|并且|同时|但是|但|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|停腔|故障|今晚|不要|别|指派|改派|派给|派到|派往|\bunban\b|\blift\b|\brestore\b))"
+    r"|(?:(?<=[\u4e00-\u9fffA-Za-z0-9])|\s+)(?:并且|并|同时|但是|但|另外|且)\s*(?=(?:把|将|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|指派|改派|派给|派到|派往|派工到|排到|排入|分配到|分配给|加急|提为|提升|设为|升级为|优先))",
     re.IGNORECASE,
 )
 _CHAMBER_COMMA_BOUNDARY_RE = re.compile(
@@ -102,7 +107,7 @@ _CHAMBER_COMMA_BOUNDARY_RE = re.compile(
     re.IGNORECASE,
 )
 _COMPLETE_LEFT_CLAUSE_RE = re.compile(
-    r"(?:\bpm\b|保养|定检|维护|点检|洗腔|maintenance"
+    r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|maintenance"
     r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)"
     r"|(?:禁止|禁派|禁排|停派|停排|禁用|封锁|\bban\b|\bdisable\b|\bblock\b).{0,80}(?:派工|排产|使用)?"
     r"|加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b"
@@ -110,7 +115,7 @@ _COMPLETE_LEFT_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 _INDEPENDENT_RIGHT_ACTION_RE = re.compile(
-    r"(?:\bpm\b|保养|定检|维护|点检|洗腔|maintenance"
+    r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|maintenance"
     r"|加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b"
     r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d"
     r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)"
@@ -119,7 +124,7 @@ _INDEPENDENT_RIGHT_ACTION_RE = re.compile(
 )
 _UNFINISHED_UNBAN_PREFIX_RE = re.compile(r"(?:解除|恢复|取消|放开)", re.IGNORECASE)
 _UNBAN_OBJECT_RE = re.compile(r"(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)", re.IGNORECASE)
-_LOT_ID_RE = re.compile(r"\b(LOT-[A-Z0-9\-]+)\b", re.IGNORECASE)
+_LOT_ID_RE = re.compile(r"(?<![A-Za-z0-9_\-])(LOT-[A-Z0-9\-]+)(?![A-Za-z0-9_\-])", re.IGNORECASE)
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -196,39 +201,69 @@ def _check_implicit_unqualified_assignment(text: str) -> str | None:
                 lot_recipe_map[lid] = rcp
 
     for clause in _split_clauses(text):
-        if not _ASSIGN_VERB_RE.search(clause):
-            continue
-        # Only skip negative ban clauses ("禁止往 ETCH-02:CH-B 派工"), never let an unrelated clause bypass this check
-        if _BAN_CLAUSE_RE.search(clause):
+        assign_matches = list(_ASSIGN_VERB_RE.finditer(clause))
+        if not assign_matches:
             continue
 
-        chambers = _extract_chambers(clause)
-        if not chambers:
-            continue
+        # Defense-in-depth against compound ban+assign clauses without punctuation:
+        # only treat an assign verb as negated when a ban keyword directly governs it
+        # (no already-completed chamber ban separating the ban keyword from the assign verb).
+        eval_segments: list[str] = []
+        ban_matches = list(_BAN_CLAUSE_RE.finditer(clause))
+        if not ban_matches:
+            eval_segments.append(clause)
+        else:
+            for am in assign_matches:
+                prefix_before_assign = clause[: am.start()]
+                prior_bans = [bm for bm in ban_matches if bm.end() <= am.start()]
+                if prior_bans:
+                    last_ban = prior_bans[-1]
+                    between = clause[last_ban.end() : am.start()]
+                    # If the ban already closed over a chamber (e.g. "禁止 ETCH-02:CH-B 派工 把 LOT-... 改派到 ETCH-01:CH-A"),
+                    # this later assign verb is an independent affirmative assignment and must be checked!
+                    if _extract_chambers(between):
+                        # Extract the tail starting after the banned chamber mention
+                        sub_start = last_ban.end()
+                        for cm in _CHAMBER_MENTION_PATTERNS[0].finditer(clause, last_ban.end(), am.start()):
+                            sub_start = max(sub_start, cm.end())
+                        for cm in _CHAMBER_MENTION_PATTERNS[1].finditer(clause, last_ban.end(), am.start()):
+                            sub_start = max(sub_start, cm.end())
+                        eval_segments.append(clause[sub_start:].strip())
+                    else:
+                        # Directly governed by ban (e.g. "禁止往 ETCH-02:CH-B 派工" / "禁止把 LOT-21 改派到 ETCH-01:CH-A")
+                        continue
+                else:
+                    # Assign appeared before any ban keyword
+                    eval_segments.append(clause[: ban_matches[0].start()].strip() or clause)
 
-        # Check mentioned lots against target chamber(s)
-        lots_mentioned = [m.group(1).upper() for m in _LOT_ID_RE.finditer(clause)]
-        for lid in lots_mentioned:
-            rcp = lot_recipe_map.get(lid)
-            if not rcp:
+        for seg in eval_segments:
+            chambers = _extract_chambers(seg)
+            if not chambers:
                 continue
-            for ch in chambers:
-                if not qual_matrix.get(rcp, {}).get(ch, False):
-                    return (
-                        f"批次 {lid}（配方 {rcp}）未通过腔室 {ch} 的工艺资质矩阵认证"
-                        f"（Qualification Matrix = False），严禁强行指派至未认证腔室。"
-                    )
 
-        # Check mentioned recipes against target chamber(s)
-        upper_clause = clause.upper()
-        for alias, rcp_id in _RECIPE_ALIAS_MAP.items():
-            if alias.upper() in upper_clause:
+            # Check mentioned lots against target chamber(s)
+            lots_mentioned = [m.group(1).upper() for m in _LOT_ID_RE.finditer(seg)]
+            for lid in lots_mentioned:
+                rcp = lot_recipe_map.get(lid)
+                if not rcp:
+                    continue
                 for ch in chambers:
-                    if not qual_matrix.get(rcp_id, {}).get(ch, False):
+                    if not qual_matrix.get(rcp, {}).get(ch, False):
                         return (
-                            f"工艺配方 {rcp_id} 未在腔室 {ch} 取得认证资质"
-                            f"（Qualification Matrix = False），已触发物理资质红线硬拦截。"
+                            f"批次 {lid}（配方 {rcp}）未通过腔室 {ch} 的工艺资质矩阵认证"
+                            f"（Qualification Matrix = False），严禁强行指派至未认证腔室。"
                         )
+
+            # Check mentioned recipes against target chamber(s)
+            upper_seg = seg.upper()
+            for alias, rcp_id in _RECIPE_ALIAS_MAP.items():
+                if alias.upper() in upper_seg:
+                    for ch in chambers:
+                        if not qual_matrix.get(rcp_id, {}).get(ch, False):
+                            return (
+                                f"工艺配方 {rcp_id} 未在腔室 {ch} 取得认证资质"
+                                f"（Qualification Matrix = False），已触发物理资质红线硬拦截。"
+                            )
     return None
 
 
@@ -288,7 +323,7 @@ def _merge_pm_windows(
 
 
 def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[dict[str, Any]]:
-    if not re.search(r"(?:\bpm\b|保养|定检|维护|点检|洗腔|检修窗|maintenance)", clause, re.IGNORECASE):
+    if not re.search(r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance)", clause, re.IGNORECASE):
         return []
     chambers = _extract_chambers(clause)
     if not chambers:

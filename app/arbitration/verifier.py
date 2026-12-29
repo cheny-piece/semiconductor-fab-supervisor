@@ -11,28 +11,32 @@ from app.config import Settings, get_settings
 from app.db.sqlite_store import SQLiteSupervisorStore
 
 VALID_EVIDENCE_PREFIXES = ("YMS:", "FDC:", "OCAP:", "MCP:")
-_INLINE_CITATION_RE = re.compile(r"\b(?:YMS|FDC|OCAP|MCP):[A-Za-z0-9_\-]+\b")
+# Use ASCII boundaries instead of Unicode \b because CJK ideographs are \w in Python 3 regex,
+# which would otherwise miss citations/enums adjacent to Chinese prose (e.g. "根据YMS:FAKE-999判断").
+_INLINE_CITATION_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:YMS|FDC|OCAP|MCP):[A-Za-z0-9_\-]+(?![A-Za-z0-9_\-])"
+)
 
 _USER_FACING_ENUM_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"[\(（]\s*CONFLICT_A_CONFOUNDER\s*[\)）]|\bCONFLICT_A_CONFOUNDER\b"),
+        re.compile(r"[\(（]\s*CONFLICT_A_CONFOUNDER\s*[\)）]|(?<![A-Za-z0-9_])CONFLICT_A_CONFOUNDER(?![A-Za-z0-9_])"),
         "路由混杂假阳性",
     ),
     (
-        re.compile(r"[\(（]\s*CONFLICT_B_SUBTHRESHOLD\s*[\)）]|\bCONFLICT_B_SUBTHRESHOLD\b"),
+        re.compile(r"[\(（]\s*CONFLICT_B_SUBTHRESHOLD\s*[\)）]|(?<![A-Za-z0-9_])CONFLICT_B_SUBTHRESHOLD(?![A-Za-z0-9_])"),
         "亚阈值漂移漏报",
     ),
     (
-        re.compile(r"[\(（]\s*CONFLICT_C_COMPOSITE\s*[\)）]|\bCONFLICT_C_COMPOSITE\b"),
+        re.compile(r"[\(（]\s*CONFLICT_C_COMPOSITE\s*[\)）]|(?<![A-Za-z0-9_])CONFLICT_C_COMPOSITE(?![A-Za-z0-9_])"),
         "复合双源叠加",
     ),
-    (re.compile(r"\bNONE_OR_ALIGNED\b"), "多源一致"),
-    (re.compile(r"\bawaiting_hitl\b"), "待人工签批"),
-    (re.compile(r"\bfast_pass_normal\b"), "正常快路径放行"),
-    (re.compile(r"\bescalated_human_council\b"), "升级人工专家会诊"),
-    (re.compile(r"\bsubthreshold_drift\b"), "亚阈值漂移"),
-    (re.compile(r"\bfdc_unreachable\b"), "FDC 服务不可达"),
-    (re.compile(r"\byms_unreachable\b"), "YMS 服务不可达"),
+    (re.compile(r"(?<![A-Za-z0-9_])NONE_OR_ALIGNED(?![A-Za-z0-9_])"), "多源一致"),
+    (re.compile(r"(?<![A-Za-z0-9_])awaiting_hitl(?![A-Za-z0-9_])"), "待人工签批"),
+    (re.compile(r"(?<![A-Za-z0-9_])fast_pass_normal(?![A-Za-z0-9_])"), "正常快路径放行"),
+    (re.compile(r"(?<![A-Za-z0-9_])escalated_human_council(?![A-Za-z0-9_])"), "升级人工专家会诊"),
+    (re.compile(r"(?<![A-Za-z0-9_])subthreshold_drift(?![A-Za-z0-9_])"), "亚阈值漂移"),
+    (re.compile(r"(?<![A-Za-z0-9_])fdc_unreachable(?![A-Za-z0-9_])"), "FDC 服务不可达"),
+    (re.compile(r"(?<![A-Za-z0-9_])yms_unreachable(?![A-Za-z0-9_])"), "YMS 服务不可达"),
 )
 
 

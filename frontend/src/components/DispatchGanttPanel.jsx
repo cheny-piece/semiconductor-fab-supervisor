@@ -131,6 +131,11 @@ const CONSTRAINT_CODE_META = {
     subtitle: "结构校验拦截",
     tone: "red",
   },
+  infeasible_schedule_approval_forbidden: {
+    title: "无可行解排程禁止签发",
+    subtitle: "CP-SAT 可行性红线",
+    tone: "red",
+  },
   preview_failed: {
     title: "负载预览求解未通过",
     subtitle: "只读试算",
@@ -756,8 +761,13 @@ export default function DispatchGanttPanel({
   const isFinalized = hitlStatus === "approved" || hitlStatus === "rejected";
   const isEscalated = arbStatus === "escalated_human_council";
   const isFastPass = arbStatus === "fast_pass_normal";
+  const isScheduleInfeasible = Boolean(
+    schedule &&
+      (schedule.ok === false || String(schedule.solver_status || "").toUpperCase() === "INFEASIBLE")
+  );
   const canApproveAndEditSchedule = Boolean(incidentId) && arbStatus === "resolved" && !isFinalized;
   const canEditOrApproveNow = canApproveAndEditSchedule && !isWipPreviewActive;
+  const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;
   const canRejectForFlywheel = Boolean(incidentId) && !isFastPass && !isFinalized;
   const canInteractHitl = canApproveAndEditSchedule;
 
@@ -1357,15 +1367,24 @@ export default function DispatchGanttPanel({
                     </div>
                   )}
 
+                  {isScheduleInfeasible && canApproveAndEditSchedule && (
+                    <div className="p-2 rounded-lg border border-rose-300 dark:border-rose-500/45 bg-rose-50/90 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 text-[11px] leading-relaxed">
+                      <strong>CP-SAT 可行性红线拦截：</strong>
+                      当前追改约束下排程无可行解（有效排产批次为 0），禁止直接签发空排程；请先在上方解除部分腔室禁排或放宽 PM 窗口重新求解后再签批。
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={!canEditOrApproveNow || approveBusy}
+                      disabled={!canApproveNow || approveBusy}
                       title={
                         isEscalated
                           ? "弃权升级人工专家会诊工单禁止自动签发停腔/改派"
                           : isWipPreviewActive
                           ? "当前处于只读负载试算预览，请先返回待签批原方案后再签发"
+                          : isScheduleInfeasible
+                          ? "当前排程无可行解（INFEASIBLE），请先放宽约束重新求解后再签发"
                           : undefined
                       }
                       onClick={() =>
@@ -1383,6 +1402,8 @@ export default function DispatchGanttPanel({
                           ? "弃权工单禁止自动签发"
                           : isWipPreviewActive
                           ? "请先退出预览再签发"
+                          : isScheduleInfeasible
+                          ? "无可行解方案禁止签发"
                           : "批准签发围堵与改派单"}
                       </span>
                     </button>

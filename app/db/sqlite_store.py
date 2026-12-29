@@ -75,6 +75,15 @@ class IncidentStateNotAllowedError(Exception):
         self.action = action
 
 
+def is_schedule_infeasible(schedule: Any) -> bool:
+    """Return True when a persisted CP-SAT schedule explicitly failed feasibility (ok=False or INFEASIBLE)."""
+    if not isinstance(schedule, dict) or not schedule:
+        return False
+    if schedule.get("ok") is False:
+        return True
+    return str(schedule.get("solver_status") or "").strip().upper() == "INFEASIBLE"
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -534,6 +543,7 @@ class SQLiteSupervisorStore:
         status: Optional[str] = None,
         scenario_id: Optional[str] = None,
         is_simulated: Optional[bool] = None,
+        transport_mode: Optional[str] = None,
         q: Optional[str] = None,
     ) -> tuple[str, List[Any]]:
         clauses: List[str] = []
@@ -563,6 +573,11 @@ class SQLiteSupervisorStore:
         elif is_simulated is False:
             clauses.append("is_simulated = 0")
 
+        norm_tm = str(transport_mode or "").strip().lower()
+        if norm_tm:
+            clauses.append("LOWER(COALESCE(transport_mode, '')) = ?")
+            params.append(norm_tm)
+
         norm_q = str(q or "").strip()
         if norm_q:
             like_pat = f"%{_escape_sql_like(norm_q.upper())}%"
@@ -582,12 +597,14 @@ class SQLiteSupervisorStore:
         status: Optional[str] = None,
         scenario_id: Optional[str] = None,
         is_simulated: Optional[bool] = None,
+        transport_mode: Optional[str] = None,
         q: Optional[str] = None,
     ) -> int:
         where_sql, params = self._build_incident_filter_clause(
             status=status,
             scenario_id=scenario_id,
             is_simulated=is_simulated,
+            transport_mode=transport_mode,
             q=q,
         )
         with self._lock:
@@ -947,6 +964,10 @@ class SQLiteSupervisorStore:
                 if cur_status in {"escalated_human_council", "fast_pass_normal"}:
                     conn.execute("ROLLBACK;")
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "approve")
+                sched = json.loads(row["schedule_json"] or "{}")
+                if is_schedule_infeasible(sched):
+                    conn.execute("ROLLBACK;")
+                    raise IncidentStateNotAllowedError(incident_id, "infeasible_schedule", "approve")
 
                 arb = json.loads(row["arbitration_json"] or "{}")
                 new_ver = cur_ver + 1

@@ -36,9 +36,11 @@ from app.db.sqlite_store import (
     OptimisticLockError,
     VALID_INCIDENT_STATUS_FILTERS,
     get_sqlite_store,
+    is_schedule_infeasible,
 )
 from app.security import (
     enforce_demo_delete_guard,
+    evaluate_custom_fixtures_safety,
     evaluate_input_safety,
     get_auth_mode_info,
     require_min_role,
@@ -541,6 +543,32 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
             },
         )
 
+    # Guard untrusted custom_fixtures against viewer/unauthenticated abuse and indirect LLM prompt injection
+    if body.custom_fixtures is not None:
+        fixture_role = require_min_role(request, min_role="approver", settings=cfg)
+        fixture_safety = evaluate_custom_fixtures_safety(body.custom_fixtures)
+        if not fixture_safety["safe"]:
+            store.record_audit_event(
+                actor_role=fixture_role,
+                action="blocked_unsafe_custom_fixtures",
+                detail={
+                    "scenario_id": str(body.scenario_id or "")[:64],
+                    "field_path": fixture_safety.get("field_path", ""),
+                    "code": fixture_safety["code"],
+                    "reason": fixture_safety["reason"],
+                },
+                trace_id=trace_id,
+            )
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": fixture_safety["code"],
+                    "violated_rule": fixture_safety.get("violated_rule") or "prompt_or_sql_injection",
+                    "injection_flags": fixture_safety.get("injection_flags") or [],
+                    "reason": fixture_safety["reason"],
+                },
+            )
+
     raw_scenario_id = str(body.scenario_id or "").strip()
     is_sim_scenario = raw_scenario_id.upper().startswith("SIM-")
     normalized_scenario_id = raw_scenario_id.upper() if is_sim_scenario else raw_scenario_id
@@ -555,6 +583,15 @@ async def stream_incident_consultation(request: Request) -> StreamingResponse:
                 },
             )
         normalized_scenario_id = str(sim_rec.get("sim_id") or normalized_scenario_id).strip().upper()
+        if bool((sim_rec.get("provenance") or {}).get("blind_sealed")) and body.custom_fixtures is not None:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "blind_box_custom_fixtures_forbidden",
+                    "sim_id": normalized_scenario_id,
+                    "reason": f"盲盒场景 {normalized_scenario_id} 严禁注入自定义夹具（custom_fixtures）绕过真实 Live 联合仲裁。",
+                },
+            )
         effective_mode_override = "live" if body.custom_fixtures is None else normalized_transport_mode
         transport = resolve_transport(
             transport_mode=effective_mode_override,
@@ -930,6 +967,15 @@ async def approve_or_reject_incident(
                             "reason": "弃权会诊或正常快路径工单不存在待签批自动停腔/改派提案。",
                         },
                     )
+                if is_schedule_infeasible(latest.get("schedule")):
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "code": "infeasible_schedule_approval_forbidden",
+                            "solver_status": str((latest.get("schedule") or {}).get("solver_status") or "INFEASIBLE"),
+                            "reason": "当前排程方案无可行解（CP-SAT 返回 INFEASIBLE，有效排产批次为 0），严禁批准签发！请先解除部分腔室禁排或放宽 PM 窗口并重新求解后再签批。",
+                        },
+                    )
 
                 # Server-only single-use cryptographic approval_token issuance (serialized with commit + finalize)
                 one_time_token = store.issue_approval_token(
@@ -989,6 +1035,15 @@ async def approve_or_reject_incident(
                         },
                     ) from exc
                 except IncidentStateNotAllowedError as exc:
+                    if exc.status == "infeasible_schedule":
+                        raise HTTPException(
+                            status_code=422,
+                            detail={
+                                "code": "infeasible_schedule_approval_forbidden",
+                                "solver_status": "INFEASIBLE",
+                                "reason": "当前排程方案无可行解（CP-SAT 返回 INFEASIBLE，有效排产批次为 0），严禁批准签发！请先解除部分腔室禁排或放宽 PM 窗口并重新求解后再签批。",
+                            },
+                        ) from exc
                     raise HTTPException(
                         status_code=422,
                         detail={
@@ -1579,6 +1634,18 @@ async def grade_sim_scenario_incident(sim_id: str, incident_id: str) -> Dict[str
                 "reason": f"工单 {incident_id} 属于场景 {inc_rec.get('scenario_id') or '未知'}，不可用于拆封对账仿真场景 {sim_rec['sim_id']}。",
             },
         )
+    is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
+    if is_sealed and str(inc_rec.get("transport_mode") or "").strip().lower() != "live":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "blind_box_live_required",
+                "sim_id": sim_rec["sim_id"],
+                "incident_id": incident_id,
+                "transport_mode": inc_rec.get("transport_mode"),
+                "reason": f"盲盒场景 {sim_rec['sim_id']} 仅允许通过真实 Live 联合仲裁生成的工单拆封对账，禁止使用 Snapshot/自定义夹具工单提前拆封。",
+            },
+        )
     return grade_sim_incident(sim_rec, inc_rec)
 
 
@@ -1591,7 +1658,7 @@ async def download_sim_raw_bundle(sim_id: str) -> Response:
     if sim_rec is None:
         raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
     is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
-    if is_sealed and store.count_incidents(scenario_id=sim_rec["sim_id"]) == 0:
+    if is_sealed and store.count_incidents(scenario_id=sim_rec["sim_id"], transport_mode="live") == 0:
         raise HTTPException(
             status_code=403,
             detail={

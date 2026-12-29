@@ -133,7 +133,13 @@ def test_round35_negative_guards_prevent_sse_suicide_abort_and_hitl_preview_sign
     assert "const canEditOrApproveNow = canApproveAndEditSchedule && !isWipPreviewActive;" in gantt_src
     assert "isFinalized ||" in gantt_src
     assert "!canApproveAndEditSchedule" in gantt_src
-    assert "disabled={!canEditOrApproveNow || approveBusy}" in gantt_src
+    assert (
+        "disabled={!canEditOrApproveNow || approveBusy}" in gantt_src
+        or (
+            "const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;" in gantt_src
+            and "disabled={!canApproveNow || approveBusy}" in gantt_src
+        )
+    )
     assert "disabled={!canEditOrApproveNow || constraintBusy}" in gantt_src
 
 
