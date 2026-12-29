@@ -181,6 +181,7 @@ export default function App() {
     chamber: "",
     pattern: "",
     syncToken: 0,
+    syncSource: "supervisor",
   });
 
   // Platform & Sidebar State
@@ -216,6 +217,8 @@ export default function App() {
   const [blastRadius, setBlastRadius] = useState(null);
   const [schedule, setSchedule] = useState(null);
   const [wipScenarioId, setWipScenarioId] = useState("default");
+  const [previewSchedule, setPreviewSchedule] = useState(null);
+  const [previewWipScenarioId, setPreviewWipScenarioId] = useState(null);
   const [wipPreviewBusy, setWipPreviewBusy] = useState(false);
   const [hitlStatus, setHitlStatus] = useState(null);
   const [approvalReceipt, setApprovalReceipt] = useState(null);
@@ -615,6 +618,11 @@ export default function App() {
     };
   }, []);
 
+  const clearWipPreview = useCallback(() => {
+    setPreviewSchedule(null);
+    setPreviewWipScenarioId(null);
+  }, []);
+
   const invalidateInFlightActions = useCallback(() => {
     actionSeqRef.current += 1;
     if (wipPreviewAbortRef.current) {
@@ -638,6 +646,8 @@ export default function App() {
     setArbitration(null);
     setBlastRadius(null);
     setSchedule(null);
+    setWipScenarioId("default");
+    clearWipPreview();
     setHitlStatus(null);
     setApprovalReceipt(null);
     setConstraintViolation(null);
@@ -667,6 +677,7 @@ export default function App() {
     if (rec.blast_radius !== undefined) setBlastRadius(rec.blast_radius);
     if (rec.schedule !== undefined) setSchedule(rec.schedule);
     setWipScenarioId(rec.wip_scenario_id || rec.schedule?.wip_scenario_id || "default");
+    clearWipPreview();
 
     const nextHitl = rec.hitl_status || null;
     setHitlStatus(nextHitl);
@@ -736,6 +747,7 @@ export default function App() {
       chamber: "",
       pattern: "",
       syncToken: (prev.syncToken || 0) + 1,
+      syncSource: "supervisor",
     }));
     setActiveTab("workbench");
     setWorkbenchStage("verdict");
@@ -778,7 +790,7 @@ export default function App() {
           transport_mode: isSimTarget ? "live" : transportModeRef.current,
           question: "",
           force_deep: forceDeep,
-          wip_scenario_id: wipScenarioId,
+          wip_scenario_id: "default",
         }),
         signal: controller.signal,
       });
@@ -923,6 +935,7 @@ export default function App() {
     historyAbortRef.current = controller;
     const seq = ++historyLoadSeqRef.current;
     invalidateInFlightActions();
+    clearWipPreview();
 
     setActiveTab("workbench");
     if (!preserveFeedback) {
@@ -956,6 +969,7 @@ export default function App() {
           chamber: "",
           pattern: "",
           syncToken: (prev.syncToken || 0) + 1,
+          syncSource: "supervisor",
         }));
       }
       hydrateRecordIntoWorkbench(rec, false);
@@ -975,6 +989,15 @@ export default function App() {
   const handleApplyConstraint = async (instructionText) => {
     const targetIncId = incidentId;
     if (!targetIncId || constraintBusy) return;
+    if (previewSchedule) {
+      setConstraintViolation({
+        status: 422,
+        code: "preview_failed",
+        violated_rule: "dispatch_preview",
+        reason: "当前处于只读负载试算预览态，请先点击「返回待签批方案」后再提交自然语言排程追改。",
+      });
+      return;
+    }
     const reqSeq = ++actionSeqRef.current;
     setConstraintBusy(true);
     setConstraintViolation(null);
@@ -1052,6 +1075,7 @@ export default function App() {
         setSchedule(body.schedule);
         if (body.schedule.wip_scenario_id) setWipScenarioId(body.schedule.wip_scenario_id);
       }
+      clearWipPreview();
       setConstraintSuccessMsg(
         `排程已重算并升级至 v${body.version ?? version + 1}：${
           body.parsed_summary || "已合并约束并刷新 OR-Tools 甘特图"
@@ -1073,11 +1097,39 @@ export default function App() {
     }
   };
 
+  const handleExitWipPreview = useCallback(() => {
+    if (wipPreviewAbortRef.current) {
+      wipPreviewAbortRef.current.abort();
+      wipPreviewAbortRef.current = null;
+    }
+    actionSeqRef.current += 1;
+    setWipPreviewBusy(false);
+    clearWipPreview();
+    setConstraintViolation(null);
+    setConstraintSuccessMsg("");
+    setApproveError("");
+  }, [clearWipPreview]);
+
   const handlePreviewWipScenario = async (targetTier) => {
     const targetIncId = incidentId;
-    if (!targetTier || streaming || constraintBusy || approveBusy || wipPreviewBusy) return;
-    setWipScenarioId(targetTier);
+    const isFinalized = hitlStatus === "approved" || hitlStatus === "rejected";
+    if (
+      !targetTier ||
+      streaming ||
+      constraintBusy ||
+      approveBusy ||
+      wipPreviewBusy ||
+      isFinalized ||
+      arbitration?.status !== "resolved"
+    ) {
+      return;
+    }
     if (!schedule?.quarantined_chamber) return;
+    const persistedTier = schedule.wip_scenario_id || wipScenarioId || "default";
+    if (targetTier === persistedTier) {
+      handleExitWipPreview();
+      return;
+    }
     if (wipPreviewAbortRef.current) {
       wipPreviewAbortRef.current.abort();
       wipPreviewAbortRef.current = null;
@@ -1088,6 +1140,7 @@ export default function App() {
     setWipPreviewBusy(true);
     setConstraintViolation(null);
     setConstraintSuccessMsg("");
+    setApproveError("");
 
     try {
       const resp = await fetch(apiUrl("/api/supervisor/dispatch/preview"), {
@@ -1104,9 +1157,15 @@ export default function App() {
       const body = await resp.json().catch(() => ({}));
       if (actionSeqRef.current !== reqSeq || activeIncidentIdRef.current !== targetIncId) return;
       if (resp.ok && body.schedule) {
-        setSchedule(body.schedule);
+        const nextPreviewTier = body.schedule.wip_scenario_id || targetTier;
+        if (nextPreviewTier === persistedTier) {
+          clearWipPreview();
+        } else {
+          setPreviewSchedule(body.schedule);
+          setPreviewWipScenarioId(nextPreviewTier);
+        }
         setConstraintSuccessMsg(
-          `已切换至「${body.schedule.wip_scenario_label || targetTier}」只读预览（当前工单版本保持 v${version}）`
+          `已进入「${body.schedule.wip_scenario_label || targetTier}」只读试算预览（未修改待签批方案 v${version}，签发前请先返回原方案）`
         );
       } else {
         const detail =
@@ -1141,6 +1200,10 @@ export default function App() {
   const handleApproveDecision = async ({ decision, reviewer_note, reject_category }) => {
     const targetIncId = incidentId;
     if (!targetIncId || approveBusy) return;
+    if (decision === "approved" && previewSchedule) {
+      setApproveError("当前正在查看只读负载试算预览，为杜绝“所见非所签”，请先点击「返回待签批方案」核对后再批准签发。");
+      return;
+    }
     const reqSeq = ++actionSeqRef.current;
     setApproveBusy(true);
     setApproveError("");
@@ -1178,6 +1241,7 @@ export default function App() {
       const nextStatus = body.hitl_status || decision;
       setVersion(nextVer);
       setHitlStatus(nextStatus);
+      clearWipPreview();
       setApprovalReceipt({
         committed_order: body.committed_order || null,
         case_memory_id: body.case_memory_id || null,
@@ -1210,6 +1274,7 @@ export default function App() {
       chamber: "",
       pattern: "",
       syncToken: (prev.syncToken || 0) + 1,
+      syncSource: "supervisor",
     }));
   }, []);
 
@@ -1250,15 +1315,24 @@ export default function App() {
     const defaultFdcWafer =
       (targetChamber && fdcMap[targetChamber]) || Object.values(fdcMap)[0] || "l2918";
 
+    const resolvedLotId = contextOverride.lotId || scen.lot_id || "";
+    const lotMatchesScenario =
+      !contextOverride.lotId ||
+      !scen.lot_id ||
+      String(contextOverride.lotId).toUpperCase() === String(scen.lot_id).toUpperCase();
+    const resolvedWaferId =
+      contextOverride.waferId || (lotMatchesScenario ? scen.wafer_id || "" : "");
+
     return {
       incidentId: incidentId || "",
       scenarioId: selectedScenarioId || "",
-      lotId: contextOverride.lotId || scen.lot_id || "",
-      waferId: contextOverride.waferId || scen.wafer_id || "",
+      lotId: resolvedLotId,
+      waferId: resolvedWaferId,
       fdcWaferId: contextOverride.fdcWaferId || defaultFdcWafer,
       chamber: contextOverride.chamber || targetChamber,
       pattern: contextOverride.pattern || "",
       syncToken: contextOverride.syncToken || 0,
+      syncSource: contextOverride.syncSource || "supervisor",
     };
   }, [selectedScenarioObj, arbitration, incidentId, selectedScenarioId, contextOverride]);
 
@@ -1267,8 +1341,9 @@ export default function App() {
       setContextOverride((prev) => ({
         ...prev,
         lotId: lotId || prev.lotId,
-        waferId: waferId || prev.waferId,
+        waferId: waferId || (lotId && lotId !== prev.lotId ? "" : prev.waferId),
         syncToken: (prev.syncToken || 0) + 1,
+        syncSource: "jump_yms",
       }));
       handleSwitchTab("yms");
     },
@@ -1284,6 +1359,7 @@ export default function App() {
         fdcWaferId: resolvedFdcWafer || prev.fdcWaferId,
         chamber: chamber || prev.chamber,
         syncToken: (prev.syncToken || 0) + 1,
+        syncSource: "jump_fdc",
       }));
       handleSwitchTab("fdc");
     },
@@ -1518,9 +1594,12 @@ export default function App() {
                 blastRadius={blastRadius}
                 schedule={schedule}
                 wipScenarioId={wipScenarioId}
+                previewSchedule={previewSchedule}
+                previewWipScenarioId={previewWipScenarioId}
                 wipPreviewBusy={wipPreviewBusy}
                 streaming={streaming}
                 onPreviewWipScenario={handlePreviewWipScenario}
+                onExitWipPreview={handleExitWipPreview}
                 hitlStatus={hitlStatus}
                 hitlSpotlightTick={hitlSpotlightTick}
                 approvalReceipt={approvalReceipt}
@@ -1582,7 +1661,7 @@ export default function App() {
               replayAnalysisId={ymsReplayAnalysisId}
               onClearReplayId={() => setYmsReplayAnalysisId(null)}
               onContextChange={(patch) =>
-                setContextOverride((prev) => ({ ...prev, ...patch }))
+                setContextOverride((prev) => ({ ...prev, ...patch, syncSource: "yms" }))
               }
               onEscalateToSupervisor={handleEscalateToSupervisor}
               onJumpToFdc={handleJumpToFdc}
@@ -1601,7 +1680,7 @@ export default function App() {
               active={activeTab === "fdc"}
               activeContext={activeContext}
               onContextChange={(patch) =>
-                setContextOverride((prev) => ({ ...prev, ...patch }))
+                setContextOverride((prev) => ({ ...prev, ...patch, syncSource: "fdc" }))
               }
               onEscalateToSupervisor={handleEscalateToSupervisor}
               onOpenKnowledge={handleOpenKnowledge}

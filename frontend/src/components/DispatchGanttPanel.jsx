@@ -525,9 +525,12 @@ export default function DispatchGanttPanel({
   blastRadius,
   schedule,
   wipScenarioId = "default",
+  previewSchedule = null,
+  previewWipScenarioId = null,
   wipPreviewBusy = false,
   streaming = false,
   onPreviewWipScenario,
+  onExitWipPreview,
   hitlStatus,
   hitlSpotlightTick = 0,
   approvalReceipt,
@@ -651,23 +654,37 @@ export default function DispatchGanttPanel({
     });
   }, [holdLots, blastSourceFilter]);
 
+  const persistedWipTier = schedule?.wip_scenario_id || wipScenarioId || "default";
+  const isWipPreviewActive = Boolean(
+    previewSchedule && previewWipScenarioId && previewWipScenarioId !== persistedWipTier
+  );
+  const displaySchedule = isWipPreviewActive ? previewSchedule : schedule;
+  const activeWipTier = isWipPreviewActive ? previewWipScenarioId : persistedWipTier;
+  const persistedTierLabel =
+    WIP_SCENARIO_TIERS.find((t) => t.id === persistedWipTier)?.label || persistedWipTier;
+  const previewTierLabel =
+    WIP_SCENARIO_TIERS.find((t) => t.id === previewWipScenarioId)?.label ||
+    previewSchedule?.wip_scenario_label ||
+    previewWipScenarioId ||
+    "";
+
   const chambers =
-    Array.isArray(schedule?.chambers) && schedule.chambers.length === 6
-      ? schedule.chambers
+    Array.isArray(displaySchedule?.chambers) && displaySchedule.chambers.length === 6
+      ? displaySchedule.chambers
       : DEFAULT_CHAMBERS;
 
   const baselineBars = useMemo(
-    () => (Array.isArray(schedule?.baseline_bars) ? schedule.baseline_bars.map(normalizeBar) : []),
-    [schedule]
+    () => (Array.isArray(displaySchedule?.baseline_bars) ? displaySchedule.baseline_bars.map(normalizeBar) : []),
+    [displaySchedule]
   );
   const optimizedBars = useMemo(
-    () => (Array.isArray(schedule?.optimized_bars) ? schedule.optimized_bars.map(normalizeBar) : []),
-    [schedule]
+    () => (Array.isArray(displaySchedule?.optimized_bars) ? displaySchedule.optimized_bars.map(normalizeBar) : []),
+    [displaySchedule]
   );
-  const blockedWindows = useMemo(() => collectBlockedWindows(schedule), [schedule]);
+  const blockedWindows = useMemo(() => collectBlockedWindows(displaySchedule), [displaySchedule]);
 
   const displayHorizonMin = useMemo(() => {
-    const baseH = Number(schedule?.horizon_min) || 720;
+    const baseH = Number(displaySchedule?.horizon_min) || 720;
     let maxEnd = baseH;
     baselineBars.forEach((b) => {
       if (b.endMin > maxEnd) maxEnd = b.endMin;
@@ -679,7 +696,7 @@ export default function DispatchGanttPanel({
       if (w.endMin > maxEnd) maxEnd = w.endMin;
     });
     return Math.min(1440, Math.ceil(maxEnd / 120) * 120);
-  }, [schedule, baselineBars, optimizedBars, blockedWindows]);
+  }, [displaySchedule, baselineBars, optimizedBars, blockedWindows]);
 
   // Synchronized cross-chart highlight lot ID (hover takes precedence, fallback to pinned)
   const hoveredLotId =
@@ -718,7 +735,7 @@ export default function DispatchGanttPanel({
     arbStatus !== "escalated_human_council";
   const showZeroFalseStopCard = Boolean(arbitration) && !needsEtchQuarantine;
 
-  const kpis = schedule?.kpis || {};
+  const kpis = displaySchedule?.kpis || {};
   const baseQViol = Number(kpis.baseline_q_time_violations ?? 0);
   const optQViol = Number(kpis.optimized_q_time_violations ?? 0);
   const rescuedLots = Number(kpis.q_time_rescued_lots ?? 0);
@@ -728,12 +745,13 @@ export default function DispatchGanttPanel({
   const baseCleans = Number(kpis.baseline_setup_clean_count ?? 0);
   const optCleans = Number(kpis.setup_clean_count ?? 0);
   const totalWipLots = Math.max(baselineBars.length, optimizedBars.length, 20);
-  const downHours = Math.max(1, Math.round(Number(schedule?.down_duration_min || 360) / 60));
+  const downHours = Math.max(1, Math.round(Number(displaySchedule?.down_duration_min || 360) / 60));
 
   const isFinalized = hitlStatus === "approved" || hitlStatus === "rejected";
   const isEscalated = arbStatus === "escalated_human_council";
   const isFastPass = arbStatus === "fast_pass_normal";
   const canApproveAndEditSchedule = Boolean(incidentId) && arbStatus === "resolved" && !isFinalized;
+  const canEditOrApproveNow = canApproveAndEditSchedule && !isWipPreviewActive;
   const canRejectForFlywheel = Boolean(incidentId) && !isFastPass && !isFinalized;
   const canInteractHitl = canApproveAndEditSchedule;
 
@@ -745,7 +763,7 @@ export default function DispatchGanttPanel({
   const handleSubmitConstraint = (e) => {
     e.preventDefault();
     const trimmed = nlInput.trim();
-    if (!trimmed || !incidentId || !canApproveAndEditSchedule || constraintBusy) return;
+    if (!trimmed || !incidentId || !canEditOrApproveNow || constraintBusy) return;
     onApplyConstraint(trimmed);
   };
 
@@ -1070,7 +1088,7 @@ export default function DispatchGanttPanel({
                   <button
                     key={chip.text}
                     type="button"
-                    disabled={!canInteractHitl}
+                    disabled={!canEditOrApproveNow}
                     onClick={() => handleChipClick(chip.text)}
                     className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
                       chip.adversarial
@@ -1089,9 +1107,11 @@ export default function DispatchGanttPanel({
                   type="text"
                   value={nlInput}
                   onChange={(e) => setNlInput(e.target.value)}
-                  disabled={!canInteractHitl || constraintBusy}
+                  disabled={!canEditOrApproveNow || constraintBusy}
                   placeholder={
-                    canInteractHitl
+                    isWipPreviewActive
+                      ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
+                      : canInteractHitl
                       ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
                       : isEscalated
                       ? "已诚实弃权升级人工会诊，无需排程改派..."
@@ -1103,7 +1123,7 @@ export default function DispatchGanttPanel({
                 />
                 <button
                   type="submit"
-                  disabled={!canInteractHitl || constraintBusy || !nlInput.trim()}
+                  disabled={!canEditOrApproveNow || constraintBusy || !nlInput.trim()}
                   className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
@@ -1313,13 +1333,33 @@ export default function DispatchGanttPanel({
                     </div>
                   )}
 
+                  {isWipPreviewActive && (
+                    <div className="p-2 rounded-lg border border-amber-300 dark:border-amber-500/45 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        <strong>所见即所签护栏：</strong>
+                        右侧正在预览「{previewTierLabel}」只读试算，签发前请先切回待签批原方案（{persistedTierLabel} · v{version}）。
+                      </span>
+                      {onExitWipPreview && (
+                        <button
+                          type="button"
+                          onClick={onExitWipPreview}
+                          className="min-h-[30px] sm:min-h-0 px-2.5 py-1 sm:py-0.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold shrink-0 transition"
+                        >
+                          返回待签批方案
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={!canApproveAndEditSchedule || approveBusy}
+                      disabled={!canEditOrApproveNow || approveBusy}
                       title={
                         isEscalated
                           ? "弃权升级人工专家会诊工单禁止自动签发停腔/改派"
+                          : isWipPreviewActive
+                          ? "当前处于只读负载试算预览，请先返回待签批原方案后再签发"
                           : undefined
                       }
                       onClick={() =>
@@ -1333,7 +1373,11 @@ export default function DispatchGanttPanel({
                     >
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
-                        {isEscalated ? "弃权工单禁止自动签发" : "批准签发围堵与改派单"}
+                        {isEscalated
+                          ? "弃权工单禁止自动签发"
+                          : isWipPreviewActive
+                          ? "请先退出预览再签发"
+                          : "批准签发围堵与改派单"}
                       </span>
                     </button>
 
@@ -1370,7 +1414,7 @@ export default function DispatchGanttPanel({
               </div>
             )}
 
-            {needsEtchQuarantine && schedule && (
+            {needsEtchQuarantine && displaySchedule && (
               <div className="space-y-2.5">
                 {/* B. Section Header + 3-Tier WIP Scenario Switcher */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
@@ -1384,32 +1428,79 @@ export default function DispatchGanttPanel({
                   </div>
                   <div className="inline-flex flex-wrap gap-1 shrink-0">
                     {WIP_SCENARIO_TIERS.map((tier) => {
-                      const activeTier = (schedule.wip_scenario_id || wipScenarioId) === tier.id;
+                      const activeTier = activeWipTier === tier.id;
+                      const isPersistedTier = persistedWipTier === tier.id;
+                      const tierDisabled =
+                        streaming ||
+                        constraintBusy ||
+                        approveBusy ||
+                        wipPreviewBusy ||
+                        isFinalized ||
+                        !canApproveAndEditSchedule;
                       return (
                         <button
                           key={tier.id}
                           type="button"
-                          disabled={streaming || constraintBusy || approveBusy || wipPreviewBusy}
+                          disabled={tierDisabled}
+                          title={
+                            isFinalized
+                              ? "工单已终态锁定，禁止切换负载试算以免覆写已签发记录"
+                              : isPersistedTier && isWipPreviewActive
+                              ? "点击退出只读预览，返回当前工单待签批原方案"
+                              : "只读压力试算预览，不会修改工单待签批版本"
+                          }
                           onClick={() => onPreviewWipScenario && onPreviewWipScenario(tier.id)}
                           className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-45 disabled:cursor-not-allowed ${
                             activeTier
-                              ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                              ? isWipPreviewActive
+                                ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+                                : "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                              : isPersistedTier && isWipPreviewActive
+                              ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 border-indigo-400 dark:border-indigo-500/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60"
                               : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800"
                           }`}
                         >
                           {tier.label}
+                          {isPersistedTier && isWipPreviewActive ? " · 待签批" : ""}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
+                {/* Isolated Read-Only WIP Preview Banner (FAB-53) */}
+                {isWipPreviewActive && (
+                  <div
+                    role="status"
+                    className="px-3 py-2 rounded-xl border-2 border-amber-400 dark:border-amber-500/65 bg-amber-50/95 dark:bg-amber-950/45 text-amber-950 dark:text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm"
+                  >
+                    <div className="min-w-0 flex-1 leading-snug">
+                      <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-600 text-white text-[10px] font-bold align-middle">
+                        只读负载试算预览
+                      </span>
+                      <span>
+                        当前展示「<strong>{previewTierLabel}</strong>」压力试算，
+                        <strong>不会覆盖</strong>工单待签批方案（{persistedTierLabel} · v{version}）。
+                      </span>
+                    </div>
+                    {onExitWipPreview && (
+                      <button
+                        type="button"
+                        onClick={onExitWipPreview}
+                        className="min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold shrink-0 transition"
+                      >
+                        返回待签批方案
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Plain-Chinese "Why Re-Dispatch?" Dynamic Summary */}
                 <div className="px-3 py-2 rounded-xl bg-emerald-50/85 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-950 dark:text-emerald-100 leading-relaxed flex items-start gap-2">
                   <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <div>
                     <strong className="font-extrabold">为什么要改排班？</strong>
-                    坏腔 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{schedule.quarantined_chamber}</span>{" "}
+                    坏腔 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{displaySchedule.quarantined_chamber}</span>{" "}
                     停修 {downHours} 小时期间：
                     {baseQViol > 0 ? (
                       <>
@@ -1443,7 +1534,7 @@ export default function DispatchGanttPanel({
                 {nonEtchSecondaryRoots.length > 0 && (
                   <div className="px-2.5 py-1.5 rounded-lg bg-purple-50/85 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-500/40 text-[11px] text-purple-950 dark:text-purple-200 leading-snug">
                     <strong className="font-bold">跨工段联合处置说明：</strong>
-                    刻蚀主根因 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{schedule.quarantined_chamber}</span>{" "}
+                    刻蚀主根因 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">{displaySchedule.quarantined_chamber}</span>{" "}
                     进入下方刻蚀 6 腔 OR-Tools 停机重排；非刻蚀次生根因{" "}
                     <span className="font-mono font-bold text-purple-800 dark:text-purple-200">
                       {nonEtchSecondaryRoots.map((r) => r.chamber_key).join("、")}
@@ -1452,10 +1543,10 @@ export default function DispatchGanttPanel({
                   </div>
                 )}
 
-                {(schedule.solver_status === "INFEASIBLE" || schedule.ok === false) && (
+                {(displaySchedule.solver_status === "INFEASIBLE" || displaySchedule.ok === false) && (
                   <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-400 text-amber-900 dark:text-amber-200 text-xs">
                     <strong>CP-SAT 排程无可行解 (INFEASIBLE)：</strong>
-                    {schedule.conflict_reason || "当前叠加禁行窗与资质约束冲突，请放宽自然语言约束。"}
+                    {displaySchedule.conflict_reason || "当前叠加禁行窗与资质约束冲突，请放宽自然语言约束。"}
                   </div>
                 )}
 
@@ -1520,7 +1611,7 @@ export default function DispatchGanttPanel({
                       求解耗时与天车搬运
                     </div>
                     <div className="text-sm font-extrabold font-mono text-slate-900 dark:text-slate-100 mt-0.5">
-                      {Number(schedule.solve_time_ms ?? 0).toFixed(1)} ms
+                      {Number(displaySchedule.solve_time_ms ?? 0).toFixed(1)} ms
                     </div>
                     <div className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
                       改派 {Number(kpis.oht_rerouted_lots ?? 0)} 批 · OHT {Number(kpis.avg_oht_min ?? 0).toFixed(1)}m
@@ -1602,17 +1693,17 @@ export default function DispatchGanttPanel({
                     <GanttTimelineSection
                       title={`改前 · 工厂原顺序排班（${baseQViol > 0 ? `有 ${baseQViol} 批超时报废` : "按先来先服务顺排"}）`}
                       subtitle={
-                        schedule.secondary_quarantined_chamber
-                          ? `Greedy EDD 基线 · 双腔停机: ${schedule.quarantined_chamber} + ${schedule.secondary_quarantined_chamber}`
-                          : `Greedy EDD 基线 · 停腔: ${schedule.quarantined_chamber} (${schedule.down_duration_min || 360}m)`
+                        displaySchedule.secondary_quarantined_chamber
+                          ? `Greedy EDD 基线 · 双腔停机: ${displaySchedule.quarantined_chamber} + ${displaySchedule.secondary_quarantined_chamber}`
+                          : `Greedy EDD 基线 · 停腔: ${displaySchedule.quarantined_chamber} (${displaySchedule.down_duration_min || 360}m)`
                       }
                       accentCls="text-rose-700 dark:text-rose-300"
                       borderCls="border-rose-200/80 dark:border-rose-500/30"
                       chambers={chambers}
                       bars={baselineBars}
                       blockedWindows={blockedWindows}
-                      quarantinedChamber={schedule.quarantined_chamber}
-                      secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
+                      quarantinedChamber={displaySchedule.quarantined_chamber}
+                      secondaryQuarantinedChamber={displaySchedule.secondary_quarantined_chamber}
                       horizonMin={displayHorizonMin}
                       highlightedLotId={hoveredLotId}
                       onHoverItem={setHoveredItem}
@@ -1629,8 +1720,8 @@ export default function DispatchGanttPanel({
                       chambers={chambers}
                       bars={optimizedBars}
                       blockedWindows={blockedWindows}
-                      quarantinedChamber={schedule.quarantined_chamber}
-                      secondaryQuarantinedChamber={schedule.secondary_quarantined_chamber}
+                      quarantinedChamber={displaySchedule.quarantined_chamber}
+                      secondaryQuarantinedChamber={displaySchedule.secondary_quarantined_chamber}
                       horizonMin={displayHorizonMin}
                       highlightedLotId={hoveredLotId}
                       onHoverItem={setHoveredItem}

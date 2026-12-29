@@ -263,6 +263,7 @@ export default function YmsWorkbenchView({
   const reviewPanelRef = useRef(null);
   const pendingWaferRef = useRef(null);
   const lastSyncedCtxKeyRef = useRef("");
+  const lastSyncedTokenRef = useRef(null);
   const retriedCtxKeyRef = useRef("");
   const initAbortRef = useRef(null);
   const contextAbortRef = useRef(null);
@@ -392,13 +393,18 @@ export default function YmsWorkbenchView({
     loadYmsCatalog();
   }, [active, initialized]);
 
-  // Sync inbound global context whenever Supervisor updates active lot/wafer (0-Token auto-sync)
+  // Sync inbound global context ONLY on initial mount or when an external module advances syncToken
   useEffect(() => {
     if (!initialized || !lots.length) return;
+    if (activeContext?.syncSource === "yms") return;
     const ctxLot = String(activeContext?.lotId || "").trim();
     const ctxWafer = String(activeContext?.waferId || "").trim();
     if (!ctxLot && !ctxWafer) return;
-    const ctxKey = `${ctxLot}|${ctxWafer}|${activeContext?.syncToken || 0}`;
+    const currentToken = Number(activeContext?.syncToken || 0);
+    const isFirstSync = lastSyncedTokenRef.current === null;
+    const isTokenAdvanced = !isFirstSync && currentToken !== lastSyncedTokenRef.current;
+    if (!isFirstSync && !isTokenAdvanced) return;
+    const ctxKey = `${ctxLot}|${ctxWafer}|${currentToken}`;
     if (ctxKey === lastSyncedCtxKeyRef.current) return;
 
     const matchedLot = ctxLot
@@ -411,6 +417,7 @@ export default function YmsWorkbenchView({
       }
       return;
     }
+    lastSyncedTokenRef.current = currentToken;
     lastSyncedCtxKeyRef.current = ctxKey;
     if (matchedLot) {
       if (ctxWafer) pendingWaferRef.current = ctxWafer;
@@ -419,14 +426,15 @@ export default function YmsWorkbenchView({
       } else if (ctxWafer && ctxWafer !== selectedWaferId && wafers.some((w) => w.wafer_id === ctxWafer)) {
         setSelectedWaferId(ctxWafer);
       }
-      // 0-Token historical auto-replay if an existing analysis matches
+      // 0-Token historical auto-replay if an existing analysis matches (never abort an active live SSE stream)
+      if (abortRef.current) return;
       if (contextAbortRef.current) contextAbortRef.current.abort();
       const ctxCtrl = new AbortController();
       contextAbortRef.current = ctxCtrl;
       fetch(ymsApiUrl("api/yms/analyses?limit=30"), { signal: ctxCtrl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (contextAbortRef.current !== ctxCtrl) return;
+          if (contextAbortRef.current !== ctxCtrl || abortRef.current) return;
           const rows = d?.analyses || [];
           const match =
             (ctxWafer &&
@@ -441,7 +449,7 @@ export default function YmsWorkbenchView({
           if (contextAbortRef.current === ctxCtrl) contextAbortRef.current = null;
         });
     }
-  }, [initialized, lots, activeContext?.lotId, activeContext?.waferId, activeContext?.syncToken]);
+  }, [initialized, lots, activeContext?.lotId, activeContext?.waferId, activeContext?.syncToken, activeContext?.syncSource]);
 
   // Support jumping in from UnifiedKnowledgeCenter to replay a specific analysis
   useEffect(() => {
@@ -524,6 +532,10 @@ export default function YmsWorkbenchView({
   };
 
   const runStreamAnalysis = async (payload) => {
+    if (contextAbortRef.current) {
+      contextAbortRef.current.abort();
+      contextAbortRef.current = null;
+    }
     if (replayAbortRef.current) {
       replayAbortRef.current.abort();
       replayAbortRef.current = null;
@@ -674,17 +686,35 @@ export default function YmsWorkbenchView({
   };
 
   const handleLotChange = (nextLot) => {
+    if (contextAbortRef.current) {
+      contextAbortRef.current.abort();
+      contextAbortRef.current = null;
+    }
+    if (replayAbortRef.current) {
+      replayAbortRef.current.abort();
+      replayAbortRef.current = null;
+    }
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
       setRunning(false);
     }
+    pendingWaferRef.current = null;
     resetAnalysis();
     setSelectedLot(nextLot);
-    onContextChange?.({ lotId: nextLot });
+    setSelectedWaferId("");
+    onContextChange?.({ lotId: nextLot, waferId: "", chamber: "", pattern: "" });
   };
 
   const handleWaferChange = (nextWaferId) => {
+    if (contextAbortRef.current) {
+      contextAbortRef.current.abort();
+      contextAbortRef.current = null;
+    }
+    if (replayAbortRef.current) {
+      replayAbortRef.current.abort();
+      replayAbortRef.current = null;
+    }
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -697,6 +727,14 @@ export default function YmsWorkbenchView({
 
   const handleQuickDemo = (demo) => {
     if (running) return;
+    if (contextAbortRef.current) {
+      contextAbortRef.current.abort();
+      contextAbortRef.current = null;
+    }
+    if (replayAbortRef.current) {
+      replayAbortRef.current.abort();
+      replayAbortRef.current = null;
+    }
     pendingWaferRef.current = demo.waferId;
     if (selectedWaferId === demo.waferId && waferDetail?.lot_id === "CUSTOM_UPLOAD") {
       setWaferReloadTick((t) => t + 1);

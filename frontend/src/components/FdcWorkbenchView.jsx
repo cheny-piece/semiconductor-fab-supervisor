@@ -336,6 +336,7 @@ export default function FdcWorkbenchView({
 
   // Sync inbound global context waferId whenever Supervisor/YMS updates focus
   useEffect(() => {
+    if (activeContext?.syncSource === "fdc") return;
     const ctxW = String(activeContext?.fdcWaferId || "").trim();
     if (!ctxW) return;
     const key = `${ctxW}|${activeContext?.syncToken || 0}`;
@@ -345,7 +346,7 @@ export default function FdcWorkbenchView({
     if (initialized && !alarms.some((a) => String(a.wafer_id || "").toLowerCase() === ctxW.toLowerCase())) {
       loadAlarms({ reloadDetail: false });
     }
-  }, [initialized, alarms, activeContext?.fdcWaferId, activeContext?.syncToken]);
+  }, [initialized, alarms, activeContext?.fdcWaferId, activeContext?.syncToken, activeContext?.syncSource]);
 
   useEffect(() => {
     if (!selectedWafer) return;
