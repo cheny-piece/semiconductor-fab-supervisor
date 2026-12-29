@@ -617,7 +617,7 @@ export default function UnifiedKnowledgeCenter({
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            YMS 工艺知识与案例治理 ({ymsActiveList.length})
+            YMS 工艺知识与案例治理{ymsLoaded ? ` (${ymsActiveList.length})` : ""}
           </button>
           <button
             type="button"
@@ -629,7 +629,7 @@ export default function UnifiedKnowledgeCenter({
             }`}
           >
             <Waves className="w-3.5 h-3.5" />
-            FDC 机台手册与阈值配置 ({fdcActiveCases.length})
+            FDC 机台手册与阈值配置{fdcLoaded ? ` (${fdcActiveCases.length})` : ""}
           </button>
         </div>
 

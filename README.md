@@ -112,7 +112,7 @@ cd frontend; npm install; npm run build; cd ..
 docker compose up -d --build
 ```
 
-### 4. 运行全部回归测试（355 项）、四维评测与飞轮回放
+### 4. 运行全部回归测试（370 项）、四维评测与飞轮回放
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m scripts.run_all_evals --sync-config

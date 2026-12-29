@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl, buildApproverHeaders } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
-import { formatRejectCategoryLabel } from "../utils/labels.js";
+import { formatA2AMeshStatusSummary, formatRejectCategoryLabel } from "../utils/labels.js";
 import {
   Activity,
   ArrowRight,
@@ -826,7 +826,7 @@ export default function ProtocolAndEvalView({
   const passedLevelsCount =
     benchMeta?.passed_count ??
     evalRows.filter((e) => e.parsed && e.parsed.metricsList.length > 0 && e.parsed.passed !== false).length;
-  const onlineAgentsCount = agentCards.filter((c) => c.online).length;
+  const a2aMeshStatusSummary = formatA2AMeshStatusSummary(agentCards);
 
   return (
     <div className="p-3 sm:p-4 space-y-4 max-w-[1600px] mx-auto">
@@ -1229,7 +1229,7 @@ export default function ProtocolAndEvalView({
               底层协议契约与 MCP 实时调试台
             </span>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              A2A 节点 {onlineAgentsCount}/{agentCards.length} 在线 · {MCP_RPC_PRESETS.length} 个 FastMCP JSON-RPC 2.0 预设工具
+              {a2aMeshStatusSummary} · {MCP_RPC_PRESETS.length} 个 FastMCP JSON-RPC 2.0 预设工具
             </span>
           </div>
           <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">

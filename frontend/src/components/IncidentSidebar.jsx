@@ -313,33 +313,37 @@ export default function IncidentSidebar({
     );
   };
 
-  // Collapsed desktop rail (maximizes wide focus stage to ~96% width)
+  // Collapsed desktop/mobile rail (maximizes wide focus stage to ~96% width)
   if (collapsed) {
+    const handleCollapsedNewTriage = () => {
+      setNewTriageOpen(true);
+      if (onToggleCollapse) onToggleCollapse();
+    };
     return (
       <aside className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex lg:flex-col items-center justify-between lg:justify-start gap-2 p-2 lg:h-full shrink-0">
         <button
           type="button"
           onClick={onToggleCollapse}
-          title="展开场景工单栏"
-          aria-label="展开场景工单栏"
+          title="展开工单队列"
+          aria-label="展开工单队列"
           className="min-h-[34px] lg:min-h-0 px-2.5 py-1.5 lg:p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/30 text-indigo-700 dark:text-indigo-200 transition inline-flex items-center gap-1.5 text-xs font-bold"
         >
           <PanelLeftOpen className="w-4 h-4 shrink-0" />
-          <span className="lg:hidden">展开场景工单栏 ({selectedScenarioId || "选择场景"})</span>
-        </button>
-        {selectedScenarioId && (
-          <span className="hidden lg:inline-block px-1 py-1 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold text-indigo-700 dark:text-indigo-300 [writing-mode:vertical-rl]">
-            {selectedScenarioId}
+          <span className="lg:hidden">展开工单队列</span>
+          <span className="lg:hidden text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/80 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200">
+            {totalIncidentCount}
           </span>
-        )}
+        </button>
         <button
           type="button"
-          disabled={!selectedScenarioId || streaming}
-          onClick={onStartConsultation}
-          title={`重新运行 ${selectedScenarioId || "当前场景"}`}
-          className="min-h-[34px] min-w-[34px] lg:min-h-0 lg:min-w-0 p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white transition inline-flex items-center justify-center"
+          disabled={streaming}
+          onClick={handleCollapsedNewTriage}
+          title="发起新排查"
+          aria-label="发起新排查"
+          className="min-h-[34px] min-w-[34px] lg:min-h-0 lg:min-w-0 px-2.5 py-1.5 lg:p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-45 text-slate-700 dark:text-slate-200 text-xs font-semibold transition inline-flex items-center justify-center gap-1"
         >
-          <Play className="w-3.5 h-3.5 fill-current" />
+          <Play className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+          <span className="lg:hidden">+ 新排查</span>
         </button>
       </aside>
     );

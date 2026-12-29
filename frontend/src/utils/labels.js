@@ -128,3 +128,24 @@ export function formatDefectPatternLabel(pattern) {
   const key = String(pattern || "none").trim();
   return DEFECT_PATTERN_LABELS[key] || DEFECT_PATTERN_LABELS[key.toLowerCase()] || key;
 }
+
+export function formatA2AMeshStatusSummary(agentCards = []) {
+  const list = Array.isArray(agentCards) ? agentCards : [];
+  const total = list.length;
+  if (total === 0) return "A2A 节点待探活";
+  const onlineCount = list.filter((c) => Boolean(c?.online)).length;
+  const snapshotCount = list.filter(
+    (c) => !c?.online && String(c?.rawStatus || "").toLowerCase() === "ready_snapshot"
+  ).length;
+  const offlineCount = Math.max(0, total - onlineCount - snapshotCount);
+  if (offlineCount === 0 && snapshotCount === 0) {
+    return `A2A 节点 ${onlineCount}/${total} 全部在线`;
+  }
+  if (offlineCount === 0 && snapshotCount > 0) {
+    return `A2A 节点 ${onlineCount} 在线 + ${snapshotCount} 快照就绪（共 ${total} 节点）`;
+  }
+  if (snapshotCount > 0) {
+    return `A2A 节点 ${onlineCount} 在线 · ${snapshotCount} 快照就绪 · ${offlineCount} 离线（共 ${total} 节点）`;
+  }
+  return `A2A 节点 ${onlineCount}/${total} 在线（${offlineCount} 离线）`;
+}

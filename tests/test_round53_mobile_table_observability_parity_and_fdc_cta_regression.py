@@ -82,7 +82,7 @@ def test_round53_happy_path_mobile_table_protocol_parity_and_fdc_single_cta() ->
         assert header in gantt
 
     proto = _read_frontend("components/ProtocolAndEvalView.jsx")
-    assert 'import { formatRejectCategoryLabel } from "../utils/labels.js";' in proto
+    assert '../utils/labels.js' in proto and "formatRejectCategoryLabel" in proto
     assert 'formatRejectCategoryLabel(cat, "其他驳回")' in proto
     assert "const simulatedIncidentsCount = Number(memoryFlywheel.simulated_incidents_count ?? 0);" in proto
     assert "`生产工单 ${totalIncidents} (+${simulatedIncidentsCount} 实测)`" in proto
