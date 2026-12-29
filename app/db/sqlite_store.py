@@ -542,7 +542,37 @@ class SQLiteSupervisorStore:
             conn = self._connect()
             try:
                 row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
-                return self._row_to_incident(row) if row else None
+                if not row:
+                    return None
+                inc = self._row_to_incident(row)
+                hitl_st = str(inc.get("hitl_status") or "").strip().lower()
+                case_memory_id: Optional[str] = None
+                pitfall_id: Optional[str] = None
+                if hitl_st == "approved":
+                    c_row = conn.execute(
+                        """
+                        SELECT case_memory_id FROM verified_arbitration_cases
+                        WHERE incident_id = ?
+                        ORDER BY created_at DESC, rowid DESC LIMIT 1;
+                        """,
+                        (incident_id,),
+                    ).fetchone()
+                    if c_row:
+                        case_memory_id = str(c_row["case_memory_id"] or "") or None
+                elif hitl_st == "rejected":
+                    p_row = conn.execute(
+                        """
+                        SELECT pitfall_id FROM pitfall_cases
+                        WHERE incident_id = ?
+                        ORDER BY created_at DESC, rowid DESC LIMIT 1;
+                        """,
+                        (incident_id,),
+                    ).fetchone()
+                    if p_row:
+                        pitfall_id = str(p_row["pitfall_id"] or "") or None
+                inc["case_memory_id"] = case_memory_id
+                inc["pitfall_id"] = pitfall_id
+                return inc
             finally:
                 conn.close()
 

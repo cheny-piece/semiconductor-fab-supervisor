@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Database,
@@ -19,6 +20,7 @@ import {
   Square,
   Star,
   X,
+  XCircle,
   Zap,
 } from "lucide-react";
 
@@ -218,6 +220,17 @@ export default function IncidentSidebar({
     return list.filter((s) => s.category === categoryFilter);
   }, [scenarios, categoryFilter, blindMode]);
 
+  const scenarioClosureMap = useMemo(() => {
+    const map = new Map();
+    (Array.isArray(incidents) ? incidents : []).forEach((inc) => {
+      const sid = String(inc?.scenario_id || "").trim().toUpperCase();
+      if (!sid || map.has(sid)) return;
+      const st = String(inc?.hitl_status || "").toLowerCase();
+      map.set(sid, st === "approved" || st === "rejected" ? st : "pending");
+    });
+    return map;
+  }, [incidents]);
+
   const meshAgents = Array.isArray(mesh?.agents) ? mesh.agents : [];
   const ymsAgent = meshAgents.find((a) => (a.agent_id || a.id || "").includes("yms"));
   const fdcAgent = meshAgents.find((a) => (a.agent_id || a.id || "").includes("fdc"));
@@ -412,21 +425,33 @@ export default function IncidentSidebar({
         ) : (
           filteredScenarios.map((scen) => {
             const selected = scen.scenario_id === selectedScenarioId;
+            const closureState = scenarioClosureMap.get(String(scen.scenario_id || "").trim().toUpperCase()) || "";
             const hideSpoilers = blindMode || Boolean(scen.blind_sealed);
-            const cat = hideSpoilers
-              ? scen.is_simulated
+            const cat =
+              closureState === "approved"
                 ? {
-                    badge: "盲盒密封",
-                    cls: "bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-500/40",
+                    badge: "已签发 ✓",
+                    cls: "bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40",
                   }
-                : {
-                    badge: "待仲裁",
+                : closureState === "rejected"
+                ? {
+                    badge: "已驳回",
+                    cls: "bg-rose-100 text-rose-900 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40",
+                  }
+                : hideSpoilers
+                ? scen.is_simulated
+                  ? {
+                      badge: "盲盒密封",
+                      cls: "bg-indigo-100 text-indigo-900 border-indigo-300 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-500/40",
+                    }
+                  : {
+                      badge: "待仲裁",
+                      cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
+                    }
+                : CATEGORY_META[scen.category] || {
+                    badge: scen.category || "常规",
                     cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
-                  }
-              : CATEGORY_META[scen.category] || {
-                  badge: scen.category || "常规",
-                  cls: "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700",
-                };
+                  };
             const displayTitle = hideSpoilers
               ? scen.is_simulated
                 ? `待仲裁盲测单 · ${scen.lot_id || scen.scenario_id}`
@@ -440,11 +465,19 @@ export default function IncidentSidebar({
                 className={`w-full text-left p-2 rounded-lg border transition-all block min-w-0 ${
                   selected
                     ? "bg-indigo-50/90 dark:bg-indigo-500/15 border-indigo-500 dark:border-indigo-400 ring-1 ring-indigo-500/30 shadow-sm"
+                    : closureState === "approved"
+                    ? "bg-emerald-50/45 dark:bg-emerald-950/20 border-emerald-200/85 dark:border-emerald-500/35 hover:border-emerald-400 dark:hover:border-emerald-400"
                     : "bg-slate-50/60 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 mb-0.5">
                   <div className="flex items-center gap-1 min-w-0">
+                    {closureState === "approved" && (
+                      <CheckCircle2 className="w-3 h-3 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    )}
+                    {closureState === "rejected" && (
+                      <XCircle className="w-3 h-3 text-rose-700 dark:text-rose-400 shrink-0" />
+                    )}
                     <span className="font-mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
                       {scen.scenario_id}
                     </span>
@@ -461,7 +494,15 @@ export default function IncidentSidebar({
                 </div>
                 <div className="flex items-center justify-between gap-1 mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                   <span className="truncate">{scen.lot_id || "-"}</span>
-                  {scen.is_simulated ? (
+                  {closureState === "approved" ? (
+                    <span className="text-emerald-700 dark:text-emerald-400 font-sans font-bold shrink-0">
+                      已签发落地
+                    </span>
+                  ) : closureState === "rejected" ? (
+                    <span className="text-rose-700 dark:text-rose-400 font-sans font-bold shrink-0">
+                      已驳回入库
+                    </span>
+                  ) : scen.is_simulated ? (
                     <span className="px-1 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200 font-sans font-bold text-[9px] shrink-0">
                       Live 盲测
                     </span>

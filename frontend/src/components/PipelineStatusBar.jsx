@@ -13,6 +13,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
+  CheckCircle2,
   ChevronRight,
   Clock,
   Cpu,
@@ -27,6 +28,7 @@ import {
   TerminalSquare,
   Waves,
   X,
+  XCircle,
 } from "lucide-react";
 
 const GLOSSARY_ITEMS = [
@@ -63,6 +65,7 @@ export default function PipelineStatusBar({
   tokenUsage,
   version,
   incidentId,
+  approvalReceipt = null,
   stageMessage,
   streaming,
   authMode = null,
@@ -242,17 +245,30 @@ export default function PipelineStatusBar({
     : rescuedLots > 0
     ? `救回 ${rescuedWafers}片 · 洗腔 ${baseClean}→${optClean}`
     : `延误 -${Number(kpis.hot_lot_delay_reduction_pct ?? 0).toFixed(0)}% · 洗腔 ${baseClean}→${optClean}`;
-  const hitlPart =
-    hitlStatus === "approved"
-      ? "已签发"
-      : hitlStatus === "rejected"
-      ? "已驳回"
-      : "待签批";
+  const isApproved = hitlStatus === "approved";
+  const isRejected = hitlStatus === "rejected";
+  const isClosed = isApproved || isRejected;
+  const committedOrderId =
+    approvalReceipt?.committed_order?.order_id ||
+    approvalReceipt?.committed_order?.disposition_id ||
+    approvalReceipt?.committed_order?.audit_id ||
+    (incidentId ? `ORD-${incidentId}` : "");
+  const pitfallReceiptId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+
+  const hitlPart = isApproved
+    ? `单号 ${committedOrderId} · 已下发 MES`
+    : isRejected
+    ? `避坑编号 ${pitfallReceiptId} · 已归档`
+    : "待签批";
 
   const actionStepValue = !arbitration
     ? "过去账止血 · 未来账改派 · 人工签批"
     : isFastPass
     ? "良率正常 · 6 腔免停 · 自动放行"
+    : isApproved
+    ? `单号 ${committedOrderId} · 扣留 ${affectedLots} 批 · ${futurePart} · 已下发 MES`
+    : isRejected
+    ? `避坑 ${pitfallReceiptId} · 提案已驳回并写入飞轮库`
     : isEscalated
     ? `预防性抽检 ${affectedLots} 批 · 免停腔 · 转人工会诊`
     : `${pastPart} · ${futurePart} · ${hitlPart}`;
@@ -264,11 +280,23 @@ export default function PipelineStatusBar({
       num: "①",
       title: "异常触发",
       stageTarget: "welcome",
+      completed: isClosed || Boolean(arbitration),
+      completedBadge: isClosed ? "已接单" : "",
       value: scenTag ? `${scenTag} · ${lotLabel}` : lotLabel,
-      tone: hasActiveCase
+      tone: isApproved
+        ? "bg-emerald-50/55 dark:bg-emerald-950/20 border-emerald-300/80 dark:border-emerald-500/40 text-slate-900 dark:text-slate-100"
+        : isRejected
+        ? "bg-rose-50/45 dark:bg-rose-950/20 border-rose-300/75 dark:border-rose-500/40 text-slate-900 dark:text-slate-100"
+        : hasActiveCase
         ? "bg-white dark:bg-slate-900 border-indigo-200 dark:border-indigo-500/40 text-slate-900 dark:text-slate-100"
         : "bg-indigo-50/90 dark:bg-indigo-500/15 border-indigo-400 dark:border-indigo-400 text-indigo-950 dark:text-indigo-100",
-      dotCls: hasActiveCase ? "bg-indigo-500" : "bg-indigo-500 animate-pulse",
+      dotCls: isApproved
+        ? "bg-emerald-500"
+        : isRejected
+        ? "bg-rose-500"
+        : hasActiveCase
+        ? "bg-indigo-500"
+        : "bg-indigo-500 animate-pulse",
       activeRing: activeStage === "welcome",
       disabled: false,
     },
@@ -277,6 +305,8 @@ export default function PipelineStatusBar({
       num: "②",
       title: hasConflict ? "冲突反查·锁定" : "破案锁定",
       stageTarget: "verdict",
+      completed: isClosed,
+      completedBadge: isApproved ? "已定责" : isRejected ? "已复核" : "",
       value: streaming && !arbitration
         ? "YMS + FDC 并发查证..."
         : isFastPass
@@ -287,6 +317,10 @@ export default function PipelineStatusBar({
       tone:
         streaming && !arbitration
           ? "bg-sky-50 dark:bg-sky-500/15 border-sky-400 dark:border-sky-400 text-sky-950 dark:text-sky-100"
+          : isApproved
+          ? "bg-emerald-50/65 dark:bg-emerald-950/25 border-emerald-300/80 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100"
+          : isRejected
+          ? "bg-rose-50/55 dark:bg-rose-950/25 border-rose-300/80 dark:border-rose-500/45 text-rose-950 dark:text-rose-100"
           : isFastPass
           ? "bg-emerald-50/90 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200"
           : isEscalated
@@ -297,6 +331,10 @@ export default function PipelineStatusBar({
       dotCls:
         streaming && !arbitration
           ? "bg-sky-500 animate-ping"
+          : isApproved
+          ? "bg-emerald-500"
+          : isRejected
+          ? "bg-rose-500"
           : isFastPass
           ? "bg-emerald-500"
           : isEscalated
@@ -310,27 +348,29 @@ export default function PipelineStatusBar({
     {
       id: "action",
       num: "③",
-      title: "止损方案与签批",
+      title: isApproved ? "已签发闭环" : isRejected ? "已驳回入避坑库" : "止损方案与签批",
       stageTarget: "action",
+      completed: isClosed,
+      completedBadge: isApproved ? "已落地" : isRejected ? "已归档" : "",
       value: actionStepValue,
       tone:
         !arbitration
           ? "bg-slate-50/80 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400"
           : isFastPass
           ? "bg-slate-50/60 dark:bg-slate-900/30 border-dashed border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500"
-          : hitlStatus === "approved"
-          ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/50 text-emerald-900 dark:text-emerald-200"
-          : hitlStatus === "rejected"
-          ? "bg-rose-50 dark:bg-rose-500/15 border-rose-400 dark:border-rose-500/50 text-rose-900 dark:text-rose-200"
+          : isApproved
+          ? "bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 dark:border-emerald-400/70 text-emerald-950 dark:text-emerald-100"
+          : isRejected
+          ? "bg-rose-50 dark:bg-rose-500/20 border-rose-500 dark:border-rose-400/70 text-rose-950 dark:text-rose-100"
           : isEscalated
           ? "bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200"
           : "bg-indigo-50/90 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-400 text-indigo-950 dark:text-indigo-100",
       dotCls:
         !arbitration || isFastPass
           ? "bg-slate-300 dark:bg-slate-700"
-          : hitlStatus === "approved"
+          : isApproved
           ? "bg-emerald-500"
-          : hitlStatus === "rejected"
+          : isRejected
           ? "bg-rose-500"
           : isEscalated
           ? "bg-amber-500"
@@ -670,16 +710,37 @@ export default function PipelineStatusBar({
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold truncate">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${step.dotCls}`} />
+                      {step.completed && isApproved ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : step.completed && isRejected && step.id === "action" ? (
+                        <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                      ) : step.completed && isRejected ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0" />
+                      ) : (
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${step.dotCls}`} />
+                      )}
                       <span className="truncate">
                         {step.num} {step.title}
                       </span>
                     </span>
-                    {step.activeRing && (
-                      <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-indigo-600 text-white shrink-0">
-                        当前
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1 shrink-0">
+                      {step.completedBadge && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                            isApproved
+                              ? "bg-emerald-700 text-white"
+                              : "bg-rose-700 text-white"
+                          }`}
+                        >
+                          {step.completedBadge}
+                        </span>
+                      )}
+                      {step.activeRing && (
+                        <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-indigo-600 text-white shrink-0">
+                          当前
+                        </span>
+                      )}
+                    </span>
                   </div>
                   <div
                     className="text-[10px] font-mono font-semibold opacity-90 truncate"

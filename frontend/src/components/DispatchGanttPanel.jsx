@@ -561,6 +561,8 @@ export default function DispatchGanttPanel({
   approverKeyRequired = false,
   onBackToVerdict,
   onOpenKnowledge,
+  nextScenarioId = "",
+  onLaunchNextScenario = null,
 }) {
   const [ganttMode, setGanttMode] = useState("split");
   const [nlInput, setNlInput] = useState("");
@@ -830,22 +832,63 @@ export default function DispatchGanttPanel({
 
   const inspectedBefore = hoveredLotId ? baselineByLot.get(hoveredLotId) || null : null;
   const inspectedAfter = hoveredLotId ? optimizedByLot.get(hoveredLotId) || null : null;
+  const committedOrderId =
+    approvalReceipt?.committed_order?.order_id ||
+    approvalReceipt?.committed_order?.disposition_id ||
+    approvalReceipt?.committed_order?.audit_id ||
+    (incidentId ? `ORD-${incidentId}` : "ORD-LOCKED");
+  const committedCaseId = approvalReceipt?.case_memory_id || "";
+  const committedPitfallId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+  const closurePrimaryRootLabel =
+    primaryRootKey ||
+    (arbitration?.primary_root?.tool_id && arbitration?.primary_root?.chamber_id
+      ? `${arbitration.primary_root.tool_id}:${arbitration.primary_root.chamber_id}`
+      : arbitration?.primary_root?.tool_id || "已定责根因");
 
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm flex flex-col min-w-0 lg:h-full overflow-hidden">
       {/* Stage 3 Header */}
       <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0">
-            3
-          </span>
-          <GanttChartSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <h2
-            title="止损方案与签批落地（A. 过去账止血 + B. 未来账改派）"
-            className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug sm:truncate"
+          <span
+            className={`w-5 h-5 rounded-full text-white text-[11px] font-bold inline-flex items-center justify-center shrink-0 ${
+              hitlStatus === "approved"
+                ? "bg-emerald-700"
+                : hitlStatus === "rejected"
+                ? "bg-rose-700"
+                : "bg-emerald-600"
+            }`}
           >
-            止损方案与签批落地（A. 过去账止血 + B. 未来账改派）
-          </h2>
+            {hitlStatus === "approved" ? "✓" : hitlStatus === "rejected" ? "✕" : "3"}
+          </span>
+          {hitlStatus === "approved" ? (
+            <FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          ) : hitlStatus === "rejected" ? (
+            <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+          ) : (
+            <GanttChartSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          )}
+          {isFinalized ? (
+            <h2
+              title={
+                hitlStatus === "approved"
+                  ? "处置单已签发落地（A. 过去账已扣留 + B. 未来账已锁定排产）"
+                  : "提案已驳回归档（已写入避坑飞轮库 · 原方案未下发）"
+              }
+              className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug sm:truncate"
+            >
+              {hitlStatus === "approved"
+                ? "处置单已签发落地（A. 过去账已扣留 + B. 未来账已锁定排产）"
+                : "提案已驳回归档（已写入避坑飞轮库 · 原方案未下发）"}
+            </h2>
+          ) : (
+            <h2
+              title="止损方案与签批落地（A. 过去账止血 + B. 未来账改派）"
+              className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug sm:truncate"
+            >
+              止损方案与签批落地（A. 过去账止血 + B. 未来账改派）
+            </h2>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -875,17 +918,133 @@ export default function DispatchGanttPanel({
             </span>
           )}
           {hitlStatus === "approved" && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
-              已签发 v{version}
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-700 text-white">
+              已签发闭环 · v{version}
             </span>
           )}
           {hitlStatus === "rejected" && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-700 text-white">
               已驳回归档
             </span>
           )}
         </div>
       </div>
+
+      {/* Full-Width Top Execution Closure Receipt Banner (End-to-End Production Landing) */}
+      {isFinalized && (
+        <div
+          role="status"
+          aria-label={hitlStatus === "approved" ? "MES 处置单签发闭环回执" : "方案驳回与避坑归档回执"}
+          className={`px-3.5 py-2.5 border-b shrink-0 space-y-2 ${
+            hitlStatus === "approved"
+              ? "bg-emerald-50/95 dark:bg-emerald-950/45 border-emerald-300 dark:border-emerald-500/50 text-emerald-950 dark:text-emerald-100"
+              : "bg-rose-50/95 dark:bg-rose-950/45 border-rose-300 dark:border-rose-500/50 text-rose-950 dark:text-rose-100"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {hitlStatus === "approved" ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+              )}
+              <span className="text-xs sm:text-[13px] font-extrabold">
+                {hitlStatus === "approved"
+                  ? "MES 围堵与排产指令已签发生效 · 全流程闭环"
+                  : "提案已驳回归档 · 已写入避坑飞轮库（未下发 MES）"}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                  hitlStatus === "approved"
+                    ? "bg-emerald-200/90 text-emerald-950 dark:bg-emerald-500/30 dark:text-emerald-100"
+                    : "bg-rose-200/90 text-rose-950 dark:bg-rose-500/30 dark:text-rose-100"
+                }`}
+              >
+                {hitlStatus === "approved" ? `执行单号 ${committedOrderId}` : `避坑编号 ${committedPitfallId}`}
+              </span>
+              <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-white/80 dark:bg-slate-900/70 border border-current/20">
+                锁定版本 v{version}
+              </span>
+              {hitlStatus === "approved" && committedCaseId && (
+                <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-white/80 dark:bg-slate-900/70 border border-emerald-400/40 text-emerald-900 dark:text-emerald-200">
+                  长期案例 {committedCaseId}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {onOpenKnowledge && (
+                <button
+                  type="button"
+                  onClick={onOpenKnowledge}
+                  className={`min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm transition ${
+                    hitlStatus === "approved"
+                      ? "bg-emerald-700 hover:bg-emerald-600 dark:hover:bg-emerald-600"
+                      : "bg-rose-700 hover:bg-rose-600 dark:hover:bg-rose-600"
+                  }`}
+                >
+                  <span>{hitlStatus === "approved" ? "前往知识与案例核验" : "前往避坑飞轮库复核"}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+              {nextScenarioId && onLaunchNextScenario && (
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => onLaunchNextScenario(nextScenarioId)}
+                  className={`min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md border text-[11px] font-bold inline-flex items-center gap-1 transition disabled:opacity-50 ${
+                    hitlStatus === "approved"
+                      ? "border-emerald-400 dark:border-emerald-500/60 bg-white hover:bg-emerald-100 dark:bg-slate-900 dark:hover:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100"
+                      : "border-rose-400 dark:border-rose-500/60 bg-white hover:bg-rose-100 dark:bg-slate-900 dark:hover:bg-rose-900/40 text-rose-900 dark:text-rose-100"
+                  }`}
+                >
+                  <span>处置下一待办场景 ({nextScenarioId})</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 text-[11px]">
+            <div className="px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-900/60 border border-current/15 truncate">
+              <span className="font-bold mr-1">①② 定责根因：</span>
+              <span className="font-mono font-semibold">{closurePrimaryRootLabel}</span>
+            </div>
+            <div className="px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-900/60 border border-current/15 truncate">
+              <span className="font-bold mr-1">
+                {hitlStatus === "approved" ? "③A 过去账已扣留：" : "③A 过去账围堵："}
+              </span>
+              <span className="font-mono font-semibold">
+                {hitlStatus === "approved"
+                  ? `${affectedLotCount} 批 (${affectedWaferCount} 片) 已下发 Hold`
+                  : "已拦截未下发"}
+              </span>
+            </div>
+            <div className="px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-900/60 border border-current/15 truncate">
+              <span className="font-bold mr-1">
+                {hitlStatus === "approved" ? "③B 未来账已生效：" : "③B 未来账排程："}
+              </span>
+              <span className="font-mono font-semibold">
+                {hitlStatus === "approved"
+                  ? needsEtchQuarantine
+                    ? `6 腔锁定 v${version}${rescuedWafers > 0 ? ` · 救回 ${rescuedWafers} 片` : ""}`
+                    : "刻蚀 6 腔零误停保护生效"
+                  : "原方案已作废归档"}
+              </span>
+            </div>
+            <div className="px-2 py-1 rounded-lg bg-white/75 dark:bg-slate-900/60 border border-current/15 truncate">
+              <span className="font-bold mr-1">④ 知识沉淀：</span>
+              <span className="font-mono font-semibold">
+                {hitlStatus === "approved"
+                  ? committedCaseId
+                    ? `${committedCaseId} 已入长期案例库`
+                    : "执行审计链已归档"
+                  : `${committedPitfallId} 已入避坑飞轮`}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Wide 2-Column Stage 3 Split Body */}
       <div className="flex-1 lg:min-h-0 overflow-y-auto xl:overflow-hidden p-3">
@@ -1106,8 +1265,18 @@ export default function DispatchGanttPanel({
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                  <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                  HITL 现场追改与签批落地
+                  {hitlStatus === "approved" ? (
+                    <FileCheck2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  ) : hitlStatus === "rejected" ? (
+                    <XCircle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400" />
+                  ) : (
+                    <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  )}
+                  {hitlStatus === "approved"
+                    ? "MES 执行下发清单与签批审计"
+                    : hitlStatus === "rejected"
+                    ? "驳回归档审计与飞轮回写"
+                    : "HITL 现场追改与签批落地"}
                   {canInteractHitl && (
                     <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
                       最后一步
@@ -1119,11 +1288,11 @@ export default function DispatchGanttPanel({
                   className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 font-mono text-[10px] font-bold inline-flex items-center gap-1"
                 >
                   <Lock className="w-2.5 h-2.5" />
-                  审批锁 v{version ?? 0}
+                  {isFinalized ? `终态锁定 v${version ?? 0}` : `审批锁 v${version ?? 0}`}
                 </span>
               </div>
 
-              {approverKeyRequired && (
+              {approverKeyRequired && !isFinalized && (
                 <div className="p-2 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/85 dark:bg-amber-950/30 flex flex-wrap items-center gap-2 text-[11px]">
                   <span className="font-semibold text-amber-900 dark:text-amber-200 shrink-0">
                     受控审批密钥 (X-API-Key):
@@ -1142,54 +1311,59 @@ export default function DispatchGanttPanel({
                 </div>
               )}
 
-              {/* 3 Preset Constraint Bubbles */}
-              <div className="flex flex-wrap gap-1.5 sm:gap-1">
-                {NL_PRESET_CHIPS.map((chip) => (
-                  <button
-                    key={chip.text}
-                    type="button"
-                    disabled={!canEditOrApproveNow || hitlActionBusy}
-                    onClick={() => handleChipClick(chip.text)}
-                    className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
-                      chip.adversarial
-                        ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-200 dark:border-rose-500/50"
-                        : "bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
-                    }`}
-                  >
-                    {chip.label}
-                  </button>
-                ))}
-              </div>
+              {/* Draft-only NL Constraint Controls: hidden once finalized so closed orders never look like grayed-out forms */}
+              {!isFinalized && (
+                <>
+                  {/* 3 Preset Constraint Bubbles */}
+                  <div className="flex flex-wrap gap-1.5 sm:gap-1">
+                    {NL_PRESET_CHIPS.map((chip) => (
+                      <button
+                        key={chip.text}
+                        type="button"
+                        disabled={!canEditOrApproveNow || hitlActionBusy}
+                        onClick={() => handleChipClick(chip.text)}
+                        className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
+                          chip.adversarial
+                            ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 dark:text-rose-200 dark:border-rose-500/50"
+                            : "bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
 
-              {/* NL Constraint Input + Re-solve Button */}
-              <form onSubmit={handleSubmitConstraint} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
-                <input
-                  type="text"
-                  value={nlInput}
-                  onChange={(e) => setNlInput(e.target.value)}
-                  disabled={!canEditOrApproveNow || hitlActionBusy}
-                  placeholder={
-                    isWipPreviewActive
-                      ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
-                      : canInteractHitl
-                      ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
-                      : isEscalated
-                      ? "已诚实弃权升级人工会诊，无需排程改派..."
-                      : isFastPass
-                      ? "0-Token 正常批次无需排程改派..."
-                      : "请先运行需排产签批的异常会诊工单..."
-                  }
-                  className="flex-1 min-w-0 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
-                />
-                <button
-                  type="submit"
-                  disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}
-                  className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
-                  <span>重算排程</span>
-                </button>
-              </form>
+                  {/* NL Constraint Input + Re-solve Button */}
+                  <form onSubmit={handleSubmitConstraint} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={nlInput}
+                      onChange={(e) => setNlInput(e.target.value)}
+                      disabled={!canEditOrApproveNow || hitlActionBusy}
+                      placeholder={
+                        isWipPreviewActive
+                          ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
+                          : canInteractHitl
+                          ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
+                          : isEscalated
+                          ? "已诚实弃权升级人工会诊，无需排程改派..."
+                          : isFastPass
+                          ? "0-Token 正常批次无需排程改派..."
+                          : "请先运行需排产签批的异常会诊工单..."
+                      }
+                      className="flex-1 min-w-0 min-h-[38px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-50"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}
+                      className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />
+                      <span>重算排程</span>
+                    </button>
+                  </form>
+                </>
+              )}
 
               {/* Structured Constraint / Guard Interception Alert (Plain-Chinese First) */}
               {(() => {
@@ -1263,10 +1437,10 @@ export default function DispatchGanttPanel({
 
               {/* Approval / Rejection Final Receipt OR Action Buttons */}
               {hitlStatus === "approved" ? (
-                <div className="p-2.5 rounded-xl border-2 border-emerald-500/80 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-950 dark:text-emerald-100 space-y-1.5">
+                <div className="p-2.5 rounded-xl border-2 border-emerald-500/80 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-950 dark:text-emerald-100 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
                     <span className="flex items-center gap-1.5">
-                      <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                       已批准签发围堵与排程改派单
                     </span>
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-emerald-200/80 dark:bg-emerald-500/30">
@@ -1275,52 +1449,94 @@ export default function DispatchGanttPanel({
                   </div>
                   <div className="text-[11px] font-mono flex flex-wrap gap-x-4 gap-y-0.5">
                     <span>
-                      签发审计单号:{" "}
-                      <strong>
-                        {approvalReceipt?.committed_order?.order_id ||
-                          approvalReceipt?.committed_order?.disposition_id ||
-                          approvalReceipt?.committed_order?.audit_id ||
-                          `ORD-${incidentId}`}
-                      </strong>
+                      签发审计单号: <strong>{committedOrderId}</strong>
                     </span>
-                    {approvalReceipt?.case_memory_id && (
-                      <span>长期案例沉淀: {approvalReceipt.case_memory_id}</span>
+                    {committedCaseId && <span>长期案例沉淀: {committedCaseId}</span>}
+                  </div>
+                  <ul className="space-y-1 pt-1 border-t border-emerald-300/60 dark:border-emerald-500/30 text-[11px]">
+                    <li className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <span>
+                        <strong>[已下发]</strong> MES Hold Lot 扣留指令：{affectedLotCount} 批（{affectedWaferCount} 片）
+                      </span>
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <span>
+                        <strong>[已锁定]</strong>{" "}
+                        {needsEtchQuarantine
+                          ? `6 腔 OR-Tools 执行排产方案 v${version}（坏腔 ${quarantinedChambersList.join(" + ")} 隔离）`
+                          : "刻蚀 6 腔零误停保护指令（维持满产）"}
+                      </span>
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                      <span>
+                        <strong>[已沉淀]</strong>{" "}
+                        {committedCaseId
+                          ? `长期案例记忆 ${committedCaseId} 已写入知识库`
+                          : "工单完整决策审计链已锁定归档"}
+                      </span>
+                    </li>
+                  </ul>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {onOpenKnowledge && (
+                      <button
+                        type="button"
+                        onClick={onOpenKnowledge}
+                        className="min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md bg-emerald-700 hover:bg-emerald-600 dark:hover:bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                      >
+                        <span>前往知识与案例核验</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
+                    {nextScenarioId && onLaunchNextScenario && (
+                      <button
+                        type="button"
+                        disabled={streaming}
+                        onClick={() => onLaunchNextScenario(nextScenarioId)}
+                        className="min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md border border-emerald-400 dark:border-emerald-500/60 bg-white hover:bg-emerald-100 dark:bg-slate-900 dark:hover:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100 text-[11px] font-bold inline-flex items-center gap-1 transition disabled:opacity-50"
+                      >
+                        <span>处置下一待办 ({nextScenarioId})</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
                     )}
                   </div>
-                  {onOpenKnowledge && (
-                    <button
-                      type="button"
-                      onClick={onOpenKnowledge}
-                      className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
-                    >
-                      <span>前往知识与案例核验</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                  )}
                 </div>
               ) : hitlStatus === "rejected" ? (
-                <div className="p-2.5 rounded-xl border-2 border-rose-400 dark:border-rose-500/60 bg-rose-50 dark:bg-rose-950/45 text-rose-950 dark:text-rose-100 space-y-1.5">
+                <div className="p-2.5 rounded-xl border-2 border-rose-400 dark:border-rose-500/60 bg-rose-50 dark:bg-rose-950/45 text-rose-950 dark:text-rose-100 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
                     <span className="flex items-center gap-1.5">
-                      <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                      <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
                       已驳回方案并写入避坑飞轮库
                     </span>
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-rose-200/80 dark:bg-rose-500/30">
-                      {approvalReceipt?.pitfall_id || "PITFALL-LOGGED"}
+                      {committedPitfallId}
                     </span>
                   </div>
+                  <ul className="space-y-1 pt-1 border-t border-rose-300/60 dark:border-rose-500/30 text-[11px]">
+                    <li className="flex items-center gap-1.5">
+                      <XCircle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400 shrink-0" />
+                      <span>
+                        <strong>[已拦截]</strong> 原扣留与排产草案已作废，未向 MES 下发执行指令
+                      </span>
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400 shrink-0" />
+                      <span>
+                        <strong>[已回写]</strong> 避坑编号 <strong className="font-mono">{committedPitfallId}</strong> 已同步写入坏例数据集与飞轮检索库
+                      </span>
+                    </li>
+                  </ul>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="font-mono">
-                      避坑编号: <strong>{approvalReceipt?.pitfall_id || "PITFALL-01"}</strong>
-                    </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {onOpenKnowledge && (
                         <button
                           type="button"
                           onClick={onOpenKnowledge}
-                          className="font-semibold text-rose-700 dark:text-rose-300 underline inline-flex items-center gap-0.5"
+                          className="min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-600 dark:hover:bg-rose-600 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
                         >
-                          查看避坑库
+                          <span>查看避坑库</span>
                           <ExternalLink className="w-3 h-3" />
                         </button>
                       )}
@@ -1328,7 +1544,7 @@ export default function DispatchGanttPanel({
                         href={apiUrl("/api/evals/bad-cases.jsonl")}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-300 underline"
+                        className="inline-flex items-center gap-1 font-semibold text-rose-800 dark:text-rose-300 underline"
                       >
                         <Download className="w-3 h-3" />
                         bad-cases.jsonl
@@ -1545,56 +1761,78 @@ export default function DispatchGanttPanel({
 
             {needsEtchQuarantine && displaySchedule && (
               <div className="space-y-2.5">
-                {/* B. Section Header + 3-Tier WIP Scenario Switcher */}
+                {/* B. Section Header + 3-Tier WIP Scenario Switcher (or Finalized Lock Pill) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
                   <div className="min-w-0">
                     <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-                      B. 排未来账 · 坏腔停修期间把排队 {totalWipLots} 批货重排到好腔室
+                      {hitlStatus === "approved"
+                        ? `B. 未来账已锁定 · 坏腔停修期间 ${totalWipLots} 批货执行排产`
+                        : hitlStatus === "rejected"
+                        ? `B. 未来账已归档 · 历史草拟排产快照（未执行）`
+                        : `B. 排未来账 · 坏腔停修期间把排队 ${totalWipLots} 批货重排到好腔室`}
                     </div>
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                      OR-Tools CP-SAT 全局最优重排 vs 工厂常规规则派工 (Greedy EDD 基线)
+                      {hitlStatus === "approved"
+                        ? `执行单号 ${committedOrderId} · OR-Tools CP-SAT 执行排程已锁定 vs 原规则基线`
+                        : "OR-Tools CP-SAT 全局最优重排 vs 工厂常规规则派工 (Greedy EDD 基线)"}
                     </div>
                   </div>
-                  <div className="inline-flex flex-wrap gap-1 shrink-0">
-                    {WIP_SCENARIO_TIERS.map((tier) => {
-                      const activeTier = activeWipTier === tier.id;
-                      const isPersistedTier = persistedWipTier === tier.id;
-                      const tierDisabled =
-                        streaming ||
-                        constraintBusy ||
-                        approveBusy ||
-                        wipPreviewBusy ||
-                        isFinalized ||
-                        !canApproveAndEditSchedule;
-                      return (
-                        <button
-                          key={tier.id}
-                          type="button"
-                          disabled={tierDisabled}
-                          title={
-                            isFinalized
-                              ? "工单已终态锁定，禁止切换负载试算以免覆写已签发记录"
-                              : isPersistedTier && isWipPreviewActive
-                              ? "点击退出只读预览，返回当前工单待签批原方案"
-                              : "只读压力试算预览，不会修改工单待签批版本"
-                          }
-                          onClick={() => onPreviewWipScenario && onPreviewWipScenario(tier.id)}
-                          className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-45 disabled:cursor-not-allowed ${
-                            activeTier
-                              ? isWipPreviewActive
-                                ? "bg-amber-600 text-white border-amber-600 shadow-sm"
-                                : "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                              : isPersistedTier && isWipPreviewActive
-                              ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 border-indigo-400 dark:border-indigo-500/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60"
-                              : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800"
-                          }`}
-                        >
-                          {tier.label}
-                          {isPersistedTier && isWipPreviewActive ? " · 待签批" : ""}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {isFinalized ? (
+                    <span
+                      title="工单已终态锁定，禁止切换负载试算以免覆写已签发记录"
+                      className={`px-2.5 py-1 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 shrink-0 ${
+                        hitlStatus === "approved"
+                          ? "bg-emerald-50 dark:bg-emerald-500/20 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-500/50"
+                          : "bg-rose-50 dark:bg-rose-500/20 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-500/50"
+                      }`}
+                    >
+                      <Lock className="w-3 h-3" />
+                      <span>
+                        {hitlStatus === "approved"
+                          ? `执行版本 v${version} 已锁定（${persistedTierLabel}）`
+                          : `驳回归档 v${version}（已冻结）`}
+                      </span>
+                    </span>
+                  ) : (
+                    <div className="inline-flex flex-wrap gap-1 shrink-0">
+                      {WIP_SCENARIO_TIERS.map((tier) => {
+                        const activeTier = activeWipTier === tier.id;
+                        const isPersistedTier = persistedWipTier === tier.id;
+                        const tierDisabled =
+                          streaming ||
+                          constraintBusy ||
+                          approveBusy ||
+                          wipPreviewBusy ||
+                          isFinalized ||
+                          !canApproveAndEditSchedule;
+                        return (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            disabled={tierDisabled}
+                            title={
+                              isPersistedTier && isWipPreviewActive
+                                ? "点击退出只读预览，返回当前工单待签批原方案"
+                                : "只读压力试算预览，不会修改工单待签批版本"
+                            }
+                            onClick={() => onPreviewWipScenario && onPreviewWipScenario(tier.id)}
+                            className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-45 disabled:cursor-not-allowed ${
+                              activeTier
+                                ? isWipPreviewActive
+                                  ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+                                  : "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                                : isPersistedTier && isWipPreviewActive
+                                ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 border-indigo-400 dark:border-indigo-500/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60"
+                                : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800"
+                            }`}
+                          >
+                            {tier.label}
+                            {isPersistedTier && isWipPreviewActive ? " · 待签批" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Isolated Read-Only WIP Preview Banner (FAB-53) */}
@@ -1677,9 +1915,19 @@ export default function DispatchGanttPanel({
                   </div>
                 ) : (
                   <div className="px-3 py-2 rounded-xl bg-emerald-50/85 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-950 dark:text-emerald-100 leading-relaxed flex items-start gap-2">
-                    <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    {hitlStatus === "approved" ? (
+                      <FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    )}
                     <div>
-                      <strong className="font-extrabold">为什么要改排班？</strong>
+                      <strong className="font-extrabold">
+                        {hitlStatus === "approved"
+                          ? "已签发执行摘要（改派指令已生效）："
+                          : hitlStatus === "rejected"
+                          ? "已驳回排程归档（原草拟方案未下发）："
+                          : "为什么要改排班？"}
+                      </strong>
                       坏腔{" "}
                       <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
                         {quarantinedChambersList.join(" + ")}
@@ -1949,11 +2197,17 @@ export default function DispatchGanttPanel({
                       title={
                         isDisplayScheduleInfeasible
                           ? "改后 · 当前约束无可行排程（有效排产 0 批 · 禁止签发）"
+                          : hitlStatus === "approved"
+                          ? `已签发锁定 · AI 执行排产方案（v${version} 已生效 · ${optQViol} 批超期）`
+                          : hitlStatus === "rejected"
+                          ? `已驳回归档 · 历史草拟方案（v${version} 未执行 · ${optQViol} 批超期）`
                           : `改后 · AI 智能重排方案（推荐采用 · ${optQViol} 批超期）`
                       }
                       subtitle={
                         isDisplayScheduleInfeasible
                           ? "OR-Tools CP-SAT 求解无解 (INFEASIBLE) · 请放宽左侧禁排或 PM 窗口后重算"
+                          : hitlStatus === "approved"
+                          ? `执行单号 ${committedOrderId} · OR-Tools CP-SAT 已下发 MES · 兼顾 Q-Time / OHT / 洗腔`
                           : "OR-Tools CP-SAT · ⇄ 跨腔改派 · 兼顾 Q-Time / OHT / 洗腔"
                       }
                       accentCls={

@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Sparkles,
   Waves,
+  XCircle,
   Zap,
 } from "lucide-react";
 
@@ -1527,6 +1528,7 @@ export default function ArbitrationSwimlane({
   blastRadius,
   schedule,
   hitlStatus,
+  approvalReceipt = null,
   simGrade = null,
   simGradeError = "",
   simGradeLoading = false,
@@ -1541,6 +1543,9 @@ export default function ArbitrationSwimlane({
   onGoToActionStage,
   onJumpToYms,
   onJumpToFdc,
+  onOpenKnowledge = null,
+  nextScenarioId = "",
+  onLaunchNextScenario = null,
 }) {
   const bottomRef = useRef(null);
   const topRef = useRef(null);
@@ -2015,8 +2020,107 @@ export default function ArbitrationSwimlane({
                   );
                 })()}
 
-                {/* Next-Step Prominent Primary CTA Card (Guides Stage 2 -> Stage 3) */}
+                {/* Next-Step Prominent Primary CTA Card (Guides Stage 2 -> Stage 3 OR Shows Finalized Closure) */}
                 {(() => {
+                  const isStage2Approved = hitlStatus === "approved";
+                  const isStage2Rejected = hitlStatus === "rejected";
+                  const stage2OrderId =
+                    approvalReceipt?.committed_order?.order_id ||
+                    approvalReceipt?.committed_order?.disposition_id ||
+                    approvalReceipt?.committed_order?.audit_id ||
+                    (incidentId ? `ORD-${incidentId}` : "ORD-LOCKED");
+                  const stage2CaseId = approvalReceipt?.case_memory_id || "";
+                  const stage2PitfallId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+
+                  if (isStage2Approved || isStage2Rejected) {
+                    return (
+                      <div
+                        className={`rounded-xl border-2 p-3 space-y-2 ${
+                          isStage2Approved
+                            ? "border-emerald-500/80 dark:border-emerald-500/60 bg-emerald-50/90 dark:bg-emerald-950/40"
+                            : "border-rose-400 dark:border-rose-500/60 bg-rose-50/90 dark:bg-rose-950/40"
+                        }`}
+                      >
+                        <div
+                          className={`flex items-center gap-1.5 text-xs font-extrabold ${
+                            isStage2Approved
+                              ? "text-emerald-950 dark:text-emerald-100"
+                              : "text-rose-950 dark:text-rose-100"
+                          }`}
+                        >
+                          {isStage2Approved ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                          ) : (
+                            <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
+                          )}
+                          <span>
+                            {isStage2Approved
+                              ? `本工单已签发闭环（单号 ${stage2OrderId}）`
+                              : `本工单已驳回并写入避坑飞轮库（${stage2PitfallId}）`}
+                          </span>
+                        </div>
+                        <p
+                          className={`text-[11px] leading-relaxed ${
+                            isStage2Approved
+                              ? "text-emerald-900/90 dark:text-emerald-200/90"
+                              : "text-rose-900/90 dark:text-rose-200/90"
+                          }`}
+                        >
+                          {isStage2Approved
+                            ? `MES 围堵与排产指令已生效：过去账已扣留 ${affectedLots} 批${
+                                hasEtchDispatchGantt
+                                  ? rescuedWafers > 0
+                                    ? `，未来账 6 腔重排已锁定（救回 ${rescuedWafers} 片）`
+                                    : "，未来账 6 腔重排已锁定"
+                                  : "，刻蚀 6 腔零误停保护生效"
+                              }${stage2CaseId ? `，已沉淀长期案例 ${stage2CaseId}` : ""}。`
+                            : "原处置草案已拦截作废且未下发 MES；该案例已同步回写避坑检索库与坏例评估集，避免同类误判复发。"}
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onGoToActionStage?.()}
+                            className={`flex-1 min-h-[38px] sm:min-h-0 py-2 px-3 rounded-lg text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition ${
+                              isStage2Approved
+                                ? "bg-emerald-700 hover:bg-emerald-600 dark:hover:bg-emerald-600"
+                                : "bg-rose-700 hover:bg-rose-600 dark:hover:bg-rose-600"
+                            }`}
+                          >
+                            <span>
+                              {isStage2Approved ? "查看签发回执与锁定排程" : "查看驳回审计记录"}
+                            </span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                          {onOpenKnowledge && (
+                            <button
+                              type="button"
+                              onClick={onOpenKnowledge}
+                              className={`min-h-[38px] sm:min-h-0 py-2 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1 transition ${
+                                isStage2Approved
+                                  ? "border-emerald-400 dark:border-emerald-500/60 bg-white hover:bg-emerald-100 dark:bg-slate-900 dark:hover:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100"
+                                  : "border-rose-400 dark:border-rose-500/60 bg-white hover:bg-rose-100 dark:bg-slate-900 dark:hover:bg-rose-900/40 text-rose-900 dark:text-rose-100"
+                              }`}
+                            >
+                              <span>知识库核验</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        {nextScenarioId && onLaunchNextScenario && (
+                          <button
+                            type="button"
+                            disabled={streaming}
+                            onClick={() => onLaunchNextScenario(nextScenarioId)}
+                            className="w-full min-h-[34px] sm:min-h-0 py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/85 hover:bg-indigo-50 dark:bg-slate-900/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold inline-flex items-center justify-center gap-1 transition disabled:opacity-50"
+                          >
+                            <span>继续处置下一待办场景 ({nextScenarioId})</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+
                   const stage2ActionCardCls = isStage2DegradedOrEscalated
                     ? "border-amber-300 dark:border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30"
                     : isStage2ScheduleInfeasible

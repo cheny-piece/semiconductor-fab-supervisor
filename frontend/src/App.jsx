@@ -1557,6 +1557,49 @@ export default function App() {
       hitlStatus !== "rejected"
   );
 
+  const nextUnhandledScenarioId = useMemo(() => {
+    const list = Array.isArray(scenarios) ? scenarios : [];
+    if (!list.length) return "";
+    const latestStatusByScenario = new Map();
+    (Array.isArray(incidents) ? incidents : []).forEach((inc) => {
+      const sid = String(inc?.scenario_id || "").trim().toUpperCase();
+      if (!sid || latestStatusByScenario.has(sid)) return;
+      latestStatusByScenario.set(sid, String(inc?.hitl_status || "").toLowerCase());
+    });
+    const finalizedSet = new Set();
+    latestStatusByScenario.forEach((st, sid) => {
+      if (st === "approved" || st === "rejected") finalizedSet.add(sid);
+    });
+    const currentSid = String(activeIncidentScenarioId || selectedScenarioId || "")
+      .trim()
+      .toUpperCase();
+    const featuredPending = list.find((s) => {
+      const sid = String(s?.scenario_id || "").trim().toUpperCase();
+      return s?.featured && !s?.is_simulated && sid && sid !== currentSid && !finalizedSet.has(sid);
+    });
+    if (featuredPending) return featuredPending.scenario_id;
+    const anyPending = list.find((s) => {
+      const sid = String(s?.scenario_id || "").trim().toUpperCase();
+      return !s?.is_simulated && sid && sid !== currentSid && !finalizedSet.has(sid);
+    });
+    if (anyPending) return anyPending.scenario_id;
+    const fallbackNext = list.find((s) => {
+      const sid = String(s?.scenario_id || "").trim().toUpperCase();
+      return sid && sid !== currentSid;
+    });
+    return fallbackNext?.scenario_id || "";
+  }, [scenarios, incidents, activeIncidentScenarioId, selectedScenarioId]);
+
+  const handleLaunchNextScenario = useCallback(
+    (sid) => {
+      const targetSid = sid || nextUnhandledScenarioId;
+      if (!targetSid || streaming) return;
+      setSelectedScenarioId(targetSid);
+      handleStartConsultation(targetSid);
+    },
+    [nextUnhandledScenarioId, streaming]
+  );
+
   const handleStageSelect = useCallback(
     (nextStage, focusTarget = null) => {
       handleSwitchTab("workbench");
@@ -1602,6 +1645,7 @@ export default function App() {
         tokenUsage={tokenUsage}
         version={version}
         incidentId={incidentId}
+        approvalReceipt={approvalReceipt}
         stageMessage={stageMessage}
         streaming={streaming}
         authMode={health?.auth_mode || null}
@@ -1751,6 +1795,8 @@ export default function App() {
                 approverKeyRequired={Boolean(health?.auth_mode?.approver_key_required)}
                 onBackToVerdict={() => setWorkbenchStage("verdict")}
                 onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
+                nextScenarioId={nextUnhandledScenarioId}
+                onLaunchNextScenario={handleLaunchNextScenario}
               />
             ) : (
               <ArbitrationSwimlane
@@ -1761,6 +1807,7 @@ export default function App() {
                 blastRadius={blastRadius}
                 schedule={schedule}
                 hitlStatus={hitlStatus}
+                approvalReceipt={approvalReceipt}
                 simGrade={simGrade}
                 simGradeError={simGradeError}
                 simGradeLoading={simGradeLoading}
@@ -1778,6 +1825,9 @@ export default function App() {
                 onJumpToYms={handleJumpToYms}
                 onJumpToFdc={handleJumpToFdc}
                 onGoToActionStage={() => setWorkbenchStage("action")}
+                onOpenKnowledge={() => handleOpenKnowledge("supervisor")}
+                nextScenarioId={nextUnhandledScenarioId}
+                onLaunchNextScenario={handleLaunchNextScenario}
               />
             )}
           </div>
