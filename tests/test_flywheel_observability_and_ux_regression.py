@@ -134,9 +134,10 @@ def test_knowledge_and_protocol_views_enforce_fab09_and_fab15_ux_contracts() -> 
     assert "底层协议契约与 MCP 实时调试台" in proto_src
     assert "管理知识与避坑库" in proto_src
     assert "返回总控仲裁" in proto_src
-    assert "REJECT_CATEGORY_ZH" in proto_src
+    assert "formatRejectCategoryLabel" in proto_src
+    labels_src = (REPO_ROOT / "frontend" / "src" / "utils" / "labels.js").read_text(encoding="utf-8")
     for cat in sorted(VALID_REJECT_CATEGORIES):
-        assert cat in proto_src, f"ProtocolAndEvalView missing Chinese label for reject_category '{cat}'"
+        assert cat in labels_src, f"Shared labels.js missing Chinese label for reject_category '{cat}'"
 
     # App wires cross-page navigation callbacks into both views
     assert "onNavigateTab={handleSwitchTab}" in app_src

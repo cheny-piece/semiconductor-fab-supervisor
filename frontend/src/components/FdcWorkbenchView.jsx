@@ -868,7 +868,7 @@ export default function FdcWorkbenchView({
         stepTagCls: "bg-indigo-600 text-white",
         text: `已加载晶圆 ${selectedWafer || "--"}（${healthTxt}${rootLabel ? ` · 疑似上游 ${rootLabel}` : ""}）。下一步：点击「开始 FDC 排障」生成证据链排障单，或上传自有 CSV。`,
         ctaLabel: selectedWafer ? "开始 FDC 排障 ▸" : null,
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50",
         ctaAction: selectedWafer ? "start" : null,
       };
     }

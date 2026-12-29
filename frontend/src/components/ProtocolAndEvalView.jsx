@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl, buildApproverHeaders } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
+import { formatRejectCategoryLabel } from "../utils/labels.js";
 import {
   Activity,
   ArrowRight,
@@ -325,13 +326,6 @@ const TELEMETRY_KEY_LABELS = {
   CONFLICT_C_COMPOSITE: "冲突C·复合双源",
   NONE_OR_ALIGNED: "无冲突直通",
   none: "无冲突直通",
-};
-
-const REJECT_CATEGORY_ZH = {
-  wrong_arbitration: "仲裁归因偏差",
-  missed_secondary_root: "漏判复合次根因",
-  unrealistic_schedule: "排程方案不切实际",
-  hallucinated_citation: "证据引用失真",
 };
 
 function formatTelemetryKey(k) {
@@ -794,6 +788,8 @@ export default function ProtocolAndEvalView({
     obs.total_incidents ??
     obs.incident_count ??
     Object.values(routingBreakdown).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  const simulatedIncidentsCount = Number(memoryFlywheel.simulated_incidents_count ?? 0);
+  const allIncidentsCount = totalIncidents + simulatedIncidentsCount;
   const avgLatencyMs =
     obs.avg_latency_ms ??
     obs.latency_summary?.avg_latency_ms ??
@@ -975,7 +971,7 @@ export default function ProtocolAndEvalView({
                   key={cat}
                   className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30 text-amber-800 dark:text-amber-200"
                 >
-                  {REJECT_CATEGORY_ZH[cat] || "其他驳回"}：{cnt}
+                  {formatRejectCategoryLabel(cat, "其他驳回")}：{cnt}
                 </span>
               ))}
             </div>
@@ -1093,7 +1089,17 @@ export default function ProtocolAndEvalView({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-            <span>累计工单 {totalIncidents}</span>
+            <span
+              title={
+                simulatedIncidentsCount > 0
+                  ? `生产主库 ${totalIncidents} 单 + 隔离实测沙箱 ${simulatedIncidentsCount} 单 = 台账总计 ${allIncidentsCount} 单（飞轮与路由统计默认排除仿真沙箱）`
+                  : `生产主库累计工单 ${totalIncidents} 单`
+              }
+            >
+              {simulatedIncidentsCount > 0
+                ? `生产工单 ${totalIncidents} (+${simulatedIncidentsCount} 实测)`
+                : `累计工单 ${totalIncidents}`}
+            </span>
             <span>均耗 {avgLatencyMs != null && Number(avgLatencyMs) > 0 ? `${Number(avgLatencyMs).toFixed(1)} ms` : "--"}</span>
             <span>审计 {Number(memoryFlywheel.audit_events_count ?? 0)} 条</span>
             {storageTotalMb != null && (

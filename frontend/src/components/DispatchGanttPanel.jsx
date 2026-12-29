@@ -1176,14 +1176,14 @@ export default function DispatchGanttPanel({
 
               {visibleHoldLots.length > 0 ? (
                 <div className="max-h-24 sm:max-h-44 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  <table className="w-full text-[11px] text-left">
-                    <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
+                  <table className="w-full min-w-[500px] sm:min-w-0 text-[11px] text-left">
+                    <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0 z-10">
                       <tr>
-                        <th className="py-1 px-2">批次号 / 产品</th>
-                        <th className="py-1 px-1.5">来源故障腔</th>
-                        <th className="py-1 px-1.5">等级</th>
-                        <th className="py-1 px-1.5 text-right">过站距今</th>
-                        <th className="py-1 px-2">下游工段 &amp; 风险</th>
+                        <th className="py-1 px-2 whitespace-nowrap">批次号 / 产品</th>
+                        <th className="py-1 px-1.5 whitespace-nowrap">来源故障腔</th>
+                        <th className="py-1 px-1.5 whitespace-nowrap">等级</th>
+                        <th className="py-1 px-1.5 text-right whitespace-nowrap">过站距今</th>
+                        <th className="py-1 px-2 whitespace-nowrap">下游工段 &amp; 风险</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
