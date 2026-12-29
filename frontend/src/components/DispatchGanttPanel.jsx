@@ -236,12 +236,12 @@ function normalizePriority(raw) {
 function priorityBarClass(priority) {
   const p = normalizePriority(priority);
   if (p === "SuperHot") {
-    return "bg-purple-600 hover:bg-purple-500 dark:bg-purple-500 dark:hover:bg-purple-400 text-white border-purple-300/60";
+    return "bg-purple-700 hover:bg-purple-600 dark:bg-purple-600 dark:hover:bg-purple-500 text-white border-purple-300/60";
   }
   if (p === "Hot") {
-    return "bg-blue-600 hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 text-white border-blue-300/60";
+    return "bg-blue-700 hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-500 text-white border-blue-300/60";
   }
-  return "bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white border-cyan-300/60";
+  return "bg-cyan-700 hover:bg-cyan-600 dark:bg-cyan-700 dark:hover:bg-cyan-600 text-white border-cyan-300/60";
 }
 
 function priorityBadgeClass(priority) {
@@ -840,7 +840,10 @@ export default function DispatchGanttPanel({
             3
           </span>
           <GanttChartSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+          <h2
+            title="止损方案与签批落地（A. 过去账止血 + B. 未来账改派）"
+            className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug sm:truncate"
+          >
             止损方案与签批落地（A. 过去账止血 + B. 未来账改派）
           </h2>
         </div>
@@ -947,7 +950,7 @@ export default function DispatchGanttPanel({
                             setBlastSourceFilter((cur) => (cur === src.chamber_key ? "all" : src.chamber_key))
                           }
                           title="点击按此故障腔室筛选受波及批次（再点恢复全部）"
-                          className={`px-1.5 py-0.5 rounded border font-mono font-bold inline-flex items-center gap-1 transition ${
+                          className={`min-h-[32px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded border font-mono font-bold inline-flex items-center gap-1 transition ${
                             isSec
                               ? isSelected
                                 ? "bg-purple-600 text-white border-purple-600"
@@ -970,7 +973,7 @@ export default function DispatchGanttPanel({
                     <button
                       type="button"
                       onClick={() => setBlastSourceFilter("all")}
-                      className={`min-h-[28px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded text-[10px] font-semibold transition shrink-0 ${
+                      className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-1.5 py-1 sm:py-0.5 rounded text-[10px] font-semibold transition shrink-0 ${
                         blastSourceFilter === "all"
                           ? "bg-indigo-600 text-white"
                           : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700"
@@ -983,7 +986,7 @@ export default function DispatchGanttPanel({
               )}
 
               {visibleHoldLots.length > 0 ? (
-                <div className="max-h-44 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                <div className="max-h-24 sm:max-h-44 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                   <table className="w-full text-[11px] text-left">
                     <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0">
                       <tr>

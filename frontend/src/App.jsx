@@ -148,7 +148,9 @@ export default function App() {
   const isDark = theme === "dark";
   const [activeTab, setActiveTab] = useState(() => resolveInitialModule());
   const [workbenchStage, setWorkbenchStage] = useState("welcome");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 1024
+  );
   const [visitedTabs, setVisitedTabs] = useState(() => new Set(["workbench", resolveInitialModule()]));
   const [knowledgeSubTab, setKnowledgeSubTab] = useState("supervisor");
   const [knowledgeSubTabTick, setKnowledgeSubTabTick] = useState(0);
@@ -261,6 +263,19 @@ export default function App() {
     else root.classList.remove("dark");
     writeSharedTheme(theme);
   }, [theme, isDark]);
+
+  // Keep mobile/narrow viewports focused on the active verdict/action stage by collapsing the left scenario drawer
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const syncCollapse = (e) => setSidebarCollapsed(Boolean(e.matches));
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", syncCollapse);
+      return () => mq.removeEventListener("change", syncCollapse);
+    }
+    mq.addListener(syncCollapse);
+    return () => mq.removeListener(syncCollapse);
+  }, []);
 
   const fetchFilteredHistoryIncidents = useCallback(async (nextFilter, nextQuery) => {
     const f = String(nextFilter || "all").trim().toLowerCase() || "all";
