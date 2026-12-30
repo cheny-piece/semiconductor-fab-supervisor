@@ -930,7 +930,7 @@ export default function PipelineStatusBar({
                   onClick={() =>
                     onReturnToStage ? onReturnToStage("action") : onTabChange("workbench")
                   }
-                  className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                  className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded border border-emerald-400 dark:border-emerald-500/50 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1 transition"
                 >
                   <span>直达止损签批</span>
                   <ArrowRight className="w-3 h-3" />
@@ -944,7 +944,7 @@ export default function PipelineStatusBar({
                     ? onEscalateFromContext(activeTab)
                     : onTabChange("workbench")
                 }
-                className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                className="px-2.5 py-1 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded border border-indigo-400 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-800 dark:text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1 transition"
               >
                 <span>送入总控仲裁排程</span>
                 <ArrowUpRight className="w-3 h-3" />

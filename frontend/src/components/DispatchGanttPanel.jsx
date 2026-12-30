@@ -1179,11 +1179,11 @@ export default function DispatchGanttPanel({
                   <table className="w-full min-w-[500px] sm:min-w-0 text-[11px] text-left">
                     <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 dark:text-slate-400 sticky top-0 z-10">
                       <tr>
-                        <th className="py-1 px-2 whitespace-nowrap">批次号 / 产品</th>
-                        <th className="py-1 px-1.5 whitespace-nowrap">来源故障腔</th>
-                        <th className="py-1 px-1.5 whitespace-nowrap">等级</th>
-                        <th className="py-1 px-1.5 text-right whitespace-nowrap">过站距今</th>
-                        <th className="py-1 px-2 whitespace-nowrap">下游工段 &amp; 风险</th>
+                        <th className="py-1 px-1.5 whitespace-nowrap">批次 / 产品</th>
+                        <th className="py-1 px-1 whitespace-nowrap">来源故障腔</th>
+                        <th className="py-1 px-1 whitespace-nowrap">等级</th>
+                        <th className="py-1 px-1 text-right whitespace-nowrap">距今</th>
+                        <th className="py-1 px-1.5 whitespace-nowrap">下游 / 风险</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -1209,7 +1209,7 @@ export default function DispatchGanttPanel({
                             (primaryRootKey && srcChambers[0] && srcChambers[0] !== primaryRootKey));
                         return (
                           <tr key={`${lot.lot_id || idx}`} className="align-top">
-                            <td className="py-1 px-2 font-mono">
+                            <td className="py-1 px-1.5 font-mono">
                               <div className="font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                                 {lot.lot_id || `LOT-${idx + 1}`}
                               </div>
@@ -1217,7 +1217,7 @@ export default function DispatchGanttPanel({
                                 {lot.product_code || "N7_LOGIC_A"} · {lot.wafer_count ?? lot.wafers ?? 25}片
                               </div>
                             </td>
-                            <td className="py-1 px-1.5 font-mono">
+                            <td className="py-1 px-1 font-mono">
                               {isBothSources ? (
                                 <div className="flex flex-col gap-0.5">
                                   <span
@@ -1226,7 +1226,7 @@ export default function DispatchGanttPanel({
                                   >
                                     双源叠加 ({srcChambers.length})
                                   </span>
-                                  <span className="text-[8px] text-slate-500 dark:text-slate-400 truncate max-w-[105px]">
+                                  <span className="text-[8px] text-slate-500 dark:text-slate-400 truncate max-w-[96px]">
                                     {srcChambers.join(" + ")}
                                   </span>
                                 </div>
@@ -1244,20 +1244,20 @@ export default function DispatchGanttPanel({
                                 <span className="text-[9px] text-slate-400">--</span>
                               )}
                             </td>
-                            <td className="py-1 px-1.5">
+                            <td className="py-1 px-1">
                               <span
-                                className={`px-1.5 py-0.5 rounded border text-[9px] font-bold font-mono ${priorityBadgeClass(
+                                className={`px-1 py-0.5 rounded border text-[9px] font-bold font-mono whitespace-nowrap ${priorityBadgeClass(
                                   prio
                                 )}`}
                               >
                                 {prio}
                               </span>
                             </td>
-                            <td className="py-1 px-1.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            <td className="py-1 px-1 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
                               {procHrs != null ? `${Number(procHrs).toFixed(1)}h 前` : "实时"}
                             </td>
-                            <td className="py-1 px-2">
-                              <div className="flex flex-wrap items-center gap-1">
+                            <td className="py-1 px-1.5">
+                              <div className="flex flex-col items-start gap-0.5">
                                 <span className="text-slate-700 dark:text-slate-200 font-medium whitespace-nowrap">
                                   {stepLabel}
                                 </span>

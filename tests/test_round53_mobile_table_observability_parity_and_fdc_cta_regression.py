@@ -73,11 +73,11 @@ def test_round53_happy_path_mobile_table_protocol_parity_and_fdc_single_cta() ->
     gantt = _read_frontend("components/DispatchGanttPanel.jsx")
     assert 'className="w-full min-w-[500px] sm:min-w-0 text-[11px] text-left"' in gantt
     for header in (
-        '<th className="py-1 px-2 whitespace-nowrap">批次号 / 产品</th>',
-        '<th className="py-1 px-1.5 whitespace-nowrap">来源故障腔</th>',
-        '<th className="py-1 px-1.5 whitespace-nowrap">等级</th>',
-        '<th className="py-1 px-1.5 text-right whitespace-nowrap">过站距今</th>',
-        '<th className="py-1 px-2 whitespace-nowrap">下游工段 &amp; 风险</th>',
+        '<th className="py-1 px-1.5 whitespace-nowrap">批次 / 产品</th>',
+        '<th className="py-1 px-1 whitespace-nowrap">来源故障腔</th>',
+        '<th className="py-1 px-1 whitespace-nowrap">等级</th>',
+        '<th className="py-1 px-1 text-right whitespace-nowrap">距今</th>',
+        '<th className="py-1 px-1.5 whitespace-nowrap">下游 / 风险</th>',
     ):
         assert header in gantt
 

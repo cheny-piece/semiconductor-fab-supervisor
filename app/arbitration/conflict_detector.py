@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from app.arbitration.verifier import format_defect_pattern_zh
+
 MAX_REVERIFY_ROUNDS = 1
 
 CONFLICT_A_CONFOUNDER = "CONFLICT_A_CONFOUNDER"
@@ -88,6 +90,8 @@ def detect_cross_agent_conflict(
     if is_composite:
         defect_pat = str(yms_artifact.get("defect_pattern") or "Composite")
         sec_pat = str(yms_artifact.get("secondary_pattern") or "Secondary")
+        defect_pat_disp = format_defect_pattern_zh(defect_pat)
+        sec_pat_disp = format_defect_pattern_zh(sec_pat)
         falsified_chambers: List[str] = []
         fdc_targets: List[Dict[str, Any]] = []
 
@@ -129,7 +133,7 @@ def detect_cross_agent_conflict(
                 )
 
         actions = [
-            f"追问 YMS 拆分复合缺陷（{defect_pat} / {sec_pat}）的等离子体分量与机械/跨工序第二根因，补充 WAT/PM 证据",
+            f"追问 YMS 拆分复合缺陷（{defect_pat_disp} / {sec_pat_disp}）的等离子体分量与机械/跨工序第二根因，补充 WAT/PM 证据",
             "追问 FDC 以 z_threshold_override=3.5 复核关联刻蚀腔室，区分刻蚀根因与非刻蚀叠加根因",
         ]
         return {
@@ -137,7 +141,7 @@ def detect_cross_agent_conflict(
             "conflict_type": CONFLICT_C_COMPOSITE,
             "fdc_degraded": any_fdc_degraded,
             "summary": (
-                f"检测到复合双源叠加冲突：晶圆呈现叠加图案 {defect_pat}，"
+                f"检测到复合双源叠加冲突：晶圆呈现叠加图案 {defect_pat_disp}，"
                 "单一刻蚀工序无法解释机械/跨工序次生缺陷分量，需拆分多源联合根因。"
             ),
             "followup_actions": actions,
@@ -184,8 +188,9 @@ def detect_cross_agent_conflict(
             # 2. CONFLICT_B_SUBTHRESHOLD: Default Z=5.5 missed latent physical drift (max_abs_z >= 3.2 or slope/PCA)
             if _has_latent_drift_signal(fdc_top):
                 defect_pat = str(yms_artifact.get("defect_pattern") or "Spatial-Defect")
+                defect_pat_disp = format_defect_pattern_zh(defect_pat)
                 actions = [
-                    f"携带晶圆缺陷模式（{defect_pat}）追问 FDC，对 {top_key} 启用无状态降阈（z_threshold_override=3.5）",
+                    f"携带晶圆缺陷模式（{defect_pat_disp}）追问 FDC，对 {top_key} 启用无状态降阈（z_threshold_override=3.5）",
                     f"要求 FDC 复核 {top_key} 72 维波形单调斜率（R²）、多变量 PCA T²/SPE 与维修手册条目",
                 ]
                 return {

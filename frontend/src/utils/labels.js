@@ -257,3 +257,65 @@ export function formatFdcProofSummary(artifact) {
   }
   return `${chamber} FDC 物理通道平稳正常（峰值 ${maxZ} < ${thresh} 门限，无异常告警）。`;
 }
+
+const KNOWN_DEFECT_TOKEN_RE =
+  /(?<![A-Za-z0-9_])(Edge-Ring\s*\+\s*Scratch|Edge-Ring|Edge-Loc|Near-full|Scratch|Center|Donut|Random|Loc)(?![A-Za-z0-9_])/gi;
+
+function localizeDefectSegment(segment) {
+  const s = String(segment || "");
+  if (!s || CJK_CHAR_RE.test(s)) return s;
+  return s.replace(KNOWN_DEFECT_TOKEN_RE, (token) => formatDefectPatternLabel(token));
+}
+
+/**
+ * Normalize legacy internal enums and bare English defect pattern names inside
+ * arbitration executive summaries, conflict descriptions, and persisted case summaries.
+ * Strictly idempotent: already-annotated bilingual labels and SOP titles are never altered.
+ */
+export function formatArbitrationDisplayText(text) {
+  if (!text) return "";
+  let out = String(text)
+    .replace(
+      /\(\s*CONFLICT_A_CONFOUNDER\s*\)|（\s*CONFLICT_A_CONFOUNDER\s*）|\bCONFLICT_A_CONFOUNDER\b/g,
+      "（路由混杂假阳性）"
+    )
+    .replace(
+      /\(\s*CONFLICT_B_SUBTHRESHOLD\s*\)|（\s*CONFLICT_B_SUBTHRESHOLD\s*）|\bCONFLICT_B_SUBTHRESHOLD\b/g,
+      "（亚阈值漂移漏报）"
+    )
+    .replace(
+      /\(\s*CONFLICT_C_COMPOSITE\s*\)|（\s*CONFLICT_C_COMPOSITE\s*）|\bCONFLICT_C_COMPOSITE\b/g,
+      "（复合双源叠加）"
+    )
+    .replace(/\bNONE_OR_ALIGNED\b/g, "多源一致")
+    .replace(/\bawaiting_hitl\b/g, "待人工签批")
+    .replace(/（（/g, "（")
+    .replace(/））/g, "）");
+
+  // 1. Full-width parenthetical pattern labels: （图案：Edge-Ring）、（缺陷特征：Edge-Ring+Scratch）
+  out = out.replace(
+    /(（\s*(?:图案|缺陷特征)\s*[：:]\s*)([^）]+)(）)/g,
+    (_, pre, inner, post) => `${pre}${localizeDefectSegment(inner)}${post}`
+  );
+  // 2. Half-width parenthetical pattern labels: (图案: Edge-Ring)
+  out = out.replace(
+    /(\(\s*(?:图案|缺陷特征)\s*[：:]\s*)([^)]+)(\))/g,
+    (_, pre, inner, post) => `${pre}${localizeDefectSegment(inner)}${post}`
+  );
+  // 3. Conflict / follow-up composite & mode clauses: 复合缺陷（Edge-Ring / Scratch）、缺陷模式（Edge-Ring）
+  out = out.replace(
+    /((?:复合缺陷|缺陷模式)\s*（\s*)([^）]+)(）)/g,
+    (_, pre, inner, post) => `${pre}${localizeDefectSegment(inner)}${post}`
+  );
+  out = out.replace(
+    /((?:复合缺陷|缺陷模式)\s*\(\s*)([^)]+)(\))/g,
+    (_, pre, inner, post) => `${pre}${localizeDefectSegment(inner)}${post}`
+  );
+  // 4. Inline conflict phrase: 叠加图案 Edge-Ring，...
+  out = out.replace(
+    /(叠加图案\s+)([A-Za-z][A-Za-z0-9+\-\s/]*?[A-Za-z])(?!\s*[（(][\u4e00-\u9fff])(?=[，。、；！？,\s]|$)/g,
+    (_, pre, inner) => `${pre}${localizeDefectSegment(inner)}`
+  );
+
+  return out;
+}

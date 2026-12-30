@@ -29,6 +29,7 @@ import {
 } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 import {
+  formatArbitrationDisplayText,
   formatDefectPatternLabel,
   formatOcapActionLabel,
   formatRejectCategoryLabel,
@@ -866,7 +867,7 @@ export default function UnifiedKnowledgeCenter({
                         </span>
                         <span className="text-slate-500">{c.case_memory_id}</span>
                       </div>
-                      <p className="text-slate-700 dark:text-slate-300 line-clamp-2">{c.executive_summary}</p>
+                      <p className="text-slate-700 dark:text-slate-300 line-clamp-2">{formatArbitrationDisplayText(c.executive_summary)}</p>
                     </div>
                   ))}
                 </div>

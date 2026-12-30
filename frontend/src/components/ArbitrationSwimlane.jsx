@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../utils/apiBase.js";
 import {
+  formatArbitrationDisplayText,
   formatDefectPatternLabel as formatDefectPattern,
   formatFdcProofSummary,
   formatOcapActionLabel as formatOcapAction,
@@ -696,15 +697,7 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
 }
 
 function sanitizeDisplayText(text) {
-  if (!text) return "";
-  return String(text)
-    .replace(/\(\s*CONFLICT_A_CONFOUNDER\s*\)|（\s*CONFLICT_A_CONFOUNDER\s*）|\bCONFLICT_A_CONFOUNDER\b/g, "（路由混杂假阳性）")
-    .replace(/\(\s*CONFLICT_B_SUBTHRESHOLD\s*\)|（\s*CONFLICT_B_SUBTHRESHOLD\s*）|\bCONFLICT_B_SUBTHRESHOLD\b/g, "（亚阈值漂移漏报）")
-    .replace(/\(\s*CONFLICT_C_COMPOSITE\s*\)|（\s*CONFLICT_C_COMPOSITE\s*）|\bCONFLICT_C_COMPOSITE\b/g, "（复合双源叠加）")
-    .replace(/\bNONE_OR_ALIGNED\b/g, "多源一致")
-    .replace(/\bawaiting_hitl\b/g, "待人工签批")
-    .replace(/（（/g, "（")
-    .replace(/））/g, "）");
+  return formatArbitrationDisplayText(text);
 }
 
 function ConflictDetectedBanner({ eventItem }) {
@@ -743,7 +736,7 @@ function ConflictDetectedBanner({ eventItem }) {
                 <span className="font-mono font-bold text-amber-600 dark:text-amber-400 shrink-0">
                   →
                 </span>
-                <span className="break-words">{act}</span>
+                <span className="break-words">{sanitizeDisplayText(act)}</span>
               </li>
             ))}
           </ul>
