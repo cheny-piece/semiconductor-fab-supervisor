@@ -173,3 +173,87 @@ export function formatA2AMeshStatusSummary(agentCards = []) {
   }
   return `A2A 节点 ${onlineCount}/${total} 在线（${offlineCount} 离线）`;
 }
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+
+function formatSuspectChamberKey(suspect) {
+  if (!suspect || typeof suspect !== "object") return "";
+  const tc = [suspect.tool_id, suspect.chamber_id].filter(Boolean).join(":");
+  if (tc) return tc;
+  return String(suspect.step_id || "").trim();
+}
+
+export function formatYmsProofSummary(artifact) {
+  if (!artifact || typeof artifact !== "object") return "";
+  const raw = String(artifact.summary || "").trim();
+  if (raw && CJK_CHAR_RE.test(raw)) return raw;
+
+  const isUnreachable =
+    artifact.status === "yms_unreachable" ||
+    artifact.vision_route === "degraded_unreachable";
+  if (isUnreachable) {
+    return "YMS 良率诊断服务当前不可达，已安全降级等待人工核验。";
+  }
+
+  const patternRaw = String(artifact.defect_pattern || "").trim();
+  const isNormal = artifact.status === "normal" || patternRaw.toLowerCase() === "none";
+  const yieldText =
+    artifact.yield_pct != null && !Number.isNaN(Number(artifact.yield_pct))
+      ? `${Number(artifact.yield_pct).toFixed(1)}%`
+      : "";
+  if (isNormal) {
+    return yieldText
+      ? `晶圆良率 ${yieldText}，未检出空间缺陷图案，符合 0-Token 快路径放行条件。`
+      : "未检出空间缺陷图案，符合 0-Token 快路径放行条件。";
+  }
+
+  const primaryLabel = formatDefectPatternLabel(patternRaw || "unknown");
+  const secondaryRaw = String(artifact.secondary_pattern || "").trim();
+  const patternDesc = secondaryRaw
+    ? `${primaryLabel} + ${formatDefectPatternLabel(secondaryRaw)}`
+    : primaryLabel;
+  const suspects = Array.isArray(artifact.suspects)
+    ? artifact.suspects.map(formatSuspectChamberKey).filter(Boolean).slice(0, 2)
+    : [];
+  const prefix = artifact.is_composite || secondaryRaw ? "复合缺陷" : "空间缺陷";
+  const yieldPart = yieldText ? `致良率跌至 ${yieldText}` : "触发异常归因";
+  if (suspects.length > 0) {
+    return `${prefix} ${patternDesc} ${yieldPart}，统计共性指向 ${suspects.join("、")}。`;
+  }
+  return `${prefix} ${patternDesc} ${yieldPart}，正在联动多源证据交叉核验。`;
+}
+
+export function formatFdcProofSummary(artifact) {
+  if (!artifact || typeof artifact !== "object") return "";
+  const raw = String(artifact.summary || "").trim();
+  if (raw && CJK_CHAR_RE.test(raw)) return raw;
+
+  const rawSub = String(artifact.primary_subsystem || artifact.causal_roots?.[0] || "").trim();
+  const isUnreachable =
+    artifact.status === "fdc_unreachable" ||
+    rawSub.toLowerCase() === "fdc_service_unreachable";
+  const chamber = [artifact.tool_id, artifact.chamber_id].filter(Boolean).join(":") || "目标腔室";
+  if (isUnreachable) {
+    return `${chamber} FDC 物理探针当前不可达，已触发安全降级保护。`;
+  }
+
+  const maxZ =
+    artifact.max_abs_z != null && !Number.isNaN(Number(artifact.max_abs_z))
+      ? `${Number(artifact.max_abs_z).toFixed(2)}σ`
+      : "--";
+  const thresh =
+    artifact.z_threshold_used != null && !Number.isNaN(Number(artifact.z_threshold_used))
+      ? `${Number(artifact.z_threshold_used).toFixed(1)}σ`
+      : "5.5σ";
+  const isSubthreshold = artifact.status === "subthreshold_drift";
+  const isAnomaly = Boolean(artifact.is_anomaly) || artifact.status === "anomaly" || isSubthreshold;
+  const subLabel = formatSubsystemLabel(rawSub, isAnomaly ? "关键物理子系统" : "全通道平稳");
+
+  if (isSubthreshold) {
+    return `${chamber} 降阈复核（${thresh}）检出亚阈值早期漂移（峰值 ${maxZ}，子系统：${subLabel}）。`;
+  }
+  if (isAnomaly) {
+    return `${chamber} 物理传感器异常确证（峰值 ${maxZ}，子系统：${subLabel}）。`;
+  }
+  return `${chamber} FDC 物理通道平稳正常（峰值 ${maxZ} < ${thresh} 门限，无异常告警）。`;
+}

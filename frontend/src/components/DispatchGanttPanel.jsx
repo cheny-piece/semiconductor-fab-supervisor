@@ -1210,10 +1210,10 @@ export default function DispatchGanttPanel({
                         return (
                           <tr key={`${lot.lot_id || idx}`} className="align-top">
                             <td className="py-1 px-2 font-mono">
-                              <div className="font-bold text-slate-900 dark:text-slate-100">
+                              <div className="font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                                 {lot.lot_id || `LOT-${idx + 1}`}
                               </div>
-                              <div className="text-[9px] text-slate-500 dark:text-slate-400">
+                              <div className="text-[9px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
                                 {lot.product_code || "N7_LOGIC_A"} · {lot.wafer_count ?? lot.wafers ?? 25}片
                               </div>
                             </td>
@@ -1258,10 +1258,10 @@ export default function DispatchGanttPanel({
                             </td>
                             <td className="py-1 px-2">
                               <div className="flex flex-wrap items-center gap-1">
-                                <span className="text-slate-700 dark:text-slate-200 font-medium">
+                                <span className="text-slate-700 dark:text-slate-200 font-medium whitespace-nowrap">
                                   {stepLabel}
                                 </span>
-                                <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${riskMeta.cls}`}>
+                                <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold whitespace-nowrap ${riskMeta.cls}`}>
                                   {riskMeta.label}
                                 </span>
                               </div>

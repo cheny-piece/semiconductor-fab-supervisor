@@ -1014,7 +1014,7 @@ export default function YmsWorkbenchView({
         stepTagCls: "bg-indigo-600 text-white",
         text: `已加载 ${selectedLot || "当前批次"} / ${targetWafer} 晶圆热力图。下一步：点击「开始归因」或下方快捷场景定位嫌疑腔室，也可上传自有 CSV。`,
         ctaLabel: selectedWaferId ? "开始归因 ▸" : null,
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200",
         ctaAction: selectedWaferId ? "start" : null,
       };
     }
@@ -1025,7 +1025,7 @@ export default function YmsWorkbenchView({
         stepTagCls: "bg-emerald-600 text-white",
         text: "该片晶圆良率正常，ONNX 小模型已毫秒级放行且零 Token 消耗。下一步：可切换「边缘环异常」体验 YMS + FDC 联合归因。",
         ctaLabel: "体验边缘环异常 ▸",
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200",
         ctaAction: "demo_edge_ring",
       };
     }
@@ -1036,7 +1036,7 @@ export default function YmsWorkbenchView({
         stepTagCls: "bg-emerald-600 text-white",
         text: `结论已确认并沉淀至 YMS 案例库${topChamberKey ? `（锁定 ${topChamberKey}）` : ""}。下一步：一键送入总控计算全厂爆炸半径与 6 腔室重排。`,
         ctaLabel: "送入总控仲裁排程 ↗",
-        ctaCls: "bg-indigo-600 hover:bg-indigo-500 text-white",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200",
         ctaAction: "escalate",
       };
     }
@@ -1047,7 +1047,7 @@ export default function YmsWorkbenchView({
         stepTagCls: "bg-rose-600 text-white",
         text: "本次归因已标记驳回并记录偏差原因。下一步：可前往「知识与案例」治理中心核验历史纠偏记录，或切换其他晶圆。",
         ctaLabel: "前往知识与案例中心 ↗",
-        ctaCls: "bg-rose-600 hover:bg-rose-500 text-white",
+        ctaCls: "bg-white dark:bg-slate-900 border border-rose-400 dark:border-rose-500/60 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-200",
         ctaAction: "open_knowledge",
       };
     }
@@ -1057,7 +1057,7 @@ export default function YmsWorkbenchView({
       stepTagCls: "bg-emerald-600 text-white",
       text: `已锁定「${formatDefectPatternLabel(report.defect_pattern)}」${topChamberKey ? `，首要嫌疑腔室 ${topChamberKey}` : ""}。下一步：核对核心结论后在底部 ③「确认并沉淀案例」，或直接送入总控仲裁排程。`,
       ctaLabel: "定位复核区 ↓",
-      ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
+      ctaCls: "bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-500/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200",
       ctaAction: "spotlight_review",
     };
   }, [running, stageMsg, report, reviewStatus, selectedLot, selectedWaferId, topChamberKey]);
@@ -1544,7 +1544,7 @@ export default function YmsWorkbenchView({
                       <button
                         type="button"
                         onClick={() => handleJumpSuspectFdc(topHyp)}
-                        className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1"
+                        className="px-2.5 py-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-300 dark:bg-sky-500/15 dark:hover:bg-sky-500/30 dark:text-sky-200 dark:border-sky-500/40 text-[11px] font-semibold flex items-center gap-1 transition"
                       >
                         <Link2 className="w-3 h-3" />
                         直达 FDC 核验波形 ↗

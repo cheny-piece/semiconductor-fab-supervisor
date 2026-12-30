@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../utils/apiBase.js";
 import {
   formatDefectPatternLabel as formatDefectPattern,
+  formatFdcProofSummary,
   formatOcapActionLabel as formatOcapAction,
   formatRejectCategoryLabel,
   formatSubsystemLabel,
   formatWaveformShapeLabel,
+  formatYmsProofSummary,
 } from "../utils/labels.js";
 import {
   Activity,
@@ -404,9 +406,9 @@ function YmsReportCard({ eventItem, isDark, onJumpToYms }) {
             Lot: {art.lot_id || "-"} · Wafer: {art.wafer_id || "-"}
           </div>
 
-          {art.summary && (
+          {formatYmsProofSummary(art) && (
             <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed break-words">
-              {art.summary}
+              {formatYmsProofSummary(art)}
             </p>
           )}
         </div>
@@ -651,9 +653,9 @@ function FdcReportCard({ eventItem, isDark, onJumpToFdc }) {
       )}
 
       {/* Summary & Manual Hits */}
-      {art.summary && (
+      {formatFdcProofSummary(art) && (
         <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed break-words">
-          {art.summary}
+          {formatFdcProofSummary(art)}
         </p>
       )}
 
@@ -1849,6 +1851,16 @@ export default function ArbitrationSwimlane({
                               ? "YMS 离线（安全降级）"
                               : formatDefectPattern(primaryYmsArtifact.defect_pattern)}
                           </span>
+                          {primaryYmsArtifact.secondary_pattern && (
+                            <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-200 text-xs font-bold">
+                              + {formatDefectPattern(primaryYmsArtifact.secondary_pattern)}
+                            </span>
+                          )}
+                          {primaryYmsArtifact.is_composite && !primaryYmsArtifact.secondary_pattern && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-600 text-white text-[10px] font-bold">
+                              复合双源
+                            </span>
+                          )}
                           {primaryYmsArtifact.yield_pct != null && (
                             <span className="px-2 py-0.5 rounded bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 font-mono text-xs font-bold">
                               良率 {Number(primaryYmsArtifact.yield_pct).toFixed(1)}%
@@ -1858,9 +1870,9 @@ export default function ArbitrationSwimlane({
                         <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate">
                           批次 {primaryYmsArtifact.lot_id || "-"} · {primaryYmsArtifact.wafer_id || "-"}
                         </div>
-                        {primaryYmsArtifact.summary && (
+                        {formatYmsProofSummary(primaryYmsArtifact) && (
                           <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
-                            {primaryYmsArtifact.summary}
+                            {formatYmsProofSummary(primaryYmsArtifact)}
                           </p>
                         )}
                       </div>
@@ -1954,7 +1966,7 @@ export default function ArbitrationSwimlane({
                       </div>
                     ) : (
                       <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                        {primaryFdcArtifact.summary || "点击右上角进入 FDC 波形台核验 72 维传感器曲线"}
+                        {formatFdcProofSummary(primaryFdcArtifact) || "点击右上角进入 FDC 波形台核验 72 维传感器曲线"}
                       </div>
                     )}
                   </div>
