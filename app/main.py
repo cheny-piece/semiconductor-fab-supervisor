@@ -388,7 +388,7 @@ async def list_scenarios(transport_mode: Optional[str] = Query(default=None)) ->
     store = get_sqlite_store(cfg.supervisor_db_path)
     norm_transport_mode = _normalize_optional_transport_mode(transport_mode)
     transport = resolve_transport(transport_mode=norm_transport_mode, settings=cfg)
-    sim_rows = await asyncio.to_thread(store.list_sim_scenarios)
+    sim_rows = await asyncio.to_thread(store.list_sim_scenarios_summary)
     sim_summaries = []
     for s in sim_rows:
         prov = s.get("provenance") or {}
@@ -1560,27 +1560,18 @@ async def search_supervisor_ocap_knowledge(
     mode: str = Query(default="hybrid"),
     top_k: int = Query(default=12, ge=1, le=50),
 ) -> Dict[str, Any]:
-    """Browse or search OCAP SOPs via BM25 + 112-d SVD LSA hybrid retrieval."""
-    from app.rag.ocap_retriever import get_ocap_index, search_ocap_knowledge
+    """Browse OCAP SOPs via zero-NumPy fast path or search via BM25 + 112-d SVD LSA hybrid retrieval."""
+    from app.rag.ocap_retriever import get_ocap_index, list_ocap_docs, search_ocap_knowledge
 
     def _run() -> Dict[str, Any]:
-        idx = get_ocap_index()
         query = q.strip()
         if not query:
-            docs = [
-                {
-                    "evidence_id": d["evidence_id"],
-                    "title": d["title"],
-                    "subsystem": d["subsystem"],
-                    "action_type": d["action_type"],
-                    "body": d["body"],
-                    "score": 1.0,
-                }
-                for d in idx.docs[:top_k]
-            ]
-            return {"query": "", "mode": mode, "total_docs": idx.num_docs, "results": docs}
+            total_docs, docs = list_ocap_docs(top_k=top_k)
+            return {"query": "", "mode": mode, "total_docs": total_docs, "results": docs}
         safe_mode = mode if mode in {"hybrid", "bm25", "dense"} else "hybrid"
+        idx = get_ocap_index()
         hits = search_ocap_knowledge(query=query, mode=safe_mode, top_k=top_k)
+        reclaim_cold_working_set(60.0)
         return {"query": query, "mode": safe_mode, "total_docs": idx.num_docs, "results": hits}
 
     return await asyncio.to_thread(_run)
@@ -1631,7 +1622,7 @@ async def list_sim_fault_templates() -> Dict[str, Any]:
 @app.get("/api/sim/scenarios")
 async def list_active_sim_scenarios() -> Dict[str, Any]:
     store = get_sqlite_store()
-    rows = await asyncio.to_thread(store.list_sim_scenarios)
+    rows = await asyncio.to_thread(store.list_sim_scenarios_summary)
     scenarios_out = []
     for r in rows:
         prov = r.get("provenance") or {}
@@ -1700,6 +1691,7 @@ async def inject_sim_scenario_endpoint(body: SimInjectRequest, request: Request)
         },
         trace_id=_trace_id_from_request(request),
     )
+    reclaim_cold_working_set(60.0)
     return res
 
 
@@ -1764,6 +1756,7 @@ async def download_sim_raw_bundle(sim_id: str) -> Response:
             },
         )
     zip_bytes = await asyncio.to_thread(build_sim_bundle_zip, sim_rec)
+    reclaim_cold_working_set(60.0)
     return Response(
         content=zip_bytes,
         media_type="application/zip",

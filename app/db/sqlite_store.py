@@ -1799,6 +1799,48 @@ class SQLiteSupervisorStore:
             finally:
                 conn.close()
 
+    def list_sim_scenarios_summary(self) -> List[Dict[str, Any]]:
+        """Project lightweight sim metadata only (skips raw_bundle_json, mes_trackout_json, and sealed_ground_truth_json)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT sim_id, lot_id, wafer_id, template_id, category, title, description,
+                           fdc_wafer_map_json, provenance_json, created_at
+                    FROM sim_scenarios
+                    ORDER BY created_at DESC, rowid DESC;
+                    """
+                ).fetchall()
+                return [
+                    {
+                        "sim_id": r["sim_id"],
+                        "scenario_id": r["sim_id"],
+                        "lot_id": r["lot_id"],
+                        "wafer_id": r["wafer_id"],
+                        "template_id": r["template_id"],
+                        "category": r["category"],
+                        "title": r["title"],
+                        "description": r["description"],
+                        "fdc_wafer_map": json.loads(r["fdc_wafer_map_json"] or "{}"),
+                        "provenance": json.loads(r["provenance_json"] or "{}"),
+                        "created_at": r["created_at"],
+                        "is_simulated": True,
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
+    def count_sim_scenarios(self) -> int:
+        """O(1) count of active simulation scenarios without reading or parsing multi-MB CSV bundle blobs."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                return int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
+            finally:
+                conn.close()
+
     def get_sim_scenario(self, sim_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             conn = self._connect()

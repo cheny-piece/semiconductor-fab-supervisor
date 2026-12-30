@@ -5,9 +5,17 @@ import math
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
+
+
+def _get_np() -> Any:
+    """Lazily import numpy only when SVD/dense vector operations are actually requested."""
+    import numpy as _np
+
+    return _np
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG_KB_PATH = _REPO_ROOT / "config" / "ocap_and_arbitration_kb.jsonl"
@@ -308,6 +316,7 @@ class _OCAPHybridIndex:
             self.bm25_idf[term] = math.log(1.0 + (self.num_docs - freq + 0.5) / (freq + 0.5))
 
         # ---------------- 2. Pure NumPy SVD LSA Dense Index (96~128 dims) ----------------
+        np = _get_np()
         passages: list[str] = []
         for doc in self.docs:
             kw_str = " ".join(doc.get("keywords", []))
@@ -357,12 +366,14 @@ class _OCAPHybridIndex:
             if col_norm > 1e-8:
                 mat[:, p_idx] /= col_norm
 
-        u_mat, s_vals, _ = np.linalg.svd(mat, full_matrices=False)
+        u_mat, s_vals, vt = np.linalg.svd(mat, full_matrices=False)
         k = min(lsa_dims, u_mat.shape[1], u_mat.shape[0])
         self.lsa_dims = k
         # Mild singular value damping (S^0.85) enhances latent synonym dimensions
         s_scale = np.power(np.maximum(s_vals[:k], 1e-5), -0.15).astype(np.float32)
         self.lsa_proj: np.ndarray = (u_mat[:, :k].astype(np.float32)) * s_scale[None, :]
+        # Drop large temporary SVD matrices immediately so glibc/OpenBLAS buffers can be trimmed
+        del mat, u_mat, s_vals, vt
 
         # Precompute L2-normalized 112-dim LSA embeddings mapped by evidence_id (order-independent)
         self.doc_embeddings = np.zeros((self.num_docs, k), dtype=np.float32)
@@ -372,6 +383,13 @@ class _OCAPHybridIndex:
             full_doc_text = f"{doc['title']} {doc['subsystem']} {kw_str} {bridge_str} {doc['body']}"
             vec, _ = self._encode_dense_query(full_doc_text)
             self.doc_embeddings[d_idx] = vec
+
+        try:
+            from app.config import reclaim_cold_working_set
+
+            reclaim_cold_working_set(60.0)
+        except Exception:
+            pass
 
     def _has_domain_anchor(self, text: str) -> bool:
         if self._kb_cjk_anchor_re is not None and self._kb_cjk_anchor_re.search(text):
@@ -391,6 +409,7 @@ class _OCAPHybridIndex:
         return docs
 
     def _score_bm25(self, query: str) -> tuple[np.ndarray, int]:
+        np = _get_np()
         q_tokens = _tokenize_bm25(query)
         scores = np.zeros(self.num_docs, dtype=np.float32)
         if not q_tokens:
@@ -419,6 +438,7 @@ class _OCAPHybridIndex:
         return scores, informative_hits
 
     def _encode_dense_query(self, text: str) -> tuple[np.ndarray, int]:
+        np = _get_np()
         feats = _extract_dense_features(text)
         vec_tfidf = np.zeros(len(self.dense_vocab), dtype=np.float32)
         counts: dict[int, int] = {}
@@ -439,6 +459,7 @@ class _OCAPHybridIndex:
         return proj.astype(np.float32), informative_feats
 
     def _score_dense(self, query: str) -> tuple[np.ndarray, int]:
+        np = _get_np()
         q_vec, info_feats = self._encode_dense_query(query)
         if info_feats == 0 or float(np.linalg.norm(q_vec)) < 1e-6:
             return np.zeros(self.num_docs, dtype=np.float32), 0
@@ -453,6 +474,7 @@ class _OCAPHybridIndex:
             raise ValueError(f"Unsupported retrieval mode '{mode}'. Expected 'hybrid', 'bm25', or 'dense'.")
         if top_k <= 0 or self.num_docs == 0 or _is_adversarial_or_hard_ood(query, extra_anchor_matcher=self._has_domain_anchor):
             return []
+        np = _get_np()
 
         if mode == "bm25":
             bm25_scores, info_hits = self._score_bm25(query)
@@ -542,6 +564,8 @@ _INDEX_LOCK = threading.Lock()
 _CACHED_INDEX: _OCAPHybridIndex | None = None
 _CACHED_KB_PATH: Path | None = None
 _CACHED_KB_SIG: tuple[Path, int, int] | None = None
+_CACHED_DOCS: list[dict[str, Any]] | None = None
+_CACHED_DOCS_SIG: tuple[Path, int, int] | None = None
 
 
 def _kb_file_signature(kb_path: Path) -> tuple[Path, int, int]:
@@ -562,6 +586,33 @@ def _resolve_active_kb_path() -> Path:
     except Exception:
         pass
     return (_CONFIG_KB_PATH if _CONFIG_KB_PATH.is_file() else _DATA_KB_PATH).resolve()
+
+
+def list_ocap_docs(top_k: int | None = None) -> tuple[int, list[dict[str, Any]]]:
+    """Pure-Python mtime-cached OCAP KB reader for zero-NumPy/zero-SVD browse queries."""
+    global _CACHED_DOCS, _CACHED_DOCS_SIG
+    kb_path = _resolve_active_kb_path()
+    sig = _kb_file_signature(kb_path)
+    if _CACHED_DOCS is None or _CACHED_DOCS_SIG != sig:
+        with _INDEX_LOCK:
+            sig = _kb_file_signature(kb_path)
+            if _CACHED_DOCS is None or _CACHED_DOCS_SIG != sig:
+                _CACHED_DOCS = _OCAPHybridIndex._load_docs(kb_path) if kb_path.is_file() else []
+                _CACHED_DOCS_SIG = sig
+    docs = _CACHED_DOCS or []
+    limit = len(docs) if top_k is None else max(0, int(top_k))
+    items = [
+        {
+            "evidence_id": d["evidence_id"],
+            "title": d["title"],
+            "subsystem": d["subsystem"],
+            "action_type": d["action_type"],
+            "body": d["body"],
+            "score": 1.0,
+        }
+        for d in docs[:limit]
+    ]
+    return len(docs), items
 
 
 def get_ocap_index() -> _OCAPHybridIndex:

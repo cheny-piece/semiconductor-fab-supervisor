@@ -56,7 +56,7 @@ flowchart TB
 6. **五域统一单页应用、耦合数字孪生盲测实验台与轻量化部署**：
    - 将 **总控仲裁 / YMS 良率台 / FDC 波形台 / 三合一知识与案例中心 / 协议与评测看板** 收编至 `/fab/` 单一 SPA（`React.lazy` 按需分包 + Keep-Alive 切回自动刷新与 `knowledgeSubTabTick` 路由同步 + `syncSource`/`matchesIncident` 与 `resolveCrossSpecialistTarget` 全局上下文条「同批切至 FDC/YMS」映射推进 `syncToken` 防双标签失步 + 全局上下文条原位回溯 + `?incident_id=` URL 深链同步与一键复制分享 + `/api/supervisor/incidents` 服务端多维筛选与 SQLite 实时聚合 `ledger_summary` 驱动第 ④ 步全宽 `ClosureLedgerPanel` 闭环台账与复盘 + 四端统一签发/驳回生产落地态与 `case_memory_id`/`pitfall_id` 无损读回 + 全站 SSE 异常 EOF 断流显错提示 + 排程追改/签批/WIP 预览/遥测独立序号与 `AbortController` 防并发竞态、历史工单切换全量重置防跨单泄漏、YMS/FDC 切片过期态守卫与引导条实时派发无陈旧闭包 + FastAPI 422 中文化解析与 `formatGatewayHtmlError` 拦截 502/503/504 原始 HTML 网关页泄露 + 共享 `utils/labels.js` 统一子系统/OCAP/波形形态/驳回分类全中文映射 + `WaferMapCanvas` 2x 缩放无裁切滚动 + WCAG AA 甘特图高对比度、390px 窄屏自动收起侧栏 `100%` 触控达标与全站默认暗色主题 `dark:hover:bg-*` 悬停对比度零死角打磨），通过严格白名单轻量 BFF（RBAC 写门禁 + 动态 `MAX_JSON_BODY_BYTES` 上限 + Keep-Alive 连接池 + SSE 流式断连 `is_disconnected()`/`CancelledError` 优雅释放 + 波形数据清洗）安全反代 `:8002` 与 `:8001`。
    - 内置 **三服务耦合数字孪生故障注入与盲测实验台**（`/api/sim/*`，详见 [`docs/data_provenance.md`](docs/data_provenance.md)）：基于 WM-811K、MixedWM38、LAM 9600 物理幅值混合与 SMT2020 规范正向生成跨库盲测工单（支持随机盲盒封口防泄密、中性无剧透晶圆编号 `sim_<hex>_w1`、`SIM-*` 场景 ID 规范化、跨场景错配 `422` 拦截与未拆封验算包 `403` 锁定、事件循环级 Keep-Alive 连接池、并发注入 `asyncio.Lock` 串行化防补偿误删、前端 `SimInjectorModal` 注入/清空互斥禁用防竞态、YMS/FDC 仿真跳转自动刷新目录与 `ETCH-01` 联动及沙箱作用域隔离重置 `DELETE /api/sim/reset` + 重置后主舞台幽灵工单自清），强制走 `Live` 联调盲破案后再开封真值自动化对账（`overall_pass` 严格联动 `confounder_falsified` 等全量检查项零矛盾）。
-   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`，本机回环池 `trust_env=False` 与外网 LLM 池 `trust_env=True` 物理隔离，每次请求透传 `a2a_timeout_sec`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + `numpy` 112 维 SVD-LSA（`< 2 MB`，按 `evidence_id` 映射同义词桥接、感知 `st_mtime_ns` 自动热刷新并动态扩展知识库关键词域内锚点），压测稳态内存 **`31.00 MB`**，ECS 线上五域遍历后 systemd `cgroup MemoryCurrent` 约 `62~66 MB`（进程映射 `VmRSS` 约 `89~94 MB`，`/health` 与 `/api/observability` 双口径透明上报，均远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）。
+   - 内置 `LiveHttpTransport`（直连 `:8001 + :8002`，本机回环池 `trust_env=False` 与外网 LLM 池 `trust_env=True` 物理隔离，每次请求透传 `a2a_timeout_sec`）与 `SnapshotReplayTransport`（读取真实录制快照，单容器即开即用）；单线程 BLAS/CP-SAT + `asyncio.to_thread` 非阻塞求解 + 懒加载按需释放，OCAP 检索采用纯 Python `BM25` + 懒加载 `numpy` 112 维 SVD-LSA（`< 2 MB`，空查询浏览 `list_ocap_docs()` 零 NumPy/零 SVD 快路径、建索后即时释放临时 SVD 矩阵并 `malloc_trim`、按 `evidence_id` 映射同义词桥接、感知 `st_mtime_ns` 自动热刷新并动态扩展知识库关键词域内锚点；仿真场景列表采用轻量元数据投影 `list_sim_scenarios_summary()` 与 `O(1)` `count_sim_scenarios()` 跳过大字段 CSV 反序列化），压测稳态内存 **`31.00 MB`**，ECS 线上五域遍历后 systemd `cgroup MemoryCurrent` 约 `62~66 MB`（进程映射 `VmRSS` 约 `89~94 MB`，`/health` 与 `/api/observability` 双口径透明上报，均远低于 `128 MB` 安全水位与 `256 MB` 容器硬限）。
 
 ---
 
@@ -112,7 +112,7 @@ cd frontend; npm install; npm run build; cd ..
 docker compose up -d --build
 ```
 
-### 4. 运行全部回归测试（385 项）、四维评测与飞轮回放
+### 4. 运行全部回归测试（390 项）、四维评测与飞轮回放
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m scripts.run_all_evals --sync-config
