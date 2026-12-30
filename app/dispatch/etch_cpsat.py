@@ -653,10 +653,12 @@ def solve_etch_schedule(
     norm_quarantined = normalize_chamber_id(quarantined_chamber)
     constraints_in = extra_constraints if isinstance(extra_constraints, dict) else {}
 
-    if constraints_in.get("down_duration_min") is not None:
+    if not norm_quarantined:
+        eff_down_min = 0
+    elif constraints_in.get("down_duration_min") is not None:
         eff_down_min = max(0, int(constraints_in["down_duration_min"]))
     else:
-        eff_down_min = max(0, int(down_duration_min)) if norm_quarantined else 0
+        eff_down_min = max(0, int(down_duration_min))
 
     raw_pm_windows = [pm for pm in (constraints_in.get("pm_windows") or []) if isinstance(pm, dict)]
     pm_windows: list[dict[str, Any]] = []
@@ -692,11 +694,13 @@ def solve_etch_schedule(
             priority_boost_lots.append(lid)
     boost_set = set(priority_boost_lots)
 
-    applied_constraints = {
+    applied_constraints: dict[str, Any] = {
         "pm_windows": pm_windows,
         "temp_banned_chambers": temp_banned_chambers,
         "priority_boost_lots": priority_boost_lots,
     }
+    if norm_quarantined and constraints_in.get("down_duration_min") is not None:
+        applied_constraints["down_duration_min"] = eff_down_min
 
     wip_data = load_wip_data()
     scenarios = wip_data.get("scenarios", {})

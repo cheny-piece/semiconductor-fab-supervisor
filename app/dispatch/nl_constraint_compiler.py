@@ -98,8 +98,8 @@ _BAN_CLAUSE_RE = re.compile(
 )
 _CLAUSE_SPLIT_RE = re.compile(
     r"[；;。！!\n]+"
-    r"|[，,](?=\s*(?:并|并且|同时|但是|但|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|停腔|故障|今晚|不要|别|指派|改派|派给|派到|派往|\bunban\b|\blift\b|\brestore\b|\bcancel\b|\bclear\b|\bpostpone\b|\bdelay\b|\bremove\b))"
-    r"|(?:(?<=[\u4e00-\u9fffA-Za-z0-9])|\s+)(?:并且|并|同时|但是|但|另外|且)\s*(?=(?:把|将|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|指派|改派|派给|派到|派往|派工到|排到|排入|分配到|分配给|加急|提为|提升|设为|升级为|优先))",
+    r"|[，,](?=\s*(?:并|并且|同时|但是|但|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|降级|降回|停腔|故障|今晚|不要|别|指派|改派|派给|派到|派往|\bunban\b|\blift\b|\brestore\b|\bcancel\b|\bclear\b|\bpostpone\b|\bdelay\b|\bremove\b|\bunboost\b|\bdemote\b))"
+    r"|(?:(?<=[\u4e00-\u9fffA-Za-z0-9])|\s+)(?:并且|并|同时|但是|但|另外|且)\s*(?=(?:把|将|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|降级|降回|指派|改派|派给|派到|派往|派工到|排到|排入|分配到|分配给|加急|提为|提升|设为|升级为|优先))",
     re.IGNORECASE,
 )
 _CHAMBER_COMMA_BOUNDARY_RE = re.compile(
@@ -108,25 +108,37 @@ _CHAMBER_COMMA_BOUNDARY_RE = re.compile(
 )
 _COMPLETE_LEFT_CLAUSE_RE = re.compile(
     r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance"
-    r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)"
+    r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产|加急|优先)"
     r"|(?:禁止|禁派|禁排|停派|停排|禁用|封锁|\bban\b|\bdisable\b|\bblock\b).{0,80}(?:派工|排产|使用)?"
-    r"|加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b"
+    r"|加急|提为|提升|设为|改为|升级为|降级|降回|优先|hot\s*lot|super\s*hot|\bboost\b|\bunboost\b|\bdemote\b|\bexpedite\b|\brush\b"
     r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d)",
     re.IGNORECASE,
 )
 _INDEPENDENT_RIGHT_ACTION_RE = re.compile(
     r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance"
-    r"|加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b"
+    r"|加急|提为|提升|设为|改为|升级为|降级|降回|优先|hot\s*lot|super\s*hot|\bboost\b|\bunboost\b|\bdemote\b|\bexpedite\b|\brush\b"
     r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d"
-    r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产)"
+    r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产|加急|优先)"
     r"|\b(?:unban|re-?enable|restore)\b)",
     re.IGNORECASE,
 )
 _UNFINISHED_UNBAN_PREFIX_RE = re.compile(r"(?:解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销)", re.IGNORECASE)
 _UNBAN_OBJECT_RE = re.compile(
-    r"(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产|(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance)",
+    r"(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产|加急|优先|hot\s*lot|super\s*hot|(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance)",
     re.IGNORECASE,
 )
+_PRIORITY_CANCEL_RE = re.compile(
+    r"(?:(?:取消|解除|撤销|移除|去掉|清空|放弃|停止).{0,120}(?:加急|优先|急件|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b)"
+    r"|(?:降级|降回|降为|恢复为|改回|改为|调回|设为).{0,16}(?:普通|常规|\bnormal\b)"
+    r"|\b(?:unboost|demote)\b"
+    r"|\b(?:cancel|remove|clear|drop|revoke|lift)\b.{0,32}\b(?:priority|boost|expedite|rush|hot\s*lot|super\s*hot)\b)",
+    re.IGNORECASE,
+)
+_PRIORITY_BOOST_RE = re.compile(
+    r"(?:加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b)",
+    re.IGNORECASE,
+)
+_NORMAL_PRIORITY_WORD_RE = re.compile(r"(?:普通|常规|\bnormal\b)", re.IGNORECASE)
 _LOT_ID_RE = re.compile(r"(?<![A-Za-z0-9_\-])(LOT-[A-Z0-9\-]+)(?![A-Za-z0-9_\-])", re.IGNORECASE)
 _PM_KEYWORD_RE = re.compile(
     r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance)",
@@ -526,7 +538,7 @@ def _apply_pm_clause(
     reason_label = "定检" if "定检" in clause else "PM保养"
 
     # Branch 1: Explicit Replace / Postpone / Reschedule / Shorten with target time or duration
-    if is_replace and span_kind != "none" and chambers:
+    if (is_replace or is_shorten) and span_kind != "none" and chambers:
         target_set = set(chambers)
         remaining = [w for w in pm_windows if str(w.get("chamber_id") or "").upper() not in target_set]
         existing_by_ch: dict[str, list[dict[str, Any]]] = {}
@@ -558,11 +570,17 @@ def _apply_pm_clause(
                 )
             return True, pm_windows
 
-        # span_kind == "duration": distinguish shift-by-delta ("顺延 2 小时") vs shorten/resize ("缩短到 60 分钟")
+        # span_kind == "duration": distinguish shift-by-delta ("顺延 2 小时"),
+        # shorten-by-delta ("缩短 30 分钟" / "shorten by 30 min"), and target duration ("缩短到 60 分钟").
         dur_min = max(15, spans[0][1])
         is_target_duration = bool(
-            is_shorten
-            or re.search(r"(?:到|至|为|\bto\b)\s*\d", clause, re.IGNORECASE)
+            re.search(r"(?:缩短|压缩|缩减|放宽|调整|改)\s*(?:到|至|为)\s*\d", clause, re.IGNORECASE)
+            or re.search(
+                r"\b(?:shorten|shrink|reduce|relax|set|change|resize)\b.{0,24}\bto\s+\d",
+                clause,
+                re.IGNORECASE,
+            )
+            or (not is_shorten and re.search(r"(?:到|至|为|\bto\b)\s*\d", clause, re.IGNORECASE))
         )
         new_windows_dur: list[dict[str, Any]] = []
         for ch in chambers:
@@ -591,6 +609,26 @@ def _apply_pm_clause(
                     summaries.append(f"已将 {ch} {reason_label}窗口顺延 {dur_min} 分钟至 {disp}")
                 else:
                     summaries.append(f"已将 {ch} {reason_label}窗口顺延至当前 12h 排产班次之后（释放当前产能）")
+            elif is_shorten and not is_target_duration:
+                if not prev_list:
+                    summaries.append(f"腔室 {ch} 当前无 {reason_label}窗口可缩短（保持可用）")
+                    continue
+                shortened_ch: list[dict[str, Any]] = []
+                for old in prev_list:
+                    old_s = int(old.get("start_min", 0))
+                    old_e = int(old.get("end_min", old_s + 60))
+                    new_e = max(old_s + 15, old_e - dur_min)
+                    shortened_ch.append(
+                        {
+                            "chamber_id": ch,
+                            "start_min": old_s,
+                            "end_min": min(old_e, new_e),
+                            "reason": str(old.get("reason") or reason_label),
+                        }
+                    )
+                new_windows_dur.extend(shortened_ch)
+                disp = ", ".join(f"[{w['start_min']}m~{w['end_min']}m]" for w in shortened_ch)
+                summaries.append(f"已将 {ch} {reason_label}窗口缩短 {dur_min} 分钟至 {disp}")
             else:
                 if prev_list:
                     resized_ch: list[dict[str, Any]] = []
@@ -803,18 +841,40 @@ def compile_nl_dispatch_constraint(
                 summaries.append(f"临时禁止向腔室 {', '.join(ban_chs)} 派工")
                 clause_matched = True
 
-        # Slot C: Boost Lot Priority (Hot / SuperHot)
-        if re.search(
-            r"(?:加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b)",
-            clause,
-            re.IGNORECASE,
-        ):
+        # Slot C: Cancel/Demote Priority Boost OR Boost Lot Priority (Hot / SuperHot)
+        priority_handled = False
+        if _PRIORITY_CANCEL_RE.search(clause):
+            lot_ids = [m.group(1).upper() for m in _LOT_ID_RE.finditer(clause)]
+            if lot_ids:
+                removed_lots: list[str] = []
+                for lid in lot_ids:
+                    if lid in priority_boosts:
+                        priority_boosts.remove(lid)
+                        removed_lots.append(lid)
+                if removed_lots:
+                    summaries.append(f"取消批次 {', '.join(removed_lots)} 的紧急加急提权（恢复默认优先级）")
+                else:
+                    summaries.append(f"批次 {', '.join(lot_ids)} 当前无临时加急提权（保持默认优先级）")
+                priority_handled = True
+                clause_matched = True
+            elif _ALL_CHAMBERS_SCOPE_RE.search(clause) or re.search(r"(?:所有批次|全部批次|所有加急|全部加急)", clause):
+                if priority_boosts:
+                    cleared_lots = list(priority_boosts)
+                    priority_boosts.clear()
+                    summaries.append(f"取消全部批次（{', '.join(cleared_lots)}）的紧急加急提权")
+                else:
+                    summaries.append("当前无临时加急提权批次（保持默认优先级）")
+                priority_handled = True
+                clause_matched = True
+
+        if not priority_handled and _PRIORITY_BOOST_RE.search(clause) and not _NORMAL_PRIORITY_WORD_RE.search(clause):
             lot_ids = [m.group(1).upper() for m in _LOT_ID_RE.finditer(clause)]
             if lot_ids:
                 for lid in lot_ids:
                     if lid not in priority_boosts:
                         priority_boosts.append(lid)
                 summaries.append(f"将批次 {', '.join(lot_ids)} 提升为紧急加急（Hot/SuperHot）优先级")
+                clause_matched = True
 
         # Slot D: Modify Quarantine / Down Repair Duration (e.g., "停腔检修延长到 8 小时")
         if re.search(

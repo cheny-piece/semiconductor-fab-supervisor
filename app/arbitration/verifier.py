@@ -41,6 +41,39 @@ _USER_FACING_ENUM_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 
+_DEFECT_PATTERN_ZH_MAP: Dict[str, str] = {
+    "none": "正常无缺陷",
+    "unknown": "未识别（服务降级）",
+    "edge-ring": "Edge-Ring (边缘环状)",
+    "edge-loc": "Edge-Loc (边缘局部)",
+    "scratch": "Scratch (机械划伤)",
+    "center": "Center (中心圆斑)",
+    "donut": "Donut (环形圆斑)",
+    "loc": "Loc (局部聚集)",
+    "random": "Random (随机散点)",
+    "near-full": "Near-full (整片失效)",
+    "edge-ring+scratch": "Edge-Ring + Scratch (复合双源)",
+}
+
+
+def format_defect_pattern_zh(pattern: Optional[str]) -> str:
+    """Format WM-811K / composite defect pattern into bilingual plain Chinese matching frontend labels.js."""
+    key = str(pattern or "").strip()
+    if not key:
+        return _DEFECT_PATTERN_ZH_MAP["unknown"]
+    direct = _DEFECT_PATTERN_ZH_MAP.get(key.lower())
+    if direct:
+        return direct
+    if "+" in key:
+        parts = [p.strip() for p in key.split("+") if p.strip()]
+        compact = "+".join(parts).lower()
+        if compact in _DEFECT_PATTERN_ZH_MAP:
+            return _DEFECT_PATTERN_ZH_MAP[compact]
+        if parts:
+            return " + ".join(_DEFECT_PATTERN_ZH_MAP.get(p.lower(), p) for p in parts)
+    return key
+
+
 def sanitize_user_facing_summary(text: Optional[str]) -> str:
     """Replace internal arbitration/workflow enum tokens with plain Chinese while keeping grounded evidence IDs intact."""
     if not text:
@@ -252,6 +285,7 @@ def build_deterministic_executive_summary(
     """Zero-latency, zero-hallucination Chinese engineering arbitration summary."""
     status = str(decision.get("status") or "")
     c_joint = float(decision.get("joint_confidence") or 0.0)
+    pattern_disp = format_defect_pattern_zh(defect_pattern)
     cite_tag = f"（证据链：{', '.join(cited_ids[:5])}）" if cited_ids else ""
 
     pitfall_suffix = ""
@@ -278,21 +312,21 @@ def build_deterministic_executive_summary(
         fdc_deg = bool(decision.get("fdc_degraded"))
         if yms_deg and fdc_deg:
             return _finalize(
-                f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 YMS 良率诊断与 FDC 物理探针服务均不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
+                f"批次 {lot_id}（缺陷特征：{pattern_disp}）会诊期间下游 YMS 良率诊断与 FDC 物理探针服务均不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
                 f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
             )
         if yms_deg:
             return _finalize(
-                f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 YMS 良率诊断服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
+                f"批次 {lot_id}（缺陷特征：{pattern_disp}）会诊期间下游 YMS 良率诊断服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
                 f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
             )
         if fdc_deg:
             return _finalize(
-                f"批次 {lot_id}（缺陷特征：{defect_pattern}）会诊期间下游 FDC 物理探针服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
+                f"批次 {lot_id}（缺陷特征：{pattern_disp}）会诊期间下游 FDC 物理探针服务不可达，联合后验置信度封顶为 {c_joint:.2f}（< 0.65）。"
                 f"触发韧性安全降级：严禁盲目自动停腔，仅建议对关联在制批次执行预防性抽检 Hold 并升级人工专家委员会{cite_tag}{pitfall_suffix}。"
             )
         return _finalize(
-            f"批次 {lot_id}（缺陷特征：{defect_pattern}）跨源核查后最高联合置信度仅为 {c_joint:.2f}（低于 0.65 裁决门槛）。"
+            f"批次 {lot_id}（缺陷特征：{pattern_disp}）跨源核查后最高联合置信度仅为 {c_joint:.2f}（低于 0.65 裁决门槛）。"
             f"系统执行诚实弃权：拒绝强行指认唯一根因或自动停腔，已转交人工专家会诊并建议预防性抽检{cite_tag}{pitfall_suffix}。"
         )
 
@@ -307,7 +341,7 @@ def build_deterministic_executive_summary(
     degraded_chambers = [str(c) for c in (decision.get("degraded_chambers") or []) if str(c).strip()]
     deg_label = "、".join(degraded_chambers) if degraded_chambers else "竞争刻蚀腔室"
 
-    parts: List[str] = [f"批次 {lot_id}（图案：{defect_pattern}）跨 Agent 物理加权仲裁完成（C_joint={c_joint:.2f}）："]
+    parts: List[str] = [f"批次 {lot_id}（图案：{pattern_disp}）跨 Agent 物理加权仲裁完成（C_joint={c_joint:.2f}）："]
     if conflict_type == "CONFLICT_A_CONFOUNDER" and falsified:
         f0 = falsified[0]
         parts.append(
