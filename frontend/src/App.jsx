@@ -1387,6 +1387,14 @@ export default function App() {
         null;
       const rescuedIncrement =
         nextStatus === "approved" ? Number(schedule?.kpis?.q_time_rescued_wafers ?? 0) : 0;
+      const holdLotsIncrement =
+        nextStatus === "approved"
+          ? Number(blastRadius?.affected_lot_count ?? (blastRadius?.hold_lots || []).length ?? 0)
+          : 0;
+      const holdWafersIncrement =
+        nextStatus === "approved"
+          ? Number(blastRadius?.affected_wafer_count ?? holdLotsIncrement * 25)
+          : 0;
 
       setVersion(nextVer);
       setHitlStatus(nextStatus);
@@ -1410,6 +1418,7 @@ export default function App() {
         if (rid !== targetIncId) return row;
         return {
           ...row,
+          status: nextStatus,
           hitl_status: nextStatus,
           version: nextVer,
           committed_order_id: committedOrderId ?? row.committed_order_id,
@@ -1442,8 +1451,20 @@ export default function App() {
             nextStatus === "rejected"
               ? Number(prev.rejected_count ?? 0) + 1
               : Number(prev.rejected_count ?? 0),
+          approved_hold_lots:
+            Number(prev.approved_hold_lots ?? 0) + holdLotsIncrement,
+          approved_hold_wafers:
+            Number(prev.approved_hold_wafers ?? 0) + holdWafersIncrement,
           approved_rescued_wafers:
             Number(prev.approved_rescued_wafers ?? 0) + rescuedIncrement,
+          verified_cases_count:
+            body.case_memory_id
+              ? Number(prev.verified_cases_count ?? 0) + 1
+              : Number(prev.verified_cases_count ?? 0),
+          pitfall_cases_count:
+            body.pitfall_id
+              ? Number(prev.pitfall_cases_count ?? 0) + 1
+              : Number(prev.pitfall_cases_count ?? 0),
         };
       });
 

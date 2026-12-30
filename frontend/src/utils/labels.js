@@ -124,9 +124,33 @@ export function formatRejectCategoryLabel(category, fallback = "历史驳回") {
   return REJECT_CATEGORY_LABELS[key] || REJECT_CATEGORY_LABELS[norm] || fallback || key;
 }
 
+const DEFECT_PATTERN_LABELS_LOWER = Object.fromEntries(
+  Object.entries(DEFECT_PATTERN_LABELS).map(([k, v]) => [k.toLowerCase(), v])
+);
+
 export function formatDefectPatternLabel(pattern) {
   const key = String(pattern || "none").trim();
-  return DEFECT_PATTERN_LABELS[key] || DEFECT_PATTERN_LABELS[key.toLowerCase()] || key;
+  if (!key) return DEFECT_PATTERN_LABELS.none;
+  const direct = DEFECT_PATTERN_LABELS[key] || DEFECT_PATTERN_LABELS_LOWER[key.toLowerCase()];
+  if (direct) return direct;
+  if (key.includes("+")) {
+    const compactNorm = key
+      .split("+")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join("+")
+      .toLowerCase();
+    if (DEFECT_PATTERN_LABELS_LOWER[compactNorm]) {
+      return DEFECT_PATTERN_LABELS_LOWER[compactNorm];
+    }
+    const parts = key
+      .split("+")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => DEFECT_PATTERN_LABELS[part] || DEFECT_PATTERN_LABELS_LOWER[part.toLowerCase()] || part);
+    if (parts.length > 0) return parts.join(" + ");
+  }
+  return key;
 }
 
 export function formatA2AMeshStatusSummary(agentCards = []) {

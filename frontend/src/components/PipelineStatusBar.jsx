@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { centerChildInHorizontalRail } from "../utils/railFocus.js";
 import {
   AUTH_KEYS_CHANGED_EVENT,
   getPortalUrl,
@@ -81,6 +82,10 @@ export default function PipelineStatusBar({
   const [approverKeyVal, setApproverKeyVal] = useState(() => readApproverApiKey());
   const [adminKeyVal, setAdminKeyVal] = useState(() => readAdminApiKey());
   const glossaryRef = useRef(null);
+  const navRailRef = useRef(null);
+  const navButtonRefs = useRef({});
+  const causalRailRef = useRef(null);
+  const stageButtonRefs = useRef({});
 
   const approverKeyRequired = Boolean(authMode?.approver_key_required);
   const adminKeyRequired = Boolean(authMode?.admin_key_required);
@@ -128,6 +133,32 @@ export default function PipelineStatusBar({
       document.removeEventListener("mousedown", onPointerDown);
     };
   }, [glossaryOpen, authKeyOpen]);
+
+  // Keep active nav tab and active causal rail stage visible on 390px/narrow viewports
+  useEffect(() => {
+    const syncHorizontalRails = () => {
+      centerChildInHorizontalRail(navRailRef.current, navButtonRefs.current[activeTab]);
+      if (activeTab === "workbench") {
+        centerChildInHorizontalRail(causalRailRef.current, stageButtonRefs.current[activeStage]);
+      }
+    };
+    syncHorizontalRails();
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(syncHorizontalRails)
+        : null;
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", syncHorizontalRails);
+    }
+    return () => {
+      if (rafId != null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", syncHorizontalRails);
+      }
+    };
+  }, [activeTab, activeStage]);
 
   const {
     hasConflict = false,
@@ -424,6 +455,7 @@ export default function PipelineStatusBar({
 
         {/* Unified 5-Domain Primary SPA Navigation (Zero Page Reload; centered on xl+ to prevent horizontal shift across tabs; horizontal touch rail on 390px) */}
         <nav
+          ref={navRailRef}
           aria-label="Fab AI 统一平台主导航"
           className="order-3 sm:order-none w-full sm:w-auto xl:justify-self-center flex items-center rounded-lg p-1 sm:p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-1 sm:gap-0.5 overflow-x-auto max-w-full"
         >
@@ -433,6 +465,9 @@ export default function PipelineStatusBar({
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  navButtonRefs.current[item.id] = el;
+                }}
                 type="button"
                 aria-current={isActive ? "page" : undefined}
                 onClick={() => onTabChange(item.id)}
@@ -700,10 +735,16 @@ export default function PipelineStatusBar({
           aria-label="3 步活体因果主轴"
           className="px-3 sm:px-4 py-1.5 bg-slate-50/90 dark:bg-slate-950/70"
         >
-          <div className="flex items-stretch gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
+          <div
+            ref={causalRailRef}
+            className="flex items-stretch gap-1.5 overflow-x-auto pb-0.5 sm:pb-0"
+          >
             {causalSteps.map((step, idx) => (
               <React.Fragment key={step.id}>
                 <button
+                  ref={(el) => {
+                    stageButtonRefs.current[step.stageTarget] = el;
+                  }}
                   type="button"
                   disabled={step.disabled}
                   onClick={() => onStageSelect?.(step.stageTarget)}
@@ -767,6 +808,9 @@ export default function PipelineStatusBar({
             <div className="hidden md:block w-px bg-slate-200 dark:bg-slate-800 my-0.5 shrink-0" />
 
             <button
+              ref={(el) => {
+                stageButtonRefs.current.ledger = el;
+              }}
               type="button"
               aria-pressed={activeStage === "ledger"}
               onClick={() =>

@@ -29,6 +29,7 @@ import {
 } from "../utils/apiBase.js";
 import { readHttpError } from "../utils/httpError.js";
 import {
+  formatDefectPatternLabel,
   formatOcapActionLabel,
   formatRejectCategoryLabel,
   formatSubsystemLabel,
@@ -48,9 +49,14 @@ const FDC_QUICK_TAGS = ["Pressure", "Vat Valve", "RF Match", "He Press", "OES �
 
 const YMS_STATUS_ZH = {
   pending_review: "待人工复核",
+  pending: "待人工复核",
+  awaiting_hitl: "待人工复核",
+  resolved: "已完成归因",
   confirmed: "已确认并沉淀",
+  approved: "已确认并沉淀",
   rejected: "已驳回标注",
   fast_pass: "0-Token 已放行",
+  fast_pass_normal: "0-Token 已放行",
 };
 
 function cleanMdText(raw) {
@@ -855,7 +861,9 @@ export default function UnifiedKnowledgeCenter({
                   {supCases.verified_cases.slice(0, 10).map((c) => (
                     <div key={c.case_memory_id} className="p-2.5 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-500/30 text-xs space-y-1">
                       <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="font-bold text-emerald-800 dark:text-emerald-300">{c.scenario_id} · {c.defect_pattern}</span>
+                        <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                          {c.scenario_id} · {formatDefectPatternLabel(c.defect_pattern)}
+                        </span>
                         <span className="text-slate-500">{c.case_memory_id}</span>
                       </div>
                       <p className="text-slate-700 dark:text-slate-300 line-clamp-2">{c.executive_summary}</p>
@@ -1029,7 +1037,7 @@ export default function UnifiedKnowledgeCenter({
                     <div key={c.case_id} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {c.defect_pattern} · {c.root_tool || "未知机台"} <span className="font-mono text-[10px] text-indigo-600">{c.case_id}</span>
+                          {formatDefectPatternLabel(c.defect_pattern)} · {c.root_tool || "未知机台"} <span className="font-mono text-[10px] text-indigo-600">{c.case_id}</span>
                         </div>
                         <p className="text-slate-600 dark:text-slate-400 line-clamp-2 mt-0.5">{c.summary}</p>
                       </div>
@@ -1086,10 +1094,10 @@ export default function UnifiedKnowledgeCenter({
                   <div key={a.analysis_id} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">
-                        {a.wafer_id} · {a.final_pattern}
+                        {a.wafer_id} · {formatDefectPatternLabel(a.final_pattern)}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {a.lot_id} · 良率 {a.yield_pct}% · {YMS_STATUS_ZH[a.status] || a.status}
+                        {a.lot_id} · 良率 {a.yield_pct}% · {YMS_STATUS_ZH[a.status] || "待复核"}
                       </div>
                     </div>
                     <button
