@@ -332,6 +332,7 @@ export default function FdcWorkbenchView({
   // Sync inbound global context waferId whenever Supervisor/YMS updates focus or sandbox resets
   useEffect(() => {
     if (activeContext?.syncSource === "fdc") return;
+    if (activeContext?.syncSource === "jump_yms") return;
     const isSimReset = activeContext?.syncSource === "sim_reset";
     const ctxW = String(activeContext?.fdcWaferId || "").trim();
     if (!ctxW && !isSimReset) return;

@@ -1273,43 +1273,83 @@ def _compute_benchmark_levels_status(parsed: Dict[str, Any]) -> Dict[str, bool]:
     return {"L1": l1_ok, "L2": l2_ok, "L3": l3_ok, "L4": l4_ok}
 
 
+def _parse_benchmark_candidate(
+    path: Path,
+    label: str,
+) -> Optional[tuple[Dict[str, Any], str, Dict[str, Any], tuple[str, int, float]]]:
+    if not path.is_file():
+        return None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict) or not parsed:
+            return None
+        mtime_ts = float(path.stat().st_mtime)
+        file_mtime = datetime.fromtimestamp(mtime_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        levels_passed = _compute_benchmark_levels_status(parsed)
+        passed_count = sum(1 for ok in levels_passed.values() if ok)
+        gen_raw = str(parsed.get("generated_at") or parsed.get("timestamp") or "").strip()
+        generated_at = gen_raw or file_mtime[:10]
+        date_key = (
+            gen_raw[:10]
+            if len(gen_raw) >= 10 and gen_raw[4:5] == "-" and gen_raw[7:8] == "-"
+            else file_mtime[:10]
+        )
+        has_profile = 1 if str(parsed.get("eval_profile") or "").strip() else 0
+        meta = {
+            "source": label,
+            "generated_at": generated_at,
+            "file_updated_at": file_mtime,
+            "levels_passed": levels_passed,
+            "passed_count": passed_count,
+            "total_levels": len(levels_passed),
+            "all_passed": passed_count == len(levels_passed),
+        }
+        return parsed, label, meta, (date_key, has_profile, mtime_ts)
+    except Exception:
+        return None
+
+
 def _load_benchmark_summary(
     primary_path: Path,
+    *,
+    fallback_path: Optional[Path] = None,
+    prefer_primary_override: Optional[bool] = None,
 ) -> tuple[Optional[Dict[str, Any]], Optional[str], Optional[Dict[str, Any]]]:
-    """Load L1~L4 benchmark summary from logs/ first, falling back to tracked config/ snapshot."""
-    fallback_path = BASE_DIR / "config" / "benchmark_summary.json"
-    candidates = [
-        (primary_path, "logs/benchmark_summary.json"),
-        (fallback_path, "config/benchmark_summary.json"),
-    ]
-    seen: set[Path] = set()
-    for path, label in candidates:
-        resolved = path.resolve()
-        if resolved in seen or not path.is_file():
-            continue
-        seen.add(resolved)
-        try:
-            parsed = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict) and parsed:
-                file_mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ"
-                )
-                levels_passed = _compute_benchmark_levels_status(parsed)
-                passed_count = sum(1 for ok in levels_passed.values() if ok)
-                meta = {
-                    "source": label,
-                    "generated_at": str(parsed.get("generated_at") or parsed.get("timestamp") or "").strip()
-                    or file_mtime[:10],
-                    "file_updated_at": file_mtime,
-                    "levels_passed": levels_passed,
-                    "passed_count": passed_count,
-                    "total_levels": len(levels_passed),
-                    "all_passed": passed_count == len(levels_passed),
-                }
-                return parsed, label, meta
-        except Exception:
-            continue
-    return None, None, None
+    """Load L1~L4 benchmark summary, preferring the fresher snapshot between logs/ and tracked config/."""
+    resolved_fallback = (fallback_path or (BASE_DIR / "config" / "benchmark_summary.json")).resolve()
+    resolved_primary = primary_path.resolve()
+    default_primary = (BASE_DIR / "logs" / "benchmark_summary.json").resolve()
+    is_custom_primary = (
+        bool(prefer_primary_override)
+        if prefer_primary_override is not None
+        else (resolved_primary != default_primary)
+    )
+
+    primary_cand = _parse_benchmark_candidate(primary_path, "logs/benchmark_summary.json")
+    if is_custom_primary and primary_cand is not None:
+        return primary_cand[0], primary_cand[1], primary_cand[2]
+
+    fallback_cand = (
+        None
+        if resolved_fallback == resolved_primary
+        else _parse_benchmark_candidate(resolved_fallback, "config/benchmark_summary.json")
+    )
+
+    if primary_cand is None and fallback_cand is None:
+        return None, None, None
+    if primary_cand is None:
+        assert fallback_cand is not None
+        return fallback_cand[0], fallback_cand[1], fallback_cand[2]
+    if fallback_cand is None:
+        return primary_cand[0], primary_cand[1], primary_cand[2]
+
+    p_date, p_prof, p_mtime = primary_cand[3]
+    f_date, f_prof, f_mtime = fallback_cand[3]
+    if (f_date > p_date) or (f_date == p_date and f_prof > p_prof) or (
+        f_date == p_date and f_prof == p_prof and f_mtime > p_mtime
+    ):
+        return fallback_cand[0], fallback_cand[1], fallback_cand[2]
+    return primary_cand[0], primary_cand[1], primary_cand[2]
 
 
 async def _run_isolated_flywheel_self_check(actor_role: str = "approver") -> Dict[str, Any]:

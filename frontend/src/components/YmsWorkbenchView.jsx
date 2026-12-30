@@ -26,6 +26,7 @@ import { parseWaferCsvLocal } from "../utils/waferCsv.js";
 import { InlineBoldText } from "../utils/formatText.jsx";
 import { extractReplayFromTrace, extractWaferMapFromTrace } from "../utils/traceReplay.js";
 import { readHttpError } from "../utils/httpError.js";
+import { formatDefectPatternLabel } from "../utils/labels.js";
 
 const ROUTE_BADGE = {
   onnx_fast_pass: {
@@ -441,6 +442,7 @@ export default function YmsWorkbenchView({
 
     if (!initialized || !lots.length || replayAnalysisId) return;
     if (activeContext?.syncSource === "yms") return;
+    if (activeContext?.syncSource === "jump_fdc") return;
     const ctxLot = String(activeContext?.lotId || "").trim();
     const ctxWafer = String(activeContext?.waferId || "").trim();
     if (!ctxLot && !ctxWafer) return;
@@ -1053,7 +1055,7 @@ export default function YmsWorkbenchView({
       tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
       stepTag: "第 3 步 · 复核沉淀或送总控",
       stepTagCls: "bg-emerald-600 text-white",
-      text: `已锁定「${report.defect_pattern}」${topChamberKey ? `，首要嫌疑腔室 ${topChamberKey}` : ""}。下一步：核对核心结论后在底部 ③「确认并沉淀案例」，或直接送入总控仲裁排程。`,
+      text: `已锁定「${formatDefectPatternLabel(report.defect_pattern)}」${topChamberKey ? `，首要嫌疑腔室 ${topChamberKey}` : ""}。下一步：核对核心结论后在底部 ③「确认并沉淀案例」，或直接送入总控仲裁排程。`,
       ctaLabel: "定位复核区 ↓",
       ctaCls: "bg-emerald-600 hover:bg-emerald-500 text-white",
       ctaAction: "spotlight_review",
@@ -1125,7 +1127,7 @@ export default function YmsWorkbenchView({
                 patLower === "hidden";
               const patternDisplay = isBlindSimWafer
                 ? "待识别（盲测封口）"
-                : `${patRaw || "待识别"}${w.is_composite ? " [复合]" : ""}`;
+                : `${patRaw ? formatDefectPatternLabel(patRaw) : "待识别"}${w.is_composite ? " [复合]" : ""}`;
               return (
                 <option key={w.wafer_id} value={w.wafer_id}>
                   {w.wafer_id} · {w.yield_pct}% · {patternDisplay}
@@ -1296,12 +1298,21 @@ export default function YmsWorkbenchView({
             </div>
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-sm">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">ONNX Top-1</div>
-              <div
-                title={classifyData ? `${classifyData.top1_label} (${(classifyData.top1_prob * 100).toFixed(1)}%)` : undefined}
-                className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 truncate"
-              >
-                {classifyData ? `${classifyData.top1_label} (${(classifyData.top1_prob * 100).toFixed(1)}%)` : "--"}
-              </div>
+              {classifyData ? (
+                <div
+                  title={`${formatDefectPatternLabel(classifyData.top1_label)} (${(classifyData.top1_prob * 100).toFixed(1)}%)`}
+                  className="mt-0.5"
+                >
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight break-words">
+                    {formatDefectPatternLabel(classifyData.top1_label)}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                    {(classifyData.top1_prob * 100).toFixed(1)}%
+                  </div>
+                </div>
+              ) : (
+                <div className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1">--</div>
+              )}
             </div>
           </div>
 
@@ -1386,7 +1397,7 @@ export default function YmsWorkbenchView({
                 >
                   {showOnnxDetail ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                   <Activity className="w-3.5 h-3.5 text-sky-500" />
-                  ONNX 9 类概率分布明细（Top-1: {classifyData.top1_label} {(classifyData.top1_prob * 100).toFixed(1)}%）
+                  ONNX 9 类概率分布明细（Top-1: {formatDefectPatternLabel(classifyData.top1_label)} {(classifyData.top1_prob * 100).toFixed(1)}%）
                 </button>
                 {showOnnxDetail && (
                   <button
@@ -1402,7 +1413,12 @@ export default function YmsWorkbenchView({
                 <div className="space-y-1.5 mt-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
                   {(showAllOnnx ? onnxEntries : onnxEntries.slice(0, 5)).map(([cls, prob]) => (
                     <div key={cls} className="flex items-center gap-2 text-xs">
-                      <span className="w-20 text-slate-700 dark:text-slate-300 truncate font-medium">{cls}</span>
+                      <span
+                        title={formatDefectPatternLabel(cls)}
+                        className="w-36 sm:w-40 text-slate-700 dark:text-slate-300 truncate font-medium"
+                      >
+                        {formatDefectPatternLabel(cls)}
+                      </span>
                       <div className="flex-1 bg-slate-200 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
                         <div className="bg-indigo-500 h-2 rounded-full" style={{ width: `${Math.max(2, prob * 100)}%` }} />
                       </div>
@@ -1482,7 +1498,7 @@ export default function YmsWorkbenchView({
                       {SEVERITY_ZH[report.severity] || report.severity?.toUpperCase()}
                     </span>
                     <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {report.defect_pattern}
+                      {formatDefectPatternLabel(report.defect_pattern)}
                       {report.is_composite ? "（复合缺陷）" : ""}
                     </span>
                     {routeInfo && (
