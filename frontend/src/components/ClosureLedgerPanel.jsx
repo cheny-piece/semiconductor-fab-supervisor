@@ -28,7 +28,16 @@ const LEDGER_FILTER_TABS = [
   { id: "rejected", label: "已驳回避坑" },
   { id: "fast_pass_normal", label: "0-Token 放行" },
   { id: "escalated_human_council", label: "人工会诊" },
+  { id: "sim", label: "实测注入" },
 ];
+
+function isSimulatedRow(inc) {
+  return Boolean(
+    inc?.is_simulated ||
+      inc?.sandbox_isolated ||
+      String(inc?.scenario_id || "").trim().toUpperCase().startsWith("SIM-")
+  );
+}
 
 const CONFLICT_LABELS = {
   CONFLICT_A_CONFOUNDER: "冲突A · 混杂证伪",
@@ -165,8 +174,9 @@ export default function ClosureLedgerPanel({
 
   const rows = useMemo(() => {
     if (Array.isArray(filteredIncidents)) return filteredIncidents;
-    return Array.isArray(incidents) ? incidents : [];
-  }, [filteredIncidents, incidents]);
+    const base = Array.isArray(incidents) ? incidents : [];
+    return historyFilter === "sim" ? base : base.filter((inc) => !isSimulatedRow(inc));
+  }, [filteredIncidents, incidents, historyFilter]);
 
   const stats = useMemo(() => {
     if (ledgerSummary && typeof ledgerSummary === "object") {
@@ -182,7 +192,7 @@ export default function ClosureLedgerPanel({
         pitfallCases: Number(ledgerSummary.pitfall_cases_count ?? 0),
       };
     }
-    const list = Array.isArray(incidents) ? incidents : [];
+    const list = (Array.isArray(incidents) ? incidents : []).filter((inc) => !isSimulatedRow(inc));
     let approved = 0;
     let pending = 0;
     let rejected = 0;
@@ -729,7 +739,7 @@ export default function ClosureLedgerPanel({
                             </div>
                           ) : rawSt === "rejected" ? (
                             <div className="text-[10px] text-rose-700 dark:text-rose-400">
-                              已写入避坑飞轮库
+                              {isSim ? "仿真沙箱隔离归档" : "已写入避坑飞轮库"}
                             </div>
                           ) : (
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">

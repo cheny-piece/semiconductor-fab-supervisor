@@ -42,7 +42,7 @@ def test_round47_happy_path_four_surface_production_closure() -> None:
     sidebar = _read_frontend("components/IncidentSidebar.jsx")
 
     # Surface 1: Top Causal Rail full-chain completion badges & MES order ID
-    assert 'title: isApproved ? "已签发闭环" : isRejected ? "已驳回入避坑库" : "止损方案与签批"' in top_rail
+    assert '"已签发闭环"' in top_rail and '"已驳回入避坑库"' in top_rail and '"已驳回·沙箱隔离"' in top_rail
     assert 'completedBadge: isApproved ? "已落地" : isRejected ? "已归档" : ""' in top_rail
     assert "单号 ${committedOrderId} · 扣留 ${affectedLots} 批" in top_rail
     assert "已下发 MES" in top_rail

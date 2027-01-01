@@ -120,6 +120,14 @@ function normalizeHistoricalEvents(rec) {
   return synth;
 }
 
+function isSimulatedIncident(inc) {
+  return Boolean(
+    inc?.is_simulated ||
+      inc?.sandbox_isolated ||
+      String(inc?.scenario_id || "").trim().toUpperCase().startsWith("SIM-")
+  );
+}
+
 function isIncidentPendingHitl(inc) {
   const st = String(inc?.status || "").toLowerCase();
   const hitl = String(inc?.hitl_status || "").toLowerCase();
@@ -321,8 +329,11 @@ export default function App() {
       const qs = new URLSearchParams({ summary: "true", limit: "30" });
       if (f === "sim") {
         qs.set("is_simulated", "true");
-      } else if (f !== "all") {
-        qs.set("status", f);
+      } else {
+        qs.set("is_simulated", "false");
+        if (f !== "all") {
+          qs.set("status", f);
+        }
       }
       if (q) {
         qs.set("q", q);
@@ -401,7 +412,7 @@ export default function App() {
         fetch(apiUrl("/health"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/.well-known/agent.json"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl(`/api/supervisor/mesh${meshQuery}`), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(apiUrl("/api/supervisor/incidents?summary=true&limit=20"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(apiUrl("/api/supervisor/incidents?summary=true&is_simulated=false&limit=20"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch(apiUrl("/api/observability"), fetchOpts).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
       if (telemetrySeqRef.current !== seq || ctrl.signal.aborted) return [];
@@ -1708,7 +1719,12 @@ export default function App() {
     return (
       list.find((inc) => {
         const id = inc?.incident_id || inc?.id || "";
-        return Boolean(id) && id !== incidentId && isIncidentPendingHitl(inc);
+        return (
+          Boolean(id) &&
+          id !== incidentId &&
+          !isSimulatedIncident(inc) &&
+          isIncidentPendingHitl(inc)
+        );
       }) || null
     );
   }, [incidents, incidentId]);
@@ -1720,7 +1736,9 @@ export default function App() {
     if (ledgerSummary && ledgerSummary.awaiting_hitl_count != null) {
       return Math.max(0, Number(ledgerSummary.awaiting_hitl_count));
     }
-    return (Array.isArray(incidents) ? incidents : []).filter(isIncidentPendingHitl).length;
+    return (Array.isArray(incidents) ? incidents : []).filter(
+      (inc) => !isSimulatedIncident(inc) && isIncidentPendingHitl(inc)
+    ).length;
   }, [ledgerSummary, incidents]);
 
   const hasNextPending = Boolean(nextPendingIncidentId || pendingRemainingCount > 0);
@@ -1734,13 +1752,18 @@ export default function App() {
         return;
       }
       if (pendingRemainingCount > 0) {
-        if (isAwaitingHitl && pendingRemainingCount === 1) {
+        const isCurrentSimulated =
+          Boolean(approvalReceipt?.sandbox_isolated) ||
+          String(activeIncidentScenarioId || "").trim().toUpperCase().startsWith("SIM-");
+        if (isAwaitingHitl && !isCurrentSimulated && pendingRemainingCount === 1) {
           setWorkbenchStage("verdict");
           return;
         }
         try {
           const resp = await fetch(
-            apiUrl("/api/supervisor/incidents?summary=true&status=awaiting_hitl&limit=5")
+            apiUrl(
+              "/api/supervisor/incidents?summary=true&status=awaiting_hitl&is_simulated=false&limit=5"
+            )
           );
           if (resp.ok) {
             const data = await resp.json();

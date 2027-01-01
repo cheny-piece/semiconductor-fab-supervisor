@@ -392,7 +392,13 @@ export default function PipelineStatusBar({
     {
       id: "action",
       num: "③",
-      title: isApproved ? "已签发闭环" : isRejected ? "已驳回入避坑库" : "止损方案与签批",
+      title: isApproved
+        ? "已签发闭环"
+        : isRejected
+        ? isSandboxRejected
+          ? "已驳回·沙箱隔离"
+          : "已驳回入避坑库"
+        : "止损方案与签批",
       stageTarget: "action",
       completed: isClosed,
       completedBadge: isApproved ? "已落地" : isRejected ? "已归档" : "",

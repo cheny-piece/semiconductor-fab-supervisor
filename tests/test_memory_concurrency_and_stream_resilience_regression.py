@@ -229,5 +229,5 @@ def test_stream_emits_structured_error_event_and_cleans_context_on_unexpected_ex
 
 def test_frontend_app_uses_summary_incidents_endpoint_and_handles_sse_error() -> None:
     app_src = (REPO_ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
-    assert "/api/supervisor/incidents?summary=true&limit=20" in app_src
+    assert "/api/supervisor/incidents?summary=true&is_simulated=false&limit=20" in app_src
     assert 'evType === "error"' in app_src

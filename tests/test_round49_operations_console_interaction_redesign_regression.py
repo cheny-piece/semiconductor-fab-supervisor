@@ -120,7 +120,7 @@ def test_round49_boundary_empty_queue_fallback_and_drawer_autoclose() -> None:
 
     # App.jsx real-queue fallback fetch + re-entrancy ref guard
     assert "nextPendingBusyRef" in app_jsx
-    assert "/api/supervisor/incidents?summary=true&status=awaiting_hitl&limit=5" in app_jsx
+    assert "/api/supervisor/incidents?summary=true&status=awaiting_hitl&is_simulated=false&limit=5" in app_jsx
 
     # Sidebar opens drawer on newTriageRequestTick and closes when streaming begins
     assert "newTriageRequestTick" in sidebar
@@ -187,7 +187,7 @@ def test_round49_negative_no_scenario_code_jargon_and_preserved_guards() -> None
                 )
 
     # 4. Round 46, Round 35, and App query guards preserved
-    assert '"/api/supervisor/incidents?summary=true&limit=20"' in app_jsx
+    assert '"/api/supervisor/incidents?summary=true&is_simulated=false&limit=20"' in app_jsx
     assert "window.innerWidth < 1024" in app_jsx
     assert 'window.matchMedia("(max-width: 1023px)")' in app_jsx
     assert "setSidebarCollapsed(Boolean(e.matches))" in app_jsx

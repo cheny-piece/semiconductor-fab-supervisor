@@ -1976,7 +1976,11 @@ export default function ArbitrationSwimlane({
                     approvalReceipt?.committed_order?.audit_id ||
                     (incidentId ? `ORD-${incidentId}` : "ORD-LOCKED");
                   const stage2CaseId = approvalReceipt?.case_memory_id || "";
-                  const stage2PitfallId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+                  const isStage2SandboxIsolated = Boolean(approvalReceipt?.sandbox_isolated);
+                  const stage2PitfallId =
+                    approvalReceipt?.pitfall_id || (isStage2SandboxIsolated ? "" : "PITFALL-LOGGED");
+                  const isStage2SandboxRejected =
+                    isStage2Rejected && isStage2SandboxIsolated && !stage2PitfallId;
 
                   if (isStage2Approved || isStage2Rejected) {
                     return (
@@ -2002,6 +2006,8 @@ export default function ArbitrationSwimlane({
                           <span>
                             {isStage2Approved
                               ? `本工单已签发闭环（单号 ${stage2OrderId}）`
+                              : isStage2SandboxRejected
+                              ? "本仿真工单已驳回归档（沙箱隔离）"
                               : `本工单已驳回并写入避坑飞轮库（${stage2PitfallId}）`}
                           </span>
                         </div>
@@ -2020,6 +2026,8 @@ export default function ArbitrationSwimlane({
                                     : "，未来账 6 腔重排已锁定"
                                   : "，刻蚀 6 腔零误停保护生效"
                               }${stage2CaseId ? `，已沉淀长期案例 ${stage2CaseId}` : ""}。`
+                            : isStage2SandboxRejected
+                            ? "原仿真处置草案已拦截作废且未下发 MES；因属沙箱演练工单，本次驳回已隔离归档，未写入正式避坑检索库与坏例评估集。"
                             : "原处置草案已拦截作废且未下发 MES；该案例已同步回写避坑检索库与坏例评估集，避免同类误判复发。"}
                         </p>
                         <div className="flex flex-col sm:flex-row gap-1.5">
@@ -2065,7 +2073,7 @@ export default function ArbitrationSwimlane({
                             </button>
                           )}
                         </div>
-                        {(pendingCount > 0 || hasNextPending) && onOpenNextPending && (
+                        {pendingCount > 0 && hasNextPending && onOpenNextPending && (
                           <button
                             type="button"
                             disabled={streaming}

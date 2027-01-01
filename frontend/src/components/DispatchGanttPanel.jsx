@@ -1590,10 +1590,10 @@ export default function DispatchGanttPanel({
                   <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-extrabold">
                     <span className="flex items-center gap-1.5">
                       <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
-                      已驳回方案并写入避坑飞轮库
+                      {isSandboxRejected ? "已驳回仿真提案（沙箱隔离归档）" : "已驳回方案并写入避坑飞轮库"}
                     </span>
                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-rose-200/80 dark:bg-rose-500/30">
-                      {committedPitfallId}
+                      {isSandboxRejected ? "沙箱隔离" : committedPitfallId}
                     </span>
                   </div>
                   <ul className="space-y-1 pt-1 border-t border-rose-300/60 dark:border-rose-500/30 text-[11px]">
@@ -1606,13 +1606,21 @@ export default function DispatchGanttPanel({
                     <li className="flex items-center gap-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5 text-rose-700 dark:text-rose-400 shrink-0" />
                       <span>
-                        <strong>[已回写]</strong> 避坑编号 <strong className="font-mono">{committedPitfallId}</strong> 已同步写入坏例数据集与飞轮检索库
+                        {isSandboxRejected ? (
+                          <>
+                            <strong>[沙箱隔离]</strong> 仿真演练驳回仅在沙箱归档，未写入正式避坑飞轮库与坏例数据集
+                          </>
+                        ) : (
+                          <>
+                            <strong>[已回写]</strong> 避坑编号 <strong className="font-mono">{committedPitfallId}</strong> 已同步写入坏例数据集与飞轮检索库
+                          </>
+                        )}
                       </span>
                     </li>
                   </ul>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {onOpenKnowledge && (
+                      {onOpenKnowledge && !isSandboxRejected && (
                         <button
                           type="button"
                           onClick={onOpenKnowledge}
@@ -1632,15 +1640,17 @@ export default function DispatchGanttPanel({
                           <ArrowRight className="w-3 h-3" />
                         </button>
                       )}
-                      <a
-                        href={apiUrl("/api/evals/bad-cases.jsonl")}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-rose-800 dark:text-rose-300 underline ml-1"
-                      >
-                        <Download className="w-3 h-3" />
-                        bad-cases.jsonl
-                      </a>
+                      {!isSandboxRejected && (
+                        <a
+                          href={apiUrl("/api/evals/bad-cases.jsonl")}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-rose-800 dark:text-rose-300 underline ml-1"
+                        >
+                          <Download className="w-3 h-3" />
+                          bad-cases.jsonl
+                        </a>
+                      )}
                     </div>
                   </div>
                 </div>

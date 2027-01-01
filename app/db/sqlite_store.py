@@ -611,9 +611,9 @@ class SQLiteSupervisorStore:
             params.append(norm_scen)
 
         if is_simulated is True:
-            clauses.append("is_simulated = 1")
+            clauses.append("(COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')")
         elif is_simulated is False:
-            clauses.append("is_simulated = 0")
+            clauses.append("(COALESCE(is_simulated, 0) = 0 AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%')")
 
         norm_tm = str(transport_mode or "").strip().lower()
         if norm_tm:
@@ -2178,18 +2178,32 @@ class SQLiteSupervisorStore:
             conn = self._connect()
             try:
                 status_rows = conn.execute(
-                    "SELECT status, COUNT(*) AS cnt FROM incidents WHERE is_simulated = 0 GROUP BY status;"
+                    """
+                    SELECT status, COUNT(*) AS cnt FROM incidents
+                    WHERE COALESCE(is_simulated, 0) = 0
+                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
+                    GROUP BY status;
+                    """
                 ).fetchall()
                 routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
 
                 conflict_rows = conn.execute(
-                    "SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents WHERE is_simulated = 0 GROUP BY ctype;"
+                    """
+                    SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents
+                    WHERE COALESCE(is_simulated, 0) = 0
+                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
+                    GROUP BY ctype;
+                    """
                 ).fetchall()
                 conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
 
                 sim_inc_cnt = int(
                     conn.execute(
-                        "SELECT COUNT(*) AS c FROM incidents WHERE is_simulated = 1;"
+                        """
+                        SELECT COUNT(*) AS c FROM incidents
+                        WHERE COALESCE(is_simulated, 0) = 1
+                           OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
+                        """
                     ).fetchone()["c"]
                 )
                 sim_scen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
@@ -2203,6 +2217,8 @@ class SQLiteSupervisorStore:
                     SELECT incident_id, scenario_id, status, conflict_type, joint_confidence,
                            latency_ms, token_usage_json, created_at
                     FROM incidents
+                    WHERE COALESCE(is_simulated, 0) = 0
+                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
                     ORDER BY created_at DESC, rowid DESC
                     LIMIT 30;
                     """
