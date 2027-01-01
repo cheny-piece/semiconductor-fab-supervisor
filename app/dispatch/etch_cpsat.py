@@ -4,18 +4,88 @@ import copy
 import functools
 import json
 import math
+import os
 import re
+import sys
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any
 
+_CP_MODEL_IMPORT_LOCK = threading.Lock()
+_CP_MODEL_MODULE: Any | None = None
+
+
+def _build_ortools_pandas_stub() -> types.ModuleType:
+    """Minimal pandas stub satisfying ortools.sat.python.cp_model import-time type annotations.
+
+    OR-Tools 9.x unconditionally executes `import pandas as pd` at module import time solely for
+    optional `*_series` helpers that Fab dispatch never invokes. Avoiding the eager ~45-85 MiB
+    pandas + Cython `.so` load keeps the 2 GiB ECS 3-service mesh within its 450 MiB memory budget.
+    """
+    stub = types.ModuleType("pandas")
+
+    def _raise_disabled(cls_name: str) -> Any:
+        raise RuntimeError(
+            f"pandas.{cls_name} is disabled by OR-Tools low-memory guard; "
+            "set ORTOOLS_LOAD_PANDAS=1 if pandas Series helpers are required."
+        )
+
+    class _StubIndex:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _raise_disabled("Index")
+
+    class _StubSeries:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _raise_disabled("Series")
+
+    class _StubDataFrame:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _raise_disabled("DataFrame")
+
+    stub.Index = _StubIndex  # type: ignore[attr-defined]
+    stub.Series = _StubSeries  # type: ignore[attr-defined]
+    stub.DataFrame = _StubDataFrame  # type: ignore[attr-defined]
+    stub.__ortools_low_mem_stub__ = True  # type: ignore[attr-defined]
+    return stub
+
+
+def _should_load_real_pandas() -> bool:
+    raw = (os.getenv("ORTOOLS_LOAD_PANDAS") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
 
 def _get_cp_model() -> Any:
-    """Lazily import OR-Tools CP-SAT on first actual solve to minimize cold-start RSS."""
-    from ortools.sat.python import cp_model
+    """Lazily import OR-Tools CP-SAT without pulling unused pandas into 2 GiB ECS RSS."""
+    global _CP_MODEL_MODULE
+    ready = _CP_MODEL_MODULE
+    if ready is not None and sys.modules.get("ortools.sat.python.cp_model") is ready:
+        return ready
 
-    return cp_model
+    with _CP_MODEL_IMPORT_LOCK:
+        ready = _CP_MODEL_MODULE
+        if ready is not None and sys.modules.get("ortools.sat.python.cp_model") is ready:
+            return ready
+
+        injected_stub: types.ModuleType | None = None
+        if "pandas" not in sys.modules and not _should_load_real_pandas():
+            injected_stub = _build_ortools_pandas_stub()
+            sys.modules["pandas"] = injected_stub
+        try:
+            from ortools.sat.python import cp_model
+        finally:
+            if injected_stub is not None and sys.modules.get("pandas") is injected_stub:
+                sys.modules.pop("pandas", None)
+
+        _CP_MODEL_MODULE = cp_model
+        try:
+            from app.config import reclaim_cold_working_set
+
+            reclaim_cold_working_set(60.0)
+        except Exception:
+            pass
+        return cp_model
 
 
 CHAMBER_IDS: list[str] = [
