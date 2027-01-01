@@ -28,6 +28,11 @@ from app.arbitration.verifier import (
 from app.config import Settings, get_settings, reclaim_cold_working_set
 from app.db.sqlite_store import SQLiteSupervisorStore, get_sqlite_store
 from app.security import evaluate_constraint_instruction_safety
+from app.session_trace import (
+    JsonlSessionTraceStore,
+    get_session_trace_store,
+    sanitize_args_summary,
+)
 from app.spill import LocalSpillStore, SpillPolicy, apply_spill_policy, get_spill_store
 
 VALID_ETCH_CHAMBERS = (
@@ -721,14 +726,30 @@ class _IncidentRunContext:
     settings: Settings
     started_perf: float
     created_at: str
+    trace_id: str = ""
     llm_callable: Optional[LLMCallable] = None
     spill_store: Optional[LocalSpillStore] = None
     spill_policy: Optional[SpillPolicy] = None
     spill_refs: List[Dict[str, Any]] = field(default_factory=list)
+    trace_store: Optional[JsonlSessionTraceStore] = None
+    trace_events: List[Dict[str, Any]] = field(default_factory=list)
     seq_id: int = 0
     swimlane_events: List[Dict[str, Any]] = field(default_factory=list)
     persisted_events: List[Dict[str, Any]] = field(default_factory=list)
     queue: "asyncio.Queue[Optional[Dict[str, Any]]]" = field(default_factory=asyncio.Queue)
+
+    def record_trace(self, event_type: str, payload: Dict[str, Any]) -> None:
+        if self.trace_store is None:
+            return
+        self.trace_events.append(
+            {
+                "event_type": event_type,
+                "session_id": self.session_id,
+                "trace_id": self.trace_id,
+                "ts": _utc_now_iso(),
+                "payload": dict(payload),
+            }
+        )
 
     def emit(self, event_type: str, body: Dict[str, Any]) -> Dict[str, Any]:
         self.seq_id += 1
@@ -765,6 +786,14 @@ class _IncidentRunContext:
         if outcome.spilled and outcome.spill_ref is not None:
             ref_dict = outcome.spill_ref.to_dict()
             self.spill_refs.append(ref_dict)
+            self.record_trace(
+                "tool_spilled",
+                {
+                    "tool_name": tool_name,
+                    "round": int(round_no),
+                    "spill_ref": ref_dict,
+                },
+            )
             self.emit(
                 "tool_spilled",
                 {
@@ -811,8 +840,30 @@ async def _node_ingest(state: SupervisorGraphState) -> Dict[str, Any]:
         goal="Perform initial wafer spatial pattern recognition and statistical tool commonality triage.",
         parameters={"lot_id": lot_id, "wafer_id": wafer_id, "scenario_id": scenario_id},
     )
+    ctx.record_trace(
+        "tool_call",
+        {
+            "tool_name": "yms-agent",
+            "round": 1,
+            "args_summary": sanitize_args_summary(yms_req.parameters),
+        },
+    )
+    t_yms1 = time.perf_counter()
     _, yms_r1 = await ctx.transport.run_yms_task(yms_req, scenario_id=scenario_id, trace_id=state["trace_id"])
+    yms1_ms = round((time.perf_counter() - t_yms1) * 1000.0, 2)
     defect_pattern = str(yms_r1.get("defect_pattern") or "none")
+    ctx.record_trace(
+        "tool_result",
+        {
+            "tool_name": "yms-agent",
+            "round": 1,
+            "ok": str(yms_r1.get("status") or "") != "yms_unreachable",
+            "duration_ms": yms1_ms,
+            "status": str(yms_r1.get("status") or ""),
+            "defect_pattern": defect_pattern,
+            "suspect_count": len(yms_r1.get("suspects") or []),
+        },
+    )
 
     return {
         "lot_id": lot_id,
@@ -869,6 +920,7 @@ async def _node_fast_pass(state: SupervisorGraphState) -> Dict[str, Any]:
         sqlite_store=ctx.store,
         settings=ctx.settings,
         llm_callable=ctx.llm_callable,
+        trace_recorder=ctx.record_trace,
     )
     ctx.emit("arbitration", {"decision": decision})
 
@@ -948,7 +1000,28 @@ async def _node_parallel_triage(state: SupervisorGraphState) -> Dict[str, Any]:
                 "chamber_id": target["chamber_id"],
             },
         )
+        ctx.record_trace(
+            "tool_call",
+            {
+                "tool_name": f"fdc-agent:{ck}",
+                "round": 1,
+                "args_summary": sanitize_args_summary(req.parameters),
+            },
+        )
+        t_fdc1 = time.perf_counter()
         _, f_art = await ctx.transport.run_fdc_task(req, scenario_id=state["scenario_id"], trace_id=state["trace_id"])
+        fdc1_ms = round((time.perf_counter() - t_fdc1) * 1000.0, 2)
+        ctx.record_trace(
+            "tool_result",
+            {
+                "tool_name": f"fdc-agent:{ck}",
+                "round": 1,
+                "ok": str(f_art.get("status") or "") != "fdc_unreachable",
+                "duration_ms": fdc1_ms,
+                "status": str(f_art.get("status") or ""),
+                "max_abs_z": f_art.get("max_abs_z"),
+            },
+        )
         return ck, f_art
 
     fdc_r1_map: Dict[str, Dict[str, Any]] = {}
@@ -1043,8 +1116,29 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
             goal="Re-evaluate root-cause commonality excluding physically falsified confounders / splitting composite defect.",
             parameters=req_params,
         )
+        ctx.record_trace(
+            "tool_call",
+            {
+                "tool_name": "yms-agent",
+                "round": 2,
+                "args_summary": sanitize_args_summary(yms_req.parameters),
+            },
+        )
+        t_yms2 = time.perf_counter()
         _, yms_r2 = await ctx.transport.run_yms_task(
             yms_req, scenario_id=state["scenario_id"], trace_id=state["trace_id"]
+        )
+        yms2_ms = round((time.perf_counter() - t_yms2) * 1000.0, 2)
+        ctx.record_trace(
+            "tool_result",
+            {
+                "tool_name": "yms-agent",
+                "round": 2,
+                "ok": str(yms_r2.get("status") or "") != "yms_unreachable",
+                "duration_ms": yms2_ms,
+                "status": str(yms_r2.get("status") or ""),
+                "suspect_count": len(yms_r2.get("suspects") or []),
+            },
         )
         ctx.emit(
             "agent_report",
@@ -1103,8 +1197,29 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
                 "z_threshold_override": float(t.get("z_threshold_override") or 3.5),
             },
         )
+        ctx.record_trace(
+            "tool_call",
+            {
+                "tool_name": f"fdc-agent:{ck}",
+                "round": 2,
+                "args_summary": sanitize_args_summary(req.parameters),
+            },
+        )
+        t_fdc2 = time.perf_counter()
         _, f_art = await ctx.transport.run_fdc_task(
             req, scenario_id=state["scenario_id"], trace_id=state["trace_id"]
+        )
+        fdc2_ms = round((time.perf_counter() - t_fdc2) * 1000.0, 2)
+        ctx.record_trace(
+            "tool_result",
+            {
+                "tool_name": f"fdc-agent:{ck}",
+                "round": 2,
+                "ok": str(f_art.get("status") or "") != "fdc_unreachable",
+                "duration_ms": fdc2_ms,
+                "status": str(f_art.get("status") or ""),
+                "max_abs_z": f_art.get("max_abs_z"),
+            },
         )
         return ck, f_art
 
@@ -1245,12 +1360,24 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
     )
 
     # Retrieve OCAP SOPs based on arbitration status, conflict type, root subsystem / step, and defect pattern
+    t_ocap = time.perf_counter()
     ocap_sops = await asyncio.to_thread(
         _retrieve_contextual_ocap_sops,
         scored,
         defect_pattern=defect_pattern,
         conflict_type=c_type,
         top_k=3,
+    )
+    ctx.record_trace(
+        "tool_result",
+        {
+            "tool_name": "ocap_rag_retriever",
+            "round": 1,
+            "ok": True,
+            "duration_ms": round((time.perf_counter() - t_ocap) * 1000.0, 2),
+            "hit_count": len(ocap_sops),
+            "evidence_ids": [str(s.get("evidence_id") or "") for s in ocap_sops[:4]],
+        },
     )
 
     pitfalls = await asyncio.to_thread(
@@ -1277,6 +1404,7 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
         settings=ctx.settings,
         llm_callable=ctx.llm_callable,
         spill_refs=list(ctx.spill_refs),
+        trace_recorder=ctx.record_trace,
     )
 
     ctx.emit("arbitration", {"decision": decision})
@@ -1453,15 +1581,31 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
         },
     )
 
+    blast_args = {
+        "step_id": primary["step_id"],
+        "tool_id": primary["tool_id"],
+        "chamber_id": primary["chamber_id"],
+        "lot_id": state["lot_id"],
+        "detection_source": detection_source,
+    }
+    ctx.record_trace(
+        "tool_call",
+        {"tool_name": "calc_blast_radius", "round": 1, "args_summary": sanitize_args_summary(blast_args)},
+    )
+    t_blast = time.perf_counter()
     blast = await asyncio.to_thread(
         bridge_call_mcp_tool,
         "calc_blast_radius",
+        blast_args,
+    )
+    ctx.record_trace(
+        "tool_result",
         {
-            "step_id": primary["step_id"],
-            "tool_id": primary["tool_id"],
-            "chamber_id": primary["chamber_id"],
-            "lot_id": state["lot_id"],
-            "detection_source": detection_source,
+            "tool_name": "calc_blast_radius",
+            "round": 1,
+            "ok": bool(blast.get("ok", True)),
+            "duration_ms": round((time.perf_counter() - t_blast) * 1000.0, 2),
+            "affected_lot_count": int(blast.get("affected_lot_count") or len(blast.get("hold_lots") or [])),
         },
     )
     if not (blast.get("hold_lots") or []) and state.get("lot_id"):
@@ -1577,14 +1721,30 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
     blast["is_multi_root_merged"] = len(source_roots) > 1
 
     down_min = 360 if quarantined_chamber else 0
+    cpsat_args = {
+        "quarantined_chamber": quarantined_chamber,
+        "down_duration_min": down_min,
+        "extra_constraints": None,
+        "wip_scenario_id": wip_scenario_id,
+    }
+    ctx.record_trace(
+        "tool_call",
+        {"tool_name": "solve_etch_dispatch_cpsat", "round": 1, "args_summary": sanitize_args_summary(cpsat_args)},
+    )
+    t_cpsat = time.perf_counter()
     schedule = await asyncio.to_thread(
         bridge_call_mcp_tool,
         "solve_etch_dispatch_cpsat",
+        cpsat_args,
+    )
+    ctx.record_trace(
+        "tool_result",
         {
-            "quarantined_chamber": quarantined_chamber,
-            "down_duration_min": down_min,
-            "extra_constraints": None,
-            "wip_scenario_id": wip_scenario_id,
+            "tool_name": "solve_etch_dispatch_cpsat",
+            "round": 1,
+            "ok": bool(schedule.get("ok", True)),
+            "duration_ms": round((time.perf_counter() - t_cpsat) * 1000.0, 2),
+            "solver_status": str(schedule.get("solver_status") or ""),
         },
     )
     # Enforce exact contract: when no etch chamber is quarantined, quarantined_chamber MUST be None
@@ -1747,6 +1907,16 @@ async def stream_supervisor_incident(
         else None
     )
 
+    trace_store = (
+        get_session_trace_store(
+            cfg.session_trace_dir,
+            ttl_seconds=cfg.session_trace_ttl_sec,
+            max_total_bytes=cfg.session_trace_max_total_bytes,
+        )
+        if cfg.session_trace_enabled
+        else None
+    )
+
     ctx = _IncidentRunContext(
         incident_id=incident_id,
         session_id=session_id,
@@ -1755,9 +1925,23 @@ async def stream_supervisor_incident(
         settings=cfg,
         started_perf=time.perf_counter(),
         created_at=created_at,
+        trace_id=active_trace,
         llm_callable=llm_callable,
         spill_store=spill_store,
         spill_policy=spill_policy,
+        trace_store=trace_store,
+    )
+    ctx.record_trace(
+        "session_start",
+        {
+            "scenario_id": scenario_id,
+            "transport_mode": effective_mode,
+            "wip_scenario_id": (wip_scenario_id or "default").strip() or "default",
+            "detection_source": (detection_source or "auto").strip() or "auto",
+            "question": str(question or "")[:300],
+            "force_deep": bool(force_deep),
+            "is_simulated": bool(str(scenario_id).upper().startswith("SIM-")),
+        },
     )
     with _CTX_LOCK:
         _ACTIVE_CONTEXTS[incident_id] = ctx
@@ -1825,6 +2009,29 @@ async def stream_supervisor_incident(
                 record,
                 events=ctx.persisted_events,
             )
+            ctx.record_trace(
+                "session_end",
+                {
+                    "status": record["status"],
+                    "hitl_status": record["hitl_status"],
+                    "conflict_type": record["conflict_type"],
+                    "joint_confidence": record["joint_confidence"],
+                    "quarantined_chamber": record["quarantined_chamber"],
+                    "latency_ms": elapsed_ms,
+                    "token_usage": tok_usage,
+                },
+            )
+            if ctx.trace_store is not None and ctx.trace_events:
+                try:
+                    await asyncio.to_thread(
+                        ctx.trace_store.append_batch,
+                        incident_id=incident_id,
+                        events=list(ctx.trace_events),
+                        session_id=session_id,
+                        trace_id=active_trace,
+                    )
+                except Exception:
+                    pass
             ctx.emit("done", {"record": saved})
         except asyncio.CancelledError:
             raise
@@ -1910,6 +2117,11 @@ async def stream_supervisor_incident(
         if spill_store is not None:
             try:
                 await asyncio.to_thread(spill_store.prune_expired, min_interval_sec=300.0)
+            except Exception:
+                pass
+        if trace_store is not None:
+            try:
+                await asyncio.to_thread(trace_store.prune_expired, min_interval_sec=300.0)
             except Exception:
                 pass
         reclaim_cold_working_set(60.0)

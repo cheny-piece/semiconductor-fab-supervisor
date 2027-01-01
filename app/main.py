@@ -45,6 +45,13 @@ from app.security import (
     get_auth_mode_info,
     require_min_role,
 )
+from app.session_trace import (
+    SCHEMA_VERSION as SESSION_TRACE_SCHEMA_VERSION,
+    build_bad_case_replay_bundle,
+    compute_session_stats,
+    get_session_trace_store,
+    is_valid_trace_identifier,
+)
 from app.spill import get_spill_store, is_valid_spill_identifier
 from app.supervisor.graph import (
     bridge_call_mcp_tool,
@@ -756,6 +763,39 @@ async def get_incident_detail(incident_id: str) -> Dict[str, Any]:
     return rec
 
 
+def _get_trace_store_for_cfg(cfg: Any) -> Any:
+    return get_session_trace_store(
+        cfg.session_trace_dir,
+        ttl_seconds=cfg.session_trace_ttl_sec,
+        max_total_bytes=cfg.session_trace_max_total_bytes,
+    )
+
+
+async def _append_incident_trace_event_safe(
+    cfg: Any,
+    *,
+    incident_id: str,
+    event_type: str,
+    payload: Dict[str, Any],
+    trace_id: str = "",
+) -> None:
+    if not getattr(cfg, "session_trace_enabled", True):
+        return
+    if not is_valid_trace_identifier(incident_id):
+        return
+    try:
+        tstore = _get_trace_store_for_cfg(cfg)
+        await asyncio.to_thread(
+            tstore.append_event,
+            incident_id=incident_id,
+            event_type=event_type,
+            payload=payload,
+            trace_id=trace_id,
+        )
+    except Exception:
+        pass
+
+
 @app.get("/api/supervisor/incidents/{incident_id}/events")
 async def get_incident_events_since(
     incident_id: str,
@@ -872,6 +912,19 @@ async def update_incident_nl_constraints(
         }
         if isinstance(compiled.get("suggestions"), list) and compiled.get("suggestions"):
             detail_payload["suggestions"] = compiled["suggestions"]
+        await _append_incident_trace_event_safe(
+            cfg,
+            incident_id=incident_id,
+            event_type="hitl_constraint_edit",
+            payload={
+                "expected_version": body.expected_version,
+                "instruction_preview": body.instruction[:200],
+                "accepted": False,
+                "rejected_code": err_code,
+                "actor_role": role,
+            },
+            trace_id=trace_id,
+        )
         raise HTTPException(
             status_code=422,
             detail=detail_payload,
@@ -912,6 +965,21 @@ async def update_incident_nl_constraints(
                 "constraints": new_constraints,
                 "solver_status": solver_st,
                 "preserved_version": rec["version"],
+            },
+            trace_id=trace_id,
+        )
+        await _append_incident_trace_event_safe(
+            cfg,
+            incident_id=incident_id,
+            event_type="hitl_constraint_edit",
+            payload={
+                "expected_version": body.expected_version,
+                "instruction_preview": body.instruction[:200],
+                "parsed_summary": parsed_summary,
+                "accepted": False,
+                "rejected_code": "constraint_edit_solver_timeout" if is_timeout else "constraint_edit_infeasible",
+                "solver_status": solver_st,
+                "actor_role": role,
             },
             trace_id=trace_id,
         )
@@ -980,6 +1048,22 @@ async def update_incident_nl_constraints(
                 "reason": "弃权升级人工会诊或 0-Token 正常快路径工单不存在待签批自动停腔排程提案，禁止追改排产约束。",
             },
         ) from exc
+
+    await _append_incident_trace_event_safe(
+        cfg,
+        incident_id=incident_id,
+        event_type="hitl_constraint_edit",
+        payload={
+            "expected_version": body.expected_version,
+            "new_version": updated["version"],
+            "instruction_preview": body.instruction[:200],
+            "parsed_summary": parsed_summary,
+            "accepted": True,
+            "solver_status": str((updated.get("schedule") or {}).get("solver_status") or ""),
+            "actor_role": role,
+        },
+        trace_id=trace_id,
+    )
 
     return {
         "ok": True,
@@ -1166,7 +1250,28 @@ async def approve_or_reject_incident(
                         },
                     ) from exc
 
-        return await asyncio.to_thread(_execute_serialized_approval)
+        approved_result = await asyncio.to_thread(_execute_serialized_approval)
+        committed_order = approved_result.get("committed_order") if isinstance(approved_result, dict) else None
+        await _append_incident_trace_event_safe(
+            cfg,
+            incident_id=incident_id,
+            event_type="hitl_decision",
+            payload={
+                "decision": "approved",
+                "expected_version": body.expected_version,
+                "order_id": str((committed_order or {}).get("order_id") or ""),
+                "case_memory_id": str(approved_result.get("case_memory_id") or "")
+                if isinstance(approved_result, dict)
+                else "",
+                "reviewer_note": body.reviewer_note.strip()[:240],
+                "sandbox_isolated": bool(approved_result.get("sandbox_isolated", False))
+                if isinstance(approved_result, dict)
+                else False,
+                "actor_role": role,
+            },
+            trace_id=trace_id,
+        )
+        return approved_result
 
     # Rejected branch -> forbid fast_pass_normal (0-Token normal wafer has no fault proposal to reject),
     # while preserving escalated_human_council rejection to feed the M2 bad-case flywheel.
@@ -1192,7 +1297,7 @@ async def approve_or_reject_incident(
         )
 
     try:
-        return await asyncio.to_thread(
+        rejected_result = await asyncio.to_thread(
             store.finalize_rejection_atomic,
             incident_id=incident_id,
             expected_version=body.expected_version,
@@ -1235,6 +1340,27 @@ async def approve_or_reject_incident(
             },
         ) from exc
 
+    await _append_incident_trace_event_safe(
+        cfg,
+        incident_id=incident_id,
+        event_type="hitl_decision",
+        payload={
+            "decision": "rejected",
+            "expected_version": body.expected_version,
+            "reject_category": rej_cat,
+            "pitfall_id": str(rejected_result.get("pitfall_id") or "")
+            if isinstance(rejected_result, dict)
+            else "",
+            "reviewer_note": (body.reviewer_note.strip() or f"Rejected ({rej_cat})")[:240],
+            "sandbox_isolated": bool(rejected_result.get("sandbox_isolated", False))
+            if isinstance(rejected_result, dict)
+            else False,
+            "actor_role": role,
+        },
+        trace_id=trace_id,
+    )
+    return rejected_result
+
 
 # ---------------- Admin, MCP JSON-RPC, Observability & Bad-Case Export ----------------
 
@@ -1250,6 +1376,11 @@ async def delete_incident_admin(incident_id: str, request: Request) -> Dict[str,
     deleted = await asyncio.to_thread(store.delete_incident, incident_id, actor_role=role, trace_id=trace_id)
     if not deleted:
         raise HTTPException(status_code=404, detail={"code": "incident_not_found", "incident_id": incident_id})
+    try:
+        tstore = _get_trace_store_for_cfg(cfg)
+        await asyncio.to_thread(tstore.delete_trace, incident_id)
+    except Exception:
+        pass
     return {"ok": True, "deleted_incident_id": incident_id}
 
 
@@ -1286,6 +1417,9 @@ async def prune_storage_admin(body: StoragePruneRequest, request: Request) -> Di
     )
     spill_prune = await asyncio.to_thread(spill_store.prune_expired, dry_run=body.dry_run)
     prune_result["spill_prune"] = spill_prune
+    trace_store = _get_trace_store_for_cfg(cfg)
+    trace_prune = await asyncio.to_thread(trace_store.prune_expired, dry_run=body.dry_run)
+    prune_result["trace_prune"] = trace_prune
     return prune_result
 
 
@@ -1339,6 +1473,79 @@ async def read_spilled_tool_result(
             detail={"code": "spill_not_found", "session_id": session_id, "spill_id": spill_id},
         )
     return {"ok": True, **record}
+
+
+@app.get("/api/supervisor/incidents/{incident_id}/trace")
+async def get_incident_session_trace(
+    incident_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    format: str = Query(default="json", max_length=16),
+) -> Any:
+    """Return unified Event-Sourced session & eval trace (harness-event/v1) in JSON or NDJSON format."""
+    if not is_valid_trace_identifier(incident_id):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_trace_identifier", "reason": "非法工单轨迹编号格式。"},
+        )
+    fmt = (format or "json").strip().lower()
+    if fmt not in {"json", "jsonl", "ndjson"}:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_trace_format", "allowed": ["json", "jsonl"], "reason": "仅支持 json 或 jsonl 导出格式。"},
+        )
+    cfg = get_settings()
+    trace_store = _get_trace_store_for_cfg(cfg)
+
+    if fmt in {"jsonl", "ndjson"}:
+        raw_ndjson, exists = await asyncio.to_thread(trace_store.read_raw_jsonl, incident_id, after_seq=after_seq)
+        if not exists:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "session_trace_not_found", "incident_id": incident_id},
+            )
+        return Response(content=raw_ndjson, media_type="application/x-ndjson")
+
+    events, corrupted, exists = await asyncio.to_thread(trace_store.read_events, incident_id, after_seq=after_seq)
+    if not exists:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "session_trace_not_found", "incident_id": incident_id},
+        )
+    all_events = events if after_seq == 0 else (await asyncio.to_thread(trace_store.read_events, incident_id))[0]
+    stats = compute_session_stats(all_events)
+    return {
+        "ok": True,
+        "schema_version": SESSION_TRACE_SCHEMA_VERSION,
+        "incident_id": incident_id,
+        "corrupted_lines_skipped": corrupted,
+        "stats": stats,
+        "events": events,
+    }
+
+
+@app.get("/api/evals/bad-cases/{incident_id}/replay-bundle")
+async def get_bad_case_replay_bundle(incident_id: str) -> Dict[str, Any]:
+    """Export an offline Bad Case replay bundle combining Event-Sourced trace and incident snapshot."""
+    if not is_valid_trace_identifier(incident_id):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_trace_identifier", "reason": "非法工单轨迹编号格式。"},
+        )
+    cfg = get_settings()
+    trace_store = _get_trace_store_for_cfg(cfg)
+    store = get_sqlite_store(cfg.supervisor_db_path)
+
+    events, corrupted, trace_exists = await asyncio.to_thread(trace_store.read_events, incident_id)
+    incident_rec = await asyncio.to_thread(store.get_incident, incident_id)
+    if not trace_exists and incident_rec is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "replay_bundle_not_found", "incident_id": incident_id},
+        )
+    bundle = build_bad_case_replay_bundle(events, incident_record=incident_rec)
+    bundle["corrupted_lines_skipped"] = corrupted
+    bundle["has_trace_file"] = trace_exists
+    return {"ok": True, "bundle": bundle}
 
 
 @app.post("/api/mcp/rpc")
@@ -1611,6 +1818,8 @@ async def get_observability() -> Dict[str, Any]:
         max_total_bytes=cfg.spill_max_total_bytes,
     )
     spill_storage = await asyncio.to_thread(spill_store.get_storage_stats)
+    trace_store = _get_trace_store_for_cfg(cfg)
+    trace_storage = await asyncio.to_thread(trace_store.get_storage_stats)
 
     llm_configured = bool(cfg.deepseek_api_key)
     llm_runtime = {
@@ -1654,6 +1863,7 @@ async def get_observability() -> Dict[str, Any]:
         "latency_summary": latency_summary,
         "storage": stats["storage"],
         "spill_storage": spill_storage,
+        "trace_storage": trace_storage,
         "recent_incidents": stats["recent_incidents"],
         "benchmark_summary": benchmark_summary,
         "benchmark_source": benchmark_source,

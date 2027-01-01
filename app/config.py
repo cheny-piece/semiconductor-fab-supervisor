@@ -422,6 +422,10 @@ class Settings:
     spill_max_inline_tokens: int = 1200
     spill_ttl_sec: int = 86400
     spill_max_total_bytes: int = 32 * 1024 * 1024
+    session_trace_dir: Path = BASE_DIR / "data" / "session_traces"
+    session_trace_enabled: bool = True
+    session_trace_ttl_sec: int = 7 * 86400
+    session_trace_max_total_bytes: int = 32 * 1024 * 1024
 
 
 def get_settings() -> Settings:
@@ -435,6 +439,12 @@ def get_settings() -> Settings:
         _resolve_path(raw_spill_dir, "data/spills")
         if raw_spill_dir and raw_spill_dir.strip()
         else (resolved_db_path.parent / "spills")
+    )
+    raw_trace_dir = os.getenv("SESSION_TRACE_DIR")
+    resolved_trace_dir = (
+        _resolve_path(raw_trace_dir, "data/session_traces")
+        if raw_trace_dir and raw_trace_dir.strip()
+        else (resolved_db_path.parent / "session_traces")
     )
     return Settings(
         app_host=os.getenv("APP_HOST", "127.0.0.1").strip(),
@@ -476,4 +486,11 @@ def get_settings() -> Settings:
         spill_max_inline_tokens=max(64, _as_int(os.getenv("SPILL_MAX_INLINE_TOKENS"), 1200)),
         spill_ttl_sec=max(60, _as_int(os.getenv("SPILL_TTL_SEC"), 86400)),
         spill_max_total_bytes=max(64 * 1024, _as_int(os.getenv("SPILL_MAX_TOTAL_BYTES"), 32 * 1024 * 1024)),
+        session_trace_dir=resolved_trace_dir,
+        session_trace_enabled=_as_bool(os.getenv("SESSION_TRACE_ENABLED"), True),
+        session_trace_ttl_sec=max(60, _as_int(os.getenv("SESSION_TRACE_TTL_SEC"), 7 * 86400)),
+        session_trace_max_total_bytes=max(
+            64 * 1024,
+            _as_int(os.getenv("SESSION_TRACE_MAX_TOTAL_BYTES"), 32 * 1024 * 1024),
+        ),
     )

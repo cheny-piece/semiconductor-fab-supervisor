@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 import httpx
@@ -540,9 +541,20 @@ async def _default_deepseek_call(
     raw_content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
     content = _normalize_llm_content(raw_content)
     usage = data.get("usage") or {}
+    prompt_details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    cache_hit = int(
+        usage.get("prompt_cache_hit_tokens")
+        if usage.get("prompt_cache_hit_tokens") is not None
+        else (prompt_details.get("cached_tokens") or 0)
+    )
+    prompt_tok = int(usage.get("prompt_tokens") or 0)
+    raw_cache_miss = usage.get("prompt_cache_miss_tokens")
+    cache_miss = int(raw_cache_miss) if raw_cache_miss is not None else max(0, prompt_tok - cache_hit)
     return content, {
-        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "prompt_tokens": prompt_tok,
         "completion_tokens": int(usage.get("completion_tokens") or 0),
+        "prompt_cache_hit_tokens": cache_hit,
+        "prompt_cache_miss_tokens": cache_miss,
     }
 
 
@@ -570,8 +582,16 @@ async def verify_and_finalize_arbitration(
     settings: Optional[Settings] = None,
     llm_callable: Optional[LLMCallable] = None,
     spill_refs: Optional[List[Dict[str, Any]]] = None,
+    trace_recorder: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Enforce Verify -> Reflect (<=1 retry) -> Safe Deterministic Fallback on arbitration decision."""
+    def _emit_trace(ev_type: str, payload: Dict[str, Any]) -> None:
+        if trace_recorder is not None:
+            try:
+                trace_recorder(ev_type, payload)
+            except Exception:
+                pass
+
     cfg = settings or get_settings()
     decision = dict(scored_decision)
     decision["ocap_sops"] = list(ocap_sops or [])
@@ -594,6 +614,8 @@ async def verify_and_finalize_arbitration(
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
+        "prompt_cache_hit_tokens": 0,
+        "prompt_cache_miss_tokens": 0,
         "llm_calls": 0,
         "reflections": 0,
         "fallback_used": True,
@@ -603,6 +625,20 @@ async def verify_and_finalize_arbitration(
     if decision.get("status") == "fast_pass_normal":
         decision["cited_evidence_ids"] = det_citations
         decision["executive_summary"] = det_summary
+        _emit_trace(
+            "model_route",
+            {
+                "engine_mode": "fast_pass_0_token",
+                "model": "",
+                "invoked_llm": False,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "prompt_cache_hit_tokens": 0,
+                "prompt_cache_miss_tokens": 0,
+                "fallback_used": False,
+            },
+        )
         return decision, token_usage
 
     can_try_llm = bool(llm_callable is not None or cfg.deepseek_api_key)
@@ -635,17 +671,37 @@ async def verify_and_finalize_arbitration(
             if sqlite_store is not None and not await asyncio.to_thread(
                 sqlite_store.try_consume_llm_quota, cfg.daily_llm_quota
             ):
+                _emit_trace(
+                    "model_route",
+                    {
+                        "engine_mode": "quota_exhausted_fallback",
+                        "model": cfg.deepseek_model,
+                        "attempt": attempt,
+                        "invoked_llm": False,
+                        "fallback_used": True,
+                    },
+                )
                 break
+            call_t0 = time.perf_counter()
             try:
                 if llm_callable is not None:
                     raw_out, usage = await llm_callable(messages)
                 else:
                     raw_out, usage = await _default_deepseek_call(messages, cfg)
+                call_ms = round((time.perf_counter() - call_t0) * 1000.0, 2)
                 p_tok = int(usage.get("prompt_tokens") or 0)
                 c_tok = int(usage.get("completion_tokens") or 0)
+                hit_tok = int(usage.get("prompt_cache_hit_tokens") or 0)
+                miss_tok = int(
+                    usage.get("prompt_cache_miss_tokens")
+                    if usage.get("prompt_cache_miss_tokens") is not None
+                    else max(0, p_tok - hit_tok)
+                )
                 token_usage["prompt_tokens"] += p_tok
                 token_usage["completion_tokens"] += c_tok
                 token_usage["total_tokens"] = token_usage["prompt_tokens"] + token_usage["completion_tokens"]
+                token_usage["prompt_cache_hit_tokens"] += hit_tok
+                token_usage["prompt_cache_miss_tokens"] += miss_tok
                 token_usage["llm_calls"] += 1
                 if sqlite_store is not None and (p_tok or c_tok):
                     await asyncio.to_thread(sqlite_store.record_llm_tokens, p_tok, c_tok)
@@ -682,7 +738,61 @@ async def verify_and_finalize_arbitration(
                     )
                     if ok:
                         token_usage["fallback_used"] = False
+                        _emit_trace(
+                            "model_route",
+                            {
+                                "engine_mode": "llm_hybrid",
+                                "model": cfg.deepseek_model,
+                                "attempt": attempt,
+                                "invoked_llm": True,
+                                "ok": True,
+                                "latency_ms": call_ms,
+                                "prompt_tokens": p_tok,
+                                "completion_tokens": c_tok,
+                                "total_tokens": p_tok + c_tok,
+                                "prompt_cache_hit_tokens": hit_tok,
+                                "prompt_cache_miss_tokens": miss_tok,
+                                "fallback_used": False,
+                            },
+                        )
+                        if attempt > 0:
+                            _emit_trace(
+                                "self_correction",
+                                {
+                                    "attempt": attempt,
+                                    "errors": [],
+                                    "recovered": True,
+                                    "fallback_used": False,
+                                },
+                            )
                         return candidate_decision, token_usage
+
+                _emit_trace(
+                    "model_route",
+                    {
+                        "engine_mode": "llm_hybrid",
+                        "model": cfg.deepseek_model,
+                        "attempt": attempt,
+                        "invoked_llm": True,
+                        "ok": False,
+                        "latency_ms": call_ms,
+                        "prompt_tokens": p_tok,
+                        "completion_tokens": c_tok,
+                        "total_tokens": p_tok + c_tok,
+                        "prompt_cache_hit_tokens": hit_tok,
+                        "prompt_cache_miss_tokens": miss_tok,
+                        "fallback_used": attempt >= 1,
+                    },
+                )
+                _emit_trace(
+                    "self_correction",
+                    {
+                        "attempt": attempt,
+                        "errors": [str(e)[:180] for e in err_list[:4]],
+                        "recovered": False,
+                        "fallback_used": attempt >= 1,
+                    },
+                )
 
                 # Failed validation -> at most 1 bounded Reflection
                 if attempt == 0:
@@ -697,9 +807,38 @@ async def verify_and_finalize_arbitration(
                             ),
                         }
                     )
-            except Exception:
+            except Exception as exc:
+                call_ms = round((time.perf_counter() - call_t0) * 1000.0, 2)
+                _emit_trace(
+                    "model_route",
+                    {
+                        "engine_mode": "llm_error_fallback",
+                        "model": cfg.deepseek_model,
+                        "attempt": attempt,
+                        "invoked_llm": True,
+                        "ok": False,
+                        "latency_ms": call_ms,
+                        "error_type": type(exc).__name__,
+                        "fallback_used": True,
+                    },
+                )
                 # Timeout / HTTP 429 / network error -> immediately break to deterministic safe fallback
                 break
+    else:
+        _emit_trace(
+            "model_route",
+            {
+                "engine_mode": "deterministic_only",
+                "model": "",
+                "invoked_llm": False,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "prompt_cache_hit_tokens": 0,
+                "prompt_cache_miss_tokens": 0,
+                "fallback_used": True,
+            },
+        )
 
     # Safe Deterministic Fallback (guaranteed 100% citation & entity validity)
     decision["cited_evidence_ids"] = det_citations
