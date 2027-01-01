@@ -28,6 +28,7 @@ from app.arbitration.verifier import (
 from app.config import Settings, get_settings, reclaim_cold_working_set
 from app.db.sqlite_store import SQLiteSupervisorStore, get_sqlite_store
 from app.security import evaluate_constraint_instruction_safety
+from app.spill import LocalSpillStore, SpillPolicy, apply_spill_policy, get_spill_store
 
 VALID_ETCH_CHAMBERS = (
     "ETCH-01:CH-A",
@@ -714,12 +715,16 @@ class SupervisorGraphState(TypedDict, total=False):
 @dataclass
 class _IncidentRunContext:
     incident_id: str
+    session_id: str
     transport: A2ATransport
     store: SQLiteSupervisorStore
     settings: Settings
     started_perf: float
     created_at: str
     llm_callable: Optional[LLMCallable] = None
+    spill_store: Optional[LocalSpillStore] = None
+    spill_policy: Optional[SpillPolicy] = None
+    spill_refs: List[Dict[str, Any]] = field(default_factory=list)
     seq_id: int = 0
     swimlane_events: List[Dict[str, Any]] = field(default_factory=list)
     persisted_events: List[Dict[str, Any]] = field(default_factory=list)
@@ -738,6 +743,38 @@ class _IncidentRunContext:
         self.persisted_events.append(payload)
         self.queue.put_nowait(payload)
         return payload
+
+    async def maybe_spill_tool_result(
+        self,
+        tool_name: str,
+        round_no: int,
+        payload: Any,
+    ) -> Optional[Dict[str, Any]]:
+        if self.spill_policy is None or not self.spill_policy.enabled:
+            return None
+        outcome = await asyncio.to_thread(
+            apply_spill_policy,
+            store=self.spill_store,
+            policy=self.spill_policy,
+            session_id=self.session_id,
+            incident_id=self.incident_id,
+            tool_name=tool_name,
+            round_no=round_no,
+            payload=payload,
+        )
+        if outcome.spilled and outcome.spill_ref is not None:
+            ref_dict = outcome.spill_ref.to_dict()
+            self.spill_refs.append(ref_dict)
+            self.emit(
+                "tool_spilled",
+                {
+                    "tool_name": tool_name,
+                    "round": int(round_no),
+                    "spill_ref": ref_dict,
+                },
+            )
+            return ref_dict
+        return None
 
 
 _CTX_LOCK = threading.RLock()
@@ -810,6 +847,7 @@ async def _node_fast_pass(state: SupervisorGraphState) -> Dict[str, Any]:
             "artifact": yms_r1,
         },
     )
+    await ctx.maybe_spill_tool_result("yms-agent", 1, yms_r1)
     ctx.emit(
         "stage",
         {
@@ -868,6 +906,7 @@ async def _node_parallel_triage(state: SupervisorGraphState) -> Dict[str, Any]:
             "artifact": yms_r1,
         },
     )
+    await ctx.maybe_spill_tool_result("yms-agent", 1, yms_r1)
 
     # Identify Etch chambers to probe in Round 1
     etch_targets: List[Dict[str, str]] = []
@@ -926,6 +965,7 @@ async def _node_parallel_triage(state: SupervisorGraphState) -> Dict[str, Any]:
                     "artifact": f_art,
                 },
             )
+            await ctx.maybe_spill_tool_result(f"fdc-agent:{ck}", 1, f_art)
 
     return {"fdc_round1": fdc_r1_map}
 
@@ -1015,6 +1055,7 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
                 "artifact": yms_r2,
             },
         )
+        await ctx.maybe_spill_tool_result("yms-agent", 2, yms_r2)
 
     # Merge FDC targets from conflict detector + any newly surfaced Etch suspects from YMS Round 2
     # (skipping chambers already unreachable in Round 1 so partial FDC degradation does not stall Round 2)
@@ -1081,6 +1122,7 @@ async def _node_reverify(state: SupervisorGraphState) -> Dict[str, Any]:
                     "artifact": f_art,
                 },
             )
+            await ctx.maybe_spill_tool_result(f"fdc-agent:{ck}", 2, f_art)
 
     return {
         "reverify_rounds": current_round,
@@ -1234,6 +1276,7 @@ async def _node_arbitration(state: SupervisorGraphState) -> Dict[str, Any]:
         sqlite_store=ctx.store,
         settings=ctx.settings,
         llm_callable=ctx.llm_callable,
+        spill_refs=list(ctx.spill_refs),
     )
 
     ctx.emit("arbitration", {"decision": decision})
@@ -1329,6 +1372,8 @@ async def _node_escalated(state: SupervisorGraphState) -> Dict[str, Any]:
         "action": "preventive_hold_only_no_auto_quarantine",
     }
     ctx.emit("dispatch_plan", {"blast_radius": blast, "schedule": schedule})
+    await ctx.maybe_spill_tool_result("calc_blast_radius", 1, blast)
+    await ctx.maybe_spill_tool_result("solve_etch_dispatch_cpsat", 1, schedule)
 
     return {
         "quarantined_chamber": None,
@@ -1555,6 +1600,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
     updated_arb["cited_evidence_ids"] = cited
 
     ctx.emit("dispatch_plan", {"blast_radius": blast, "schedule": schedule})
+    await ctx.maybe_spill_tool_result("calc_blast_radius", 1, blast)
+    await ctx.maybe_spill_tool_result("solve_etch_dispatch_cpsat", 1, schedule)
 
     return {
         "arbitration": updated_arb,
@@ -1684,14 +1731,33 @@ async def stream_supervisor_incident(
     active_trace = trace_id or f"tr-{uuid.uuid4().hex[:12]}"
     created_at = _utc_now_iso()
 
+    spill_policy = SpillPolicy(
+        enabled=cfg.spill_enabled,
+        max_inline_tokens=cfg.spill_max_inline_tokens,
+        ttl_seconds=cfg.spill_ttl_sec,
+        max_total_bytes=cfg.spill_max_total_bytes,
+    )
+    spill_store = (
+        get_spill_store(
+            cfg.spill_dir,
+            ttl_seconds=cfg.spill_ttl_sec,
+            max_total_bytes=cfg.spill_max_total_bytes,
+        )
+        if spill_policy.enabled
+        else None
+    )
+
     ctx = _IncidentRunContext(
         incident_id=incident_id,
+        session_id=session_id,
         transport=active_transport,
         store=active_store,
         settings=cfg,
         started_perf=time.perf_counter(),
         created_at=created_at,
         llm_callable=llm_callable,
+        spill_store=spill_store,
+        spill_policy=spill_policy,
     )
     with _CTX_LOCK:
         _ACTIVE_CONTEXTS[incident_id] = ctx
@@ -1716,6 +1782,14 @@ async def stream_supervisor_incident(
             arb = final_state.get("arbitration") or {}
             final_blast = final_state.get("blast_radius") or {}
             final_sched = final_state.get("schedule") or {}
+            tok_usage = dict(
+                final_state.get("token_usage")
+                or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "llm_calls": 0}
+            )
+            if ctx.spill_refs:
+                tok_usage["spill_count"] = len(ctx.spill_refs)
+                arb = dict(arb)
+                arb["spill_refs"] = list(ctx.spill_refs)
             record: Dict[str, Any] = {
                 "incident_id": incident_id,
                 "scenario_id": scenario_id,
@@ -1741,8 +1815,7 @@ async def stream_supervisor_incident(
                 "schedule": final_sched,
                 "committed_order": None,
                 "latency_ms": elapsed_ms,
-                "token_usage": final_state.get("token_usage")
-                or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "llm_calls": 0},
+                "token_usage": tok_usage,
                 "trace_id": active_trace,
                 "created_at": created_at,
                 "updated_at": _utc_now_iso(),
@@ -1834,4 +1907,9 @@ async def stream_supervisor_incident(
                 pass
         with _CTX_LOCK:
             _ACTIVE_CONTEXTS.pop(incident_id, None)
+        if spill_store is not None:
+            try:
+                await asyncio.to_thread(spill_store.prune_expired, min_interval_sec=300.0)
+            except Exception:
+                pass
         reclaim_cold_working_set(60.0)

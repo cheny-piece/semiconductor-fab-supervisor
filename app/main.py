@@ -45,6 +45,7 @@ from app.security import (
     get_auth_mode_info,
     require_min_role,
 )
+from app.spill import get_spill_store, is_valid_spill_identifier
 from app.supervisor.graph import (
     bridge_call_mcp_tool,
     bridge_commit_disposition_with_token,
@@ -1258,7 +1259,7 @@ async def prune_storage_admin(body: StoragePruneRequest, request: Request) -> Di
         enforce_demo_delete_guard(cfg)
     trace_id = _trace_id_from_request(request)
     store = get_sqlite_store(cfg.supervisor_db_path)
-    return await asyncio.to_thread(
+    prune_result = await asyncio.to_thread(
         store.prune_old_records,
         keep_recent_incidents=body.keep_recent_incidents,
         max_audit_events=body.max_audit_events,
@@ -1267,6 +1268,66 @@ async def prune_storage_admin(body: StoragePruneRequest, request: Request) -> Di
         trace_id=trace_id,
         storage_budget_mb=cfg.sqlite_storage_budget_mb,
     )
+    spill_store = get_spill_store(
+        cfg.spill_dir,
+        ttl_seconds=cfg.spill_ttl_sec,
+        max_total_bytes=cfg.spill_max_total_bytes,
+    )
+    spill_prune = await asyncio.to_thread(spill_store.prune_expired, dry_run=body.dry_run)
+    prune_result["spill_prune"] = spill_prune
+    return prune_result
+
+
+@app.get("/api/supervisor/spills/{session_id}")
+async def list_session_spill_refs(session_id: str) -> Dict[str, Any]:
+    """List non-expired spilled tool result locators for a consultation session."""
+    if not is_valid_spill_identifier(session_id):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_spill_identifier", "reason": "非法会话编号格式。"},
+        )
+    cfg = get_settings()
+    spill_store = get_spill_store(
+        cfg.spill_dir,
+        ttl_seconds=cfg.spill_ttl_sec,
+        max_total_bytes=cfg.spill_max_total_bytes,
+    )
+    items = await asyncio.to_thread(spill_store.list_session_spills, session_id)
+    return {"ok": True, "session_id": session_id, "count": len(items), "items": items}
+
+
+@app.get("/api/supervisor/spills/{session_id}/{spill_id}")
+async def read_spilled_tool_result(
+    session_id: str,
+    spill_id: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=4000, ge=1, le=65536),
+) -> Dict[str, Any]:
+    """Read a bounded slice of an on-disk spilled tool payload by SpillRef coordinates."""
+    if not is_valid_spill_identifier(session_id) or not is_valid_spill_identifier(spill_id):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_spill_identifier", "reason": "非法溢出定位符格式。"},
+        )
+    cfg = get_settings()
+    spill_store = get_spill_store(
+        cfg.spill_dir,
+        ttl_seconds=cfg.spill_ttl_sec,
+        max_total_bytes=cfg.spill_max_total_bytes,
+    )
+    record = await asyncio.to_thread(
+        spill_store.read_spill,
+        session_id,
+        spill_id,
+        offset=offset,
+        limit=limit,
+    )
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "spill_not_found", "session_id": session_id, "spill_id": spill_id},
+        )
+    return {"ok": True, **record}
 
 
 @app.post("/api/mcp/rpc")
@@ -1533,6 +1594,13 @@ async def get_observability() -> Dict[str, Any]:
     with _LAST_FLYWHEEL_CHECK_LOCK:
         last_replay_check = dict(_LAST_FLYWHEEL_REPLAY_CHECK) if _LAST_FLYWHEEL_REPLAY_CHECK else None
 
+    spill_store = get_spill_store(
+        cfg.spill_dir,
+        ttl_seconds=cfg.spill_ttl_sec,
+        max_total_bytes=cfg.spill_max_total_bytes,
+    )
+    spill_storage = await asyncio.to_thread(spill_store.get_storage_stats)
+
     mem = get_memory_telemetry(
         rss_budget_mb=cfg.rss_budget_mb,
         container_mem_limit_mb=cfg.container_mem_limit_mb,
@@ -1557,6 +1625,7 @@ async def get_observability() -> Dict[str, Any]:
         "memory_flywheel": stats["memory_flywheel"],
         "latency_summary": latency_summary,
         "storage": stats["storage"],
+        "spill_storage": spill_storage,
         "recent_incidents": stats["recent_incidents"],
         "benchmark_summary": benchmark_summary,
         "benchmark_source": benchmark_source,

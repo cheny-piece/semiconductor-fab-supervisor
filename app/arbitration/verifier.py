@@ -432,6 +432,7 @@ def _build_compact_llm_prompt_json(
     decision: Dict[str, Any],
     allowed_ids: List[str],
     pitfall_warnings: Optional[List[Dict[str, Any]]] = None,
+    spill_refs: Optional[List[Dict[str, Any]]] = None,
     max_chars: int = 2800,
 ) -> str:
     """Serialize arbitration prompt as valid JSON while guaranteeing allowed_evidence_ids & pitfalls are never truncated."""
@@ -451,6 +452,17 @@ def _build_compact_llm_prompt_json(
         }
         for f in (decision.get("falsified_suspects") or [])[:4]
     ]
+    compact_spills = [
+        {
+            "spill_id": str(s.get("spill_id") or ""),
+            "tool": str(s.get("tool_name") or s.get("tool") or "tool"),
+            "round": int(s.get("round") or 1),
+            "tokens": int(s.get("estimated_tokens") or s.get("tokens") or 0),
+            "summary": str(s.get("summary") or "")[:120],
+        }
+        for s in (spill_refs or [])[:6]
+        if isinstance(s, dict) and s.get("spill_id")
+    ]
     payload: Dict[str, Any] = {
         "allowed_evidence_ids": allowed_ids[:40],
         "pitfall_warnings": compact_pitfalls,
@@ -469,6 +481,8 @@ def _build_compact_llm_prompt_json(
         ],
         "falsified_suspects": compact_falsified,
     }
+    if compact_spills:
+        payload["spill_index"] = compact_spills
     serialized = json.dumps(payload, ensure_ascii=False)
     if len(serialized) <= max_chars:
         return serialized
@@ -478,6 +492,16 @@ def _build_compact_llm_prompt_json(
         {"tool_id": f["tool_id"], "chamber_id": f["chamber_id"]}
         for f in compact_falsified[:2]
     ]
+    if compact_spills:
+        payload["spill_index"] = [
+            {
+                "spill_id": s["spill_id"],
+                "tool": s["tool"],
+                "round": s["round"],
+                "summary": s["summary"][:48],
+            }
+            for s in compact_spills[:4]
+        ]
     serialized = json.dumps(payload, ensure_ascii=False)
     if len(serialized) <= max_chars:
         return serialized
@@ -486,6 +510,8 @@ def _build_compact_llm_prompt_json(
     payload["pitfall_warnings"] = [
         {"pitfall_id": p["pitfall_id"], "note": p["note"][:36]} for p in compact_pitfalls[:2]
     ]
+    if compact_spills:
+        payload["spill_index"] = [{"spill_id": s["spill_id"], "tool": s["tool"]} for s in compact_spills[:3]]
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -543,6 +569,7 @@ async def verify_and_finalize_arbitration(
     sqlite_store: Optional[SQLiteSupervisorStore] = None,
     settings: Optional[Settings] = None,
     llm_callable: Optional[LLMCallable] = None,
+    spill_refs: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Enforce Verify -> Reflect (<=1 retry) -> Safe Deterministic Fallback on arbitration decision."""
     cfg = settings or get_settings()
@@ -588,6 +615,7 @@ async def verify_and_finalize_arbitration(
             decision=decision,
             allowed_ids=allowed_ids,
             pitfall_warnings=pitfall_warnings,
+            spill_refs=spill_refs,
         )
         messages: List[Dict[str, str]] = [
             {

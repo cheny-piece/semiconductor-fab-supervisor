@@ -417,6 +417,11 @@ class Settings:
     container_mem_limit_mb: float = 256.0
     max_json_body_bytes: int = 4 * 1024 * 1024
     sqlite_storage_budget_mb: float = 64.0
+    spill_dir: Path = BASE_DIR / "data" / "spills"
+    spill_enabled: bool = True
+    spill_max_inline_tokens: int = 1200
+    spill_ttl_sec: int = 86400
+    spill_max_total_bytes: int = 32 * 1024 * 1024
 
 
 def get_settings() -> Settings:
@@ -424,6 +429,13 @@ def get_settings() -> Settings:
     raw_mode = os.getenv("TRANSPORT_MODE", "snapshot").strip().lower()
     transport_mode = "live" if raw_mode == "live" else "snapshot"
     raw_db = os.getenv("SUPERVISOR_DB_PATH") or os.getenv("SQLITE_PATH")
+    resolved_db_path = _resolve_path(raw_db, "data/supervisor.db")
+    raw_spill_dir = os.getenv("SPILL_DIR")
+    resolved_spill_dir = (
+        _resolve_path(raw_spill_dir, "data/spills")
+        if raw_spill_dir and raw_spill_dir.strip()
+        else (resolved_db_path.parent / "spills")
+    )
     return Settings(
         app_host=os.getenv("APP_HOST", "127.0.0.1").strip(),
         app_port=_as_int(os.getenv("APP_PORT"), 8003),
@@ -431,7 +443,7 @@ def get_settings() -> Settings:
         fdc_base_url=os.getenv("FDC_BASE_URL", "http://127.0.0.1:8001").strip().rstrip("/"),
         yms_base_url=os.getenv("YMS_BASE_URL", "http://127.0.0.1:8002").strip().rstrip("/"),
         a2a_timeout_sec=_as_float(os.getenv("A2A_TIMEOUT_SEC"), 5.0),
-        supervisor_db_path=_resolve_path(raw_db, "data/supervisor.db"),
+        supervisor_db_path=resolved_db_path,
         snapshot_fixtures_path=_resolve_path(
             os.getenv("SNAPSHOT_FIXTURES_PATH"),
             "data/snapshots/a2a_recorded_fixtures.jsonl",
@@ -459,4 +471,9 @@ def get_settings() -> Settings:
         container_mem_limit_mb=_as_float(os.getenv("CONTAINER_MEM_LIMIT_MB"), 256.0),
         max_json_body_bytes=max(1024, _as_int(os.getenv("MAX_JSON_BODY_BYTES"), 4 * 1024 * 1024)),
         sqlite_storage_budget_mb=max(1.0, _as_float(os.getenv("SQLITE_STORAGE_BUDGET_MB"), 64.0)),
+        spill_dir=resolved_spill_dir,
+        spill_enabled=_as_bool(os.getenv("SPILL_ENABLED"), True),
+        spill_max_inline_tokens=max(64, _as_int(os.getenv("SPILL_MAX_INLINE_TOKENS"), 1200)),
+        spill_ttl_sec=max(60, _as_int(os.getenv("SPILL_TTL_SEC"), 86400)),
+        spill_max_total_bytes=max(64 * 1024, _as_int(os.getenv("SPILL_MAX_TOTAL_BYTES"), 32 * 1024 * 1024)),
     )
