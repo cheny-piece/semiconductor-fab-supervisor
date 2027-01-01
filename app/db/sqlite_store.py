@@ -2249,6 +2249,46 @@ class SQLiteSupervisorStore:
                     else 0.0
                 )
                 quota = self._get_quota_status_on_conn(conn, daily_limit=daily_limit)
+                all_quota_row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(used_calls), 0) AS all_calls,
+                           COALESCE(SUM(prompt_tokens), 0) AS all_prompt_tokens,
+                           COALESCE(SUM(completion_tokens), 0) AS all_completion_tokens
+                    FROM daily_llm_quota;
+                    """
+                ).fetchone()
+                all_quota_calls = int(all_quota_row["all_calls"]) if all_quota_row else 0
+                all_quota_tokens = (
+                    int(all_quota_row["all_prompt_tokens"]) + int(all_quota_row["all_completion_tokens"])
+                    if all_quota_row
+                    else 0
+                )
+
+                token_rows = conn.execute(
+                    """
+                    SELECT token_usage_json FROM incidents
+                    WHERE COALESCE(is_simulated, 0) = 0
+                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%';
+                    """
+                ).fetchall()
+                incident_total_tokens = 0
+                llm_invoked_incidents = 0
+                for tr in token_rows:
+                    try:
+                        tu_obj = json.loads(tr["token_usage_json"] or "{}")
+                    except Exception:
+                        tu_obj = {}
+                    tok = int(tu_obj.get("total_tokens") or 0) if isinstance(tu_obj, dict) else 0
+                    if tok > 0:
+                        incident_total_tokens += tok
+                        llm_invoked_incidents += 1
+
+                prod_total_incidents = sum(routing_breakdown.values())
+                quota["all_time_calls"] = all_quota_calls
+                quota["all_time_tokens"] = max(all_quota_tokens, incident_total_tokens)
+                quota["llm_invoked_incidents"] = llm_invoked_incidents
+                quota["deterministic_incidents"] = max(0, prod_total_incidents - llm_invoked_incidents)
+
                 storage = self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
                 return {
                     "quota": quota,

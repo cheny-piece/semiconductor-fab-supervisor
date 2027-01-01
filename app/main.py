@@ -848,22 +848,33 @@ async def update_incident_nl_constraints(
         existing_constraints=rec.get("active_constraints"),
     )
     if not compiled.get("ok"):
+        err_code = str(compiled.get("code") or "constraint_violation")
+        is_unrecognized = err_code == "constraint_parse_unrecognized"
         await asyncio.to_thread(
             store.record_audit_event,
             actor_role=role,
-            action="blocked_constraint_violation",
+            action="unrecognized_constraint_instruction" if is_unrecognized else "blocked_constraint_violation",
             incident_id=incident_id,
             expected_version=body.expected_version,
             detail={"instruction": body.instruction[:300], "violation": compiled},
             trace_id=trace_id,
         )
+        detail_payload: Dict[str, Any] = {
+            "code": err_code,
+            "violated_rule": compiled.get("violated_rule")
+            or ("unrecognized_instruction" if is_unrecognized else "qualification_hard_matrix"),
+            "reason": compiled.get("reason")
+            or (
+                "未识别出可执行的排产约束要素，请明确腔室或批次编号及目标动作。"
+                if is_unrecognized
+                else "排程约束违反安全与工艺资质硬红线。"
+            ),
+        }
+        if isinstance(compiled.get("suggestions"), list) and compiled.get("suggestions"):
+            detail_payload["suggestions"] = compiled["suggestions"]
         raise HTTPException(
             status_code=422,
-            detail={
-                "code": compiled.get("code") or "constraint_violation",
-                "violated_rule": compiled.get("violated_rule") or "qualification_hard_matrix",
-                "reason": compiled.get("reason") or "排程约束违反安全与工艺资质硬红线。",
-            },
+            detail=detail_payload,
         )
 
     new_constraints = compiled.get("constraints") or {}
@@ -1601,6 +1612,21 @@ async def get_observability() -> Dict[str, Any]:
     )
     spill_storage = await asyncio.to_thread(spill_store.get_storage_stats)
 
+    llm_configured = bool(cfg.deepseek_api_key)
+    llm_runtime = {
+        "llm_configured": llm_configured,
+        "mode": "llm_hybrid" if llm_configured else "deterministic_only",
+        "mode_label": "DeepSeek + 确定性双轨" if llm_configured else "确定性引擎（未配 LLM Key）",
+        "model": cfg.deepseek_model if llm_configured else "",
+        "quota_date_utc": quota.get("quota_date"),
+        "today_calls": int(quota.get("used_calls") or 0),
+        "today_tokens": int(quota.get("total_tokens") or 0),
+        "all_time_calls": int(quota.get("all_time_calls") or 0),
+        "all_time_tokens": int(quota.get("all_time_tokens") or 0),
+        "llm_invoked_incidents": int(quota.get("llm_invoked_incidents") or 0),
+        "deterministic_incidents": int(quota.get("deterministic_incidents") or 0),
+    }
+
     mem = get_memory_telemetry(
         rss_budget_mb=cfg.rss_budget_mb,
         container_mem_limit_mb=cfg.container_mem_limit_mb,
@@ -1619,6 +1645,8 @@ async def get_observability() -> Dict[str, Any]:
         "total_incidents": total_incidents,
         "avg_latency_ms": latency_summary.get("avg_latency_ms"),
         "total_tokens": int(quota.get("total_tokens") or 0),
+        "all_time_tokens": int(quota.get("all_time_tokens") or 0),
+        "llm_runtime": llm_runtime,
         "quota": quota,
         "routing_breakdown": routing_breakdown,
         "conflict_stats": stats["conflict_stats"],

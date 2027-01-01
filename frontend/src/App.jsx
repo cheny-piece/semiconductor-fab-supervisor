@@ -1155,6 +1155,7 @@ export default function App() {
             detail?.reason ||
             extractReadableError(body, 422) ||
             "该排产指令违反物理工艺资质矩阵或 HITL 安全红线，已被确定性护栏拒绝！",
+          suggestions: Array.isArray(detail?.suggestions) ? detail.suggestions : [],
         });
         return;
       }

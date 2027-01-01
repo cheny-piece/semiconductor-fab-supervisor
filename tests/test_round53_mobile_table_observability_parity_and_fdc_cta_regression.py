@@ -85,7 +85,7 @@ def test_round53_happy_path_mobile_table_protocol_parity_and_fdc_single_cta() ->
     assert '../utils/labels.js' in proto and "formatRejectCategoryLabel" in proto
     assert 'formatRejectCategoryLabel(cat, "其他驳回")' in proto
     assert "const simulatedIncidentsCount = Number(memoryFlywheel.simulated_incidents_count ?? 0);" in proto
-    assert "`生产工单 ${totalIncidents} (+${simulatedIncidentsCount} 实测)`" in proto
+    assert "`累计生产工单 ${totalIncidents} (+${simulatedIncidentsCount} 实测)`" in proto
 
     fdc = _read_frontend("components/FdcWorkbenchView.jsx")
     step1_match = re.search(
@@ -116,7 +116,7 @@ def test_round53_boundary_empty_db_observability_and_zero_sim_branch(api_client:
 
     proto = _read_frontend("components/ProtocolAndEvalView.jsx")
     assert "simulatedIncidentsCount > 0" in proto
-    assert "`累计工单 ${totalIncidents}`" in proto
+    assert "`累计生产工单 ${totalIncidents}`" in proto
 
 
 # ---------------- Category 3: Negative & Hygiene — Zero Local Dict Drift & Zero Dual Primary CTA ----------------

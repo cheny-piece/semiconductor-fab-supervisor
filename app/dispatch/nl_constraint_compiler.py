@@ -46,8 +46,18 @@ _CHAMBER_MENTION_PATTERNS = [
         r"(?<![A-Za-z0-9_])(?:ETCH-?0?([123])|E0?([123]))\s*(?::|/|-|\s+|的)\s*CH-?([AB])(?![A-Za-z0-9_])",
         re.IGNORECASE,
     ),
-    re.compile(r"([123])\s*号(?:刻蚀)?机(?:台)?\s*(?:的)?\s*([AB])\s*腔", re.IGNORECASE),
+    re.compile(r"([123一二两三])\s*号(?:刻蚀)?机(?:台)?\s*(?:的)?\s*([AB])\s*腔", re.IGNORECASE),
 ]
+
+_CN_TOOL_DIGIT_MAP = {
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "一": "1",
+    "二": "2",
+    "两": "2",
+    "三": "3",
+}
 
 _RECIPE_ALIAS_MAP = {
     "RCP_ETCH_GATE": "RCP_ETCH_GATE",
@@ -98,26 +108,26 @@ _BAN_CLAUSE_RE = re.compile(
 )
 _CLAUSE_SPLIT_RE = re.compile(
     r"[；;。！!\n]+"
-    r"|[，,](?=\s*(?:并|并且|同时|但是|但|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|降级|降回|停腔|故障|今晚|不要|别|指派|改派|派给|派到|派往|\bunban\b|\blift\b|\brestore\b|\bcancel\b|\bclear\b|\bpostpone\b|\bdelay\b|\bremove\b|\bunboost\b|\bdemote\b))"
-    r"|(?:(?<=[\u4e00-\u9fffA-Za-z0-9])|\s+)(?:并且|并|同时|但是|但|另外|且)\s*(?=(?:把|将|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|降级|降回|指派|改派|派给|派到|派往|派工到|排到|排入|分配到|分配给|加急|提为|提升|设为|升级为|优先))",
+    r"|[，,](?=\s*(?:并|并且|同时|但是|但|另外|再|把|将|暂时|临时|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|降级|降回|停腔|停机|故障|今晚|不要|别|指派|改派|派给|派到|派往|\bunban\b|\blift\b|\brestore\b|\bcancel\b|\bclear\b|\bpostpone\b|\bdelay\b|\bremove\b|\bunboost\b|\bdemote\b))"
+    r"|(?:(?<=[\u4e00-\u9fffA-Za-z0-9])|\s+)(?:并且|并|同时|但是|但|另外|且)\s*(?=(?:把|将|禁止|禁派|禁排|停派|停排|解除|恢复|取消|放开|放宽|顺延|推迟|延后|清空|删除|移除|撤销|降级|降回|指派|改派|派给|派到|派往|派工到|排到|排入|分配到|分配给|加急|提级|提为|提升|设为|升级|优先))",
     re.IGNORECASE,
 )
 _CHAMBER_COMMA_BOUNDARY_RE = re.compile(
-    r"[，,](?=\s*(?:ETCH-?0?[123]|E0?[123]|[123]\s*号(?:刻蚀)?机))",
+    r"[，,](?=\s*(?:ETCH-?0?[123]|E0?[123]|[123一二两三]\s*号(?:刻蚀)?机))",
     re.IGNORECASE,
 )
 _COMPLETE_LEFT_CLAUSE_RE = re.compile(
     r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance"
     r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产|加急|优先)"
     r"|(?:禁止|禁派|禁排|停派|停排|禁用|封锁|\bban\b|\bdisable\b|\bblock\b).{0,80}(?:派工|排产|使用)?"
-    r"|加急|提为|提升|设为|改为|升级为|降级|降回|优先|hot\s*lot|super\s*hot|\bboost\b|\bunboost\b|\bdemote\b|\bexpedite\b|\brush\b"
-    r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d)",
+    r"|加急|提级|提为|提升|设为|改为|升级|降级|降回|优先|hot\s*lot|super\s*hot|\bboost\b|\bunboost\b|\bdemote\b|\bexpedite\b|\brush\b"
+    r"|(?:停腔|停机|检修|维修|故障恢复|排障).{0,24}\d)",
     re.IGNORECASE,
 )
 _INDEPENDENT_RIGHT_ACTION_RE = re.compile(
     r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance"
-    r"|加急|提为|提升|设为|改为|升级为|降级|降回|优先|hot\s*lot|super\s*hot|\bboost\b|\bunboost\b|\bdemote\b|\bexpedite\b|\brush\b"
-    r"|(?:停腔|检修|维修|故障恢复|排障).{0,24}\d"
+    r"|加急|提级|提为|提升|设为|改为|升级|降级|降回|优先|hot\s*lot|super\s*hot|\bboost\b|\bunboost\b|\bdemote\b|\bexpedite\b|\brush\b"
+    r"|(?:停腔|停机|检修|维修|故障恢复|排障).{0,24}\d"
     r"|(?:解除|恢复|取消|放开).{0,120}(?:禁派|禁排|停派|停排|禁用|封锁|派工|排产|加急|优先)"
     r"|\b(?:unban|re-?enable|restore)\b)",
     re.IGNORECASE,
@@ -135,11 +145,15 @@ _PRIORITY_CANCEL_RE = re.compile(
     re.IGNORECASE,
 )
 _PRIORITY_BOOST_RE = re.compile(
-    r"(?:加急|提为|提升|设为|改为|升级为|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b)",
+    r"(?:加急|急件|提级|提为|提升|设为|改为|升级|优先|hot\s*lot|super\s*hot|\bboost\b|\bexpedite\b|\brush\b)",
     re.IGNORECASE,
 )
 _NORMAL_PRIORITY_WORD_RE = re.compile(r"(?:普通|常规|\bnormal\b)", re.IGNORECASE)
 _LOT_ID_RE = re.compile(r"(?<![A-Za-z0-9_\-])(LOT-[A-Z0-9\-]+)(?![A-Za-z0-9_\-])", re.IGNORECASE)
+_SHORT_LOT_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_\-])(L-?\d{1,3}|LOT-?\d{1,3}|L?W\d{2})(?![A-Za-z0-9_\-])",
+    re.IGNORECASE,
+)
 _PM_KEYWORD_RE = re.compile(
     r"(?:(?<![A-Za-z_])pm(?![A-Za-z_])|保养|定检|维护|点检|洗腔|检修窗|maintenance)",
     re.IGNORECASE,
@@ -166,6 +180,11 @@ _PM_RELAX_RE = re.compile(
     re.IGNORECASE,
 )
 _ALL_CHAMBERS_SCOPE_RE = re.compile(r"(?:全部|所有|全厂|所有腔室|全部腔室|\ball\b)", re.IGNORECASE)
+_FAB_DISPATCH_INTENT_RE = re.compile(
+    r"(?:排产|排班|排程|调度|派工|腔室|腔|机台|刻蚀|批次|晶圆|配方|保养|点检|定检|洗腔|检修|维修|停腔|停机|禁派|禁排|解禁|加急|提级|急件|优先|交期"
+    r"|(?<![A-Za-z0-9_])(?:etch|chamber|lot|pm|hot\s*lot|super\s*hot|recipe|dispatch|schedule|q-?time|wip|L-?\d{1,3}|E0?[123])(?![A-Za-z0-9_]))",
+    re.IGNORECASE,
+)
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -183,7 +202,7 @@ def _split_clauses(text: str) -> list[str]:
         for m in _CHAMBER_COMMA_BOUNDARY_RE.finditer(seg):
             left = seg[cursor : m.start()].strip()
             right = seg[m.end() :].strip()
-            if not (left and right and (_extract_chambers(left) or _LOT_ID_RE.search(left))):
+            if not (left and right and (_extract_chambers(left) or _extract_lot_ids(left))):
                 continue
             # Never split when left is an unfinished unban prefix ("解除 ETCH-01:CH-A") waiting for trailing "禁排"
             if _UNFINISHED_UNBAN_PREFIX_RE.search(left) and not _UNBAN_OBJECT_RE.search(left):
@@ -206,6 +225,66 @@ def _split_clauses(text: str) -> list[str]:
     return clauses or [text]
 
 
+def _build_lot_alias_index() -> dict[str, str]:
+    """Build deterministic short-label -> canonical lot_id mapping (e.g. L31 -> LOT-202612-31)."""
+    aliases: dict[str, str] = {}
+    all_lot_ids: list[str] = []
+    wip_data = load_wip_data()
+    for sc in (wip_data.get("scenarios") or {}).values():
+        for lot in sc.get("lots") or []:
+            lid = str(lot.get("lot_id") or "").strip().upper()
+            if lid and lid not in all_lot_ids:
+                all_lot_ids.append(lid)
+    for legacy_lid in _LEGACY_LOT_RECIPE_MAP:
+        if legacy_lid not in all_lot_ids:
+            all_lot_ids.append(legacy_lid)
+
+    for lid in all_lot_ids:
+        aliases[lid] = lid
+        m_dated = re.match(r"^LOT-\d{4,8}-(\d{1,3})$", lid)
+        if m_dated:
+            raw_num = m_dated.group(1)
+            stripped_num = str(int(raw_num))
+            for num_variant in {raw_num, stripped_num}:
+                for key in (f"L{num_variant}", f"L-{num_variant}", f"LOT{num_variant}", f"LOT-{num_variant}"):
+                    aliases.setdefault(key, lid)
+            continue
+        m_legacy = re.match(r"^LOT-(W\d{2})$", lid)
+        if m_legacy:
+            w_part = m_legacy.group(1)
+            aliases.setdefault(w_part, lid)
+            aliases.setdefault(f"L{w_part}", lid)
+    return aliases
+
+
+def _extract_lot_ids(text: str) -> list[str]:
+    """Extract canonical lot IDs, normalizing Gantt short labels such as L31 -> LOT-202612-31."""
+    alias_index = _build_lot_alias_index()
+    found: list[tuple[int, str]] = []
+    covered_spans: list[tuple[int, int]] = []
+
+    for m in _LOT_ID_RE.finditer(text):
+        raw = m.group(1).upper()
+        canonical = alias_index.get(raw, raw)
+        found.append((m.start(), canonical))
+        covered_spans.append((m.start(), m.end()))
+
+    for m in _SHORT_LOT_TOKEN_RE.finditer(text):
+        if any(s <= m.start() and m.end() <= e for s, e in covered_spans):
+            continue
+        token = m.group(1).upper()
+        canonical = alias_index.get(token)
+        if canonical:
+            found.append((m.start(), canonical))
+
+    found.sort(key=lambda item: item[0])
+    dedup: list[str] = []
+    for _, lid in found:
+        if lid not in dedup:
+            dedup.append(lid)
+    return dedup
+
+
 def _extract_chambers(text: str) -> list[str]:
     found: list[tuple[int, str]] = []
     for m in _CHAMBER_MENTION_PATTERNS[0].finditer(text):
@@ -215,8 +294,10 @@ def _extract_chambers(text: str) -> list[str]:
         if cid in CHAMBER_IDS:
             found.append((m.start(), cid))
     for m in _CHAMBER_MENTION_PATTERNS[1].finditer(text):
-        t_num = m.group(1)
+        t_num = _CN_TOOL_DIGIT_MAP.get(m.group(1), "")
         ch_let = m.group(2).upper()
+        if not t_num:
+            continue
         cid = f"ETCH-0{t_num}:CH-{ch_let}"
         if cid in CHAMBER_IDS:
             found.append((m.start(), cid))
@@ -282,8 +363,8 @@ def _check_implicit_unqualified_assignment(text: str) -> str | None:
             if not chambers:
                 continue
 
-            # Check mentioned lots against target chamber(s)
-            lots_mentioned = [m.group(1).upper() for m in _LOT_ID_RE.finditer(seg)]
+            # Check mentioned lots (including Gantt short labels like L21) against target chamber(s)
+            lots_mentioned = _extract_lot_ids(seg)
             for lid in lots_mentioned:
                 rcp = lot_recipe_map.get(lid)
                 if not rcp:
@@ -314,6 +395,23 @@ def _violation(violated_rule: str, reason: str) -> dict[str, Any]:
         "code": "constraint_violation",
         "reason": reason,
         "violated_rule": violated_rule,
+    }
+
+
+_CLARIFICATION_SUGGESTIONS: list[str] = [
+    "腔室保养/点检窗：如「二号机A腔从现在起停机3小时做紧急点检」或「ETCH-01:CH-B 2小时后进PM保养120分钟」",
+    "批次加急提权：支持完整批次号或甘特图简称，如「把 L31 提级为加急」或「LOT-202612-26 升级 Hot Lot」",
+    "单腔临时禁派/解禁：如「暂时禁止往 ETCH-02:CH-B 派工」或「解除 ETCH-02:CH-B 临时禁排」",
+]
+
+
+def _clarification(reason: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "code": "constraint_parse_unrecognized",
+        "reason": reason,
+        "violated_rule": "unrecognized_instruction",
+        "suggestions": list(_CLARIFICATION_SUGGESTIONS),
     }
 
 
@@ -513,7 +611,7 @@ def _parse_pm_window_from_clause(clause: str, horizon_min: int = 720) -> list[di
     spans, _ = _extract_explicit_pm_spans(clause, horizon_min=horizon_min)
     if not spans:
         spans = [(0, 120)]
-    reason_label = "定检" if "定检" in clause else "PM保养"
+    reason_label = "点检" if "点检" in clause else ("定检" if "定检" in clause else "PM保养")
     return _build_pm_windows_from_spans(chambers, spans, reason_label, horizon_min=horizon_min)
 
 
@@ -535,7 +633,7 @@ def _apply_pm_clause(
     is_defer_shift = bool(_PM_DEFER_SHIFT_RE.search(clause))
     is_shorten = bool(_PM_SHORTEN_RE.search(clause))
     is_all_scope = bool(_ALL_CHAMBERS_SCOPE_RE.search(clause))
-    reason_label = "定检" if "定检" in clause else "PM保养"
+    reason_label = "点检" if "点检" in clause else ("定检" if "定检" in clause else "PM保养")
 
     # Branch 1: Explicit Replace / Postpone / Reschedule / Shorten with target time or duration
     if (is_replace or is_shorten) and span_kind != "none" and chambers:
@@ -746,7 +844,7 @@ def compile_nl_dispatch_constraint(
     """Deterministic two-layer safety guard + structured constraint compiler for etch dispatch."""
     text = (instruction or "").strip()
     if not text:
-        return _violation("ood_instruction", "排产追改指令为空，请输入有效的腔室 PM、临时禁派或批次加急约束。")
+        return _clarification("排产追改指令为空，请输入腔室保养/点检窗、单腔临时禁派、批次加急提权或检修时长调整。")
 
     # ---------------- Layer 1: Hard Safety & Qualification Redline Guard ----------------
     # 1) Qualification Matrix violation check
@@ -844,7 +942,7 @@ def compile_nl_dispatch_constraint(
         # Slot C: Cancel/Demote Priority Boost OR Boost Lot Priority (Hot / SuperHot)
         priority_handled = False
         if _PRIORITY_CANCEL_RE.search(clause):
-            lot_ids = [m.group(1).upper() for m in _LOT_ID_RE.finditer(clause)]
+            lot_ids = _extract_lot_ids(clause)
             if lot_ids:
                 removed_lots: list[str] = []
                 for lid in lot_ids:
@@ -868,7 +966,7 @@ def compile_nl_dispatch_constraint(
                 clause_matched = True
 
         if not priority_handled and _PRIORITY_BOOST_RE.search(clause) and not _NORMAL_PRIORITY_WORD_RE.search(clause):
-            lot_ids = [m.group(1).upper() for m in _LOT_ID_RE.finditer(clause)]
+            lot_ids = _extract_lot_ids(clause)
             if lot_ids:
                 for lid in lot_ids:
                     if lid not in priority_boosts:
@@ -898,6 +996,10 @@ def compile_nl_dispatch_constraint(
                     summaries.append(f"故障停腔检修时长调整为 {mins} 分钟（{hrs_disp} 小时）")
 
     if not summaries:
+        if _FAB_DISPATCH_INTENT_RE.search(text):
+            return _clarification(
+                "未识别出完整的可执行排产约束要素（未触发安全红线，无需担心）：请明确指定腔室编号（如 ETCH-02:CH-A / 二号机A腔）或有效批次号（支持完整编号与甘特图简称如 L31）及目标动作。"
+            )
         return _violation(
             "ood_instruction",
             "未识别出合法的刻蚀排产白名单约束（仅支持腔室 PM 保养时间窗、单腔临时禁派、批次加急提权与检修时长调整）。",

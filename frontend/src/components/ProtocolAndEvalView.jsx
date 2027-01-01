@@ -795,11 +795,54 @@ export default function ProtocolAndEvalView({
     obs.latency_summary?.avg_latency_ms ??
     obs.latency_trends?.avg_ms ??
     null;
-  const totalTokens =
-    obs.total_tokens ??
-    quotaObj.total_tokens ??
-    obs.token_trends?.total_tokens ??
-    0;
+  const llmRuntime = obs.llm_runtime || {};
+  const quotaDateUtc = llmRuntime.quota_date_utc || quotaObj.quota_date || "";
+  const todayTokens = Number(
+    llmRuntime.today_tokens ??
+      quotaObj.total_tokens ??
+      obs.total_tokens ??
+      obs.token_trends?.total_tokens ??
+      0
+  );
+  const allTimeTokens = Number(
+    llmRuntime.all_time_tokens ??
+      quotaObj.all_time_tokens ??
+      obs.all_time_tokens ??
+      todayTokens
+  );
+  const llmInvokedIncidents = Number(
+    llmRuntime.llm_invoked_incidents ?? quotaObj.llm_invoked_incidents ?? 0
+  );
+  const deterministicIncidents = Number(
+    llmRuntime.deterministic_incidents ??
+      quotaObj.deterministic_incidents ??
+      Math.max(0, totalIncidents - llmInvokedIncidents)
+  );
+  const llmMode =
+    llmRuntime.mode ||
+    (llmRuntime.llm_configured === true
+      ? "llm_hybrid"
+      : llmRuntime.llm_configured === false
+      ? "deterministic_only"
+      : usedToday > 0 || allTimeTokens > 0
+      ? "llm_hybrid"
+      : "deterministic_only");
+  const llmModeLabel =
+    llmRuntime.mode_label ||
+    (llmMode === "llm_hybrid" ? "DeepSeek + 确定性双轨" : "确定性引擎（未配 LLM Key）");
+  const llmModeDetailLine =
+    llmMode === "deterministic_only"
+      ? `推理引擎：${llmModeLabel} · 历史 ${totalIncidents} 单均走确定性零幻觉闭环（0 Token）`
+      : llmInvokedIncidents > 0
+      ? `推理引擎：${llmModeLabel}${llmRuntime.model ? ` (${llmRuntime.model})` : ""} · 历史 LLM ${llmInvokedIncidents} 单 / 确定性 ${deterministicIncidents} 单`
+      : `推理引擎：${llmModeLabel}${llmRuntime.model ? ` (${llmRuntime.model})` : ""} · 今日尚无 LLM 调用，历史 ${deterministicIncidents} 单由确定性引擎闭环`;
+  const tokenSummaryLabel =
+    allTimeTokens > 0 && todayTokens !== allTimeTokens
+      ? `今日 Token ${todayTokens} / 累计 ${allTimeTokens}`
+      : allTimeTokens > 0
+      ? `累计 Token ${allTimeTokens}`
+      : "今日/累计 Token 0 (确定性)";
+  const tokenSummaryTooltip = `配额日期 ${quotaDateUtc || "UTC 今日"}：今日 LLM 调用 ${usedToday} 次、消耗 ${todayTokens} Token；全历史累计消耗 ${allTimeTokens} Token（历史生产工单 ${totalIncidents} 单中，LLM 参与 ${llmInvokedIncidents} 单、确定性/0-Token 快路径 ${deterministicIncidents} 单）。`;
 
   const evalRows = useMemo(() => {
     return EVAL_LEVEL_DEFS.map((row) => {
@@ -1069,10 +1112,17 @@ export default function ProtocolAndEvalView({
               />
             </div>
 
-            <div className="flex items-center justify-between font-mono pt-1">
+            <div
+              className="flex items-center justify-between font-mono pt-1"
+              title={
+                quotaDateUtc
+                  ? `按 UTC 自然日（${quotaDateUtc}）每日零点重置，仅计入当日实时 LLM 调用`
+                  : "按 UTC 自然日重置，仅计入当日实时 LLM 调用"
+              }
+            >
               <span className="text-slate-600 dark:text-slate-300 flex items-center gap-1">
                 <Zap className="w-3 h-3 text-amber-500" />
-                每日 LLM 配额
+                今日 LLM 配额 (UTC)
               </span>
               <span className="font-bold text-slate-900 dark:text-slate-100">
                 剩余 {remainingQuota}/{dailyLimit} 次 ({remainingPct}%)
@@ -1086,19 +1136,25 @@ export default function ProtocolAndEvalView({
                 style={{ width: `${remainingPct}%` }}
               />
             </div>
+            <div
+              className="text-[10px] text-slate-500 dark:text-slate-400 truncate"
+              title={llmModeDetailLine}
+            >
+              {llmModeDetailLine}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
             <span
               title={
                 simulatedIncidentsCount > 0
-                  ? `生产主库 ${totalIncidents} 单 + 隔离实测沙箱 ${simulatedIncidentsCount} 单 = 台账总计 ${allIncidentsCount} 单（飞轮与路由统计默认排除仿真沙箱）`
-                  : `生产主库累计工单 ${totalIncidents} 单`
+                  ? `历史累计生产主库 ${totalIncidents} 单 + 隔离实测沙箱 ${simulatedIncidentsCount} 单 = 台账总计 ${allIncidentsCount} 单（飞轮与路由统计默认排除仿真沙箱）`
+                  : `历史累计生产主库工单 ${totalIncidents} 单`
               }
             >
               {simulatedIncidentsCount > 0
-                ? `生产工单 ${totalIncidents} (+${simulatedIncidentsCount} 实测)`
-                : `累计工单 ${totalIncidents}`}
+                ? `累计生产工单 ${totalIncidents} (+${simulatedIncidentsCount} 实测)`
+                : `累计生产工单 ${totalIncidents}`}
             </span>
             <span>均耗 {avgLatencyMs != null && Number(avgLatencyMs) > 0 ? `${Number(avgLatencyMs).toFixed(1)} ms` : "--"}</span>
             <span>审计 {Number(memoryFlywheel.audit_events_count ?? 0)} 条</span>
@@ -1107,7 +1163,7 @@ export default function ProtocolAndEvalView({
                 SQLite {storageTotalMb.toFixed(2)} MB
               </span>
             )}
-            <span>Token {totalTokens}</span>
+            <span title={tokenSummaryTooltip}>{tokenSummaryLabel}</span>
           </div>
           {Object.keys({ ...routingBreakdown, ...conflictStats }).length > 0 && (
             <div className="flex flex-wrap gap-1 text-[10px]">

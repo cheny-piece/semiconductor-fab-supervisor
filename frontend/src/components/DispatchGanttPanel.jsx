@@ -103,6 +103,11 @@ const CONSTRAINT_CODE_META = {
     subtitle: "排产约束护栏",
     tone: "red",
   },
+  constraint_parse_unrecognized: {
+    title: "未识别出可执行排产约束，请补充要素",
+    subtitle: "指令解析引导",
+    tone: "amber",
+  },
   constraint_edit_not_allowed: {
     title: "当前工单状态禁止追改排程",
     subtitle: "状态机守卫",
@@ -194,6 +199,7 @@ const VIOLATED_RULE_LABELS = {
   qualification_hard_matrix: { label: "工艺资质矩阵红线", tech: "资质硬约束" },
   hitl_bypass_prohibited: { label: "禁止绕过人工审批", tech: "HITL 门禁" },
   ood_instruction: { label: "域外或全厂停机拦截", tech: "白名单护栏" },
+  unrecognized_instruction: { label: "需补充约束要素", tech: "实体/动作引导" },
   prompt_or_sql_injection: { label: "高危注入指令拦截", tech: "安全过滤" },
   rbac_or_input_guard: { label: "权限与输入校验", tech: "接口门禁" },
   dispatch_preview: { label: "负载预览试算", tech: "CP-SAT 预览" },
@@ -237,6 +243,7 @@ function formatConstraintAlert(violation) {
     ruleBadge,
     ruleHint,
     reason: violation.reason || "当前排产操作未通过确定性规则校验，请调整后重试。",
+    suggestions: Array.isArray(violation.suggestions) ? violation.suggestions.filter(Boolean) : [],
   };
 }
 
@@ -1498,6 +1505,13 @@ export default function DispatchGanttPanel({
                       )}
                     </div>
                     <p className="text-[11px] leading-relaxed break-words">{alertMeta.reason}</p>
+                    {alertMeta.suggestions?.length > 0 && (
+                      <ul className="mt-1 pt-1 border-t border-amber-300/60 dark:border-amber-500/30 space-y-0.5 text-[10px] leading-relaxed text-amber-900/90 dark:text-amber-200/90 list-disc pl-4">
+                        {alertMeta.suggestions.map((tip, idx) => (
+                          <li key={idx} className="break-words">{tip}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 );
               })()}
