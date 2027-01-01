@@ -203,5 +203,8 @@ def test_round53_write_readback_reconciles_production_and_simulated_incident_cou
 
     r_list = api_client.get("/api/supervisor/incidents?summary=true&limit=20")
     assert r_list.status_code == 200
-    ledger_total = int(r_list.json()["ledger_summary"]["total_incidents"])
-    assert prod_cnt + sim_cnt == ledger_total == 2
+    ledger_summary = r_list.json()["ledger_summary"]
+    ledger_total = int(ledger_summary["total_incidents"])
+    ledger_sim = int(ledger_summary["simulated_incidents_count"])
+    assert ledger_total == prod_cnt == 1
+    assert ledger_sim == sim_cnt == 1

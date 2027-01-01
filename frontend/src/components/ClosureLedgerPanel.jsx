@@ -151,7 +151,9 @@ export default function ClosureLedgerPanel({
     approvalReceipt?.committed_order?.audit_id ||
     (incidentId ? `ORD-${incidentId}` : "ORD-LOCKED");
   const committedCaseId = approvalReceipt?.case_memory_id || "";
-  const committedPitfallId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+  const isSandboxIsolated = Boolean(approvalReceipt?.sandbox_isolated);
+  const committedPitfallId = approvalReceipt?.pitfall_id || (isSandboxIsolated ? "" : "PITFALL-LOGGED");
+  const isSandboxRejected = isRejected && isSandboxIsolated && !committedPitfallId;
   const primaryRootLabel =
     arbitration?.primary_root?.tool_id && arbitration?.primary_root?.chamber_id
       ? `${arbitration.primary_root.tool_id}:${arbitration.primary_root.chamber_id}`
@@ -314,6 +316,10 @@ export default function ClosureLedgerPanel({
                       ? isJustSignedCurrent
                         ? "已签发下发 MES · 本工单已正式入账闭环"
                         : "本工单已完成 MES 签发闭环"
+                      : isSandboxRejected
+                      ? isJustSignedCurrent
+                        ? "仿真提案已驳回 · 沙箱隔离归档（未写入正式避坑库）"
+                        : "本仿真工单已驳回归档（沙箱隔离 · 未污染避坑库）"
                       : isJustSignedCurrent
                       ? "已驳回归档 · 已写入避坑飞轮库（未下发 MES）"
                       : "本工单已驳回并归档至避坑库"}
@@ -330,7 +336,11 @@ export default function ClosureLedgerPanel({
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
                   <span className="px-2 py-0.5 rounded bg-white/85 dark:bg-slate-900/75 border border-current/20 font-bold">
-                    {isApproved ? `执行单号 ${committedOrderId}` : `避坑编号 ${committedPitfallId}`}
+                    {isApproved
+                      ? `执行单号 ${committedOrderId}`
+                      : isSandboxRejected
+                      ? "沙箱隔离归档"
+                      : `避坑编号 ${committedPitfallId}`}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-white/85 dark:bg-slate-900/75 border border-current/20 font-bold">
                     工单 {incidentId} · 锁定 v{version}
@@ -372,7 +382,7 @@ export default function ClosureLedgerPanel({
                     <span>回看锁定甘特图</span>
                   </button>
                 )}
-                {isRejected && (
+                {isRejected && !isSandboxRejected && (
                   <a
                     href={apiUrl("/api/evals/bad-cases.jsonl")}
                     target="_blank"
@@ -413,7 +423,11 @@ export default function ClosureLedgerPanel({
                   {isApproved
                     ? committedCaseId
                       ? `${committedCaseId} 已入长期案例库`
+                      : isSandboxIsolated
+                      ? "仿真沙箱隔离（未写入正式案例库）"
                       : "完整执行审计已归档"
+                    : isSandboxRejected
+                    ? "仿真沙箱隔离（未污染避坑库）"
                     : `${committedPitfallId} 已入避坑库`}
                 </div>
               </div>

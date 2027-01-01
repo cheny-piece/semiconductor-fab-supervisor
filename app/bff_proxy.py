@@ -119,6 +119,22 @@ def _requires_fdc_admin_key(method: str, normalized: str) -> bool:
         return True
     return False
 
+
+def _should_inject_fdc_admin_key(method: str, normalized: str, cfg: Settings) -> bool:
+    """Return True only when the route's actual Supervisor RBAC gate enforces an API key.
+
+    - PUT api/settings requires min_role='admin' (key enforced if admin OR approver key is configured).
+    - POST api/analyses/{id}/promote-case requires min_role='approver' (key enforced ONLY when
+      SUPERVISOR_APPROVER_KEY is configured; if only SUPERVISOR_ADMIN_KEY is set, anonymous callers
+      pass approver RBAC without a key and MUST NOT receive FDC_ADMIN_API_KEY).
+    """
+    m = method.upper()
+    if (m, normalized) in _FDC_ADMIN_KEY_ROUTES:
+        return bool(cfg.supervisor_admin_key or cfg.supervisor_approver_key)
+    if m == "POST" and _FDC_PROMOTE_CASE_RE.fullmatch(normalized):
+        return bool(cfg.supervisor_approver_key)
+    return False
+
 _STRIP_REQ_HEADERS = {
     "host",
     "content-length",
@@ -446,8 +462,7 @@ async def proxy_fdc_service(request: Request, subpath: str = "") -> Response:
     normalized = subpath.strip("/")
     if (
         fdc_admin_key
-        and _requires_fdc_admin_key(request.method.upper(), normalized)
-        and (cfg.supervisor_admin_key or cfg.supervisor_approver_key)
+        and _should_inject_fdc_admin_key(request.method.upper(), normalized, cfg)
     ):
         extra_headers["X-API-Key"] = fdc_admin_key
     return await _proxy_request(

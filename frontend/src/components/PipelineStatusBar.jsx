@@ -287,12 +287,16 @@ export default function PipelineStatusBar({
     approvalReceipt?.committed_order?.disposition_id ||
     approvalReceipt?.committed_order?.audit_id ||
     (incidentId ? `ORD-${incidentId}` : "");
-  const pitfallReceiptId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+  const isSandboxIsolated = Boolean(approvalReceipt?.sandbox_isolated);
+  const pitfallReceiptId = approvalReceipt?.pitfall_id || (isSandboxIsolated ? "" : "PITFALL-LOGGED");
+  const isSandboxRejected = isRejected && isSandboxIsolated && !pitfallReceiptId;
 
   const hitlPart = isApproved
     ? `单号 ${committedOrderId} · 已下发 MES`
     : isRejected
-    ? `避坑编号 ${pitfallReceiptId} · 已归档`
+    ? isSandboxRejected
+      ? "仿真沙箱隔离 · 已驳回归档"
+      : `避坑编号 ${pitfallReceiptId} · 已归档`
     : "待签批";
 
   const actionStepValue = !arbitration
@@ -302,7 +306,9 @@ export default function PipelineStatusBar({
     : isApproved
     ? `单号 ${committedOrderId} · 扣留 ${affectedLots} 批 · ${futurePart} · 已下发 MES`
     : isRejected
-    ? `避坑 ${pitfallReceiptId} · 提案已驳回并写入飞轮库`
+    ? isSandboxRejected
+      ? "仿真沙箱隔离 · 提案已驳回（未写入正式避坑库）"
+      : `避坑 ${pitfallReceiptId} · 提案已驳回并写入飞轮库`
     : isEscalated
     ? `预防性抽检 ${affectedLots} 批 · 免停腔 · 转人工会诊`
     : `${pastPart} · ${futurePart} · ${hitlPart}`;

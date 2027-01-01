@@ -757,11 +757,17 @@ export default function App() {
     clearWipPreview();
 
     const nextHitl = rec.hitl_status || null;
+    const isSimRec = Boolean(
+      rec.sandbox_isolated ||
+        rec.is_simulated ||
+        String(rec.scenario_id || "").toUpperCase().startsWith("SIM-")
+    );
     setHitlStatus(nextHitl);
     setApprovalReceipt({
       committed_order: rec.committed_order || null,
       case_memory_id: rec.case_memory_id || null,
       pitfall_id: rec.pitfall_id || null,
+      sandbox_isolated: isSimRec,
     });
 
     const histEvents = normalizeHistoricalEvents(rec);
@@ -1396,6 +1402,10 @@ export default function App() {
           ? Number(blastRadius?.affected_wafer_count ?? holdLotsIncrement * 25)
           : 0;
 
+      const isSimDecision = Boolean(
+        body.sandbox_isolated ||
+          String(activeIncidentScenarioId || "").toUpperCase().startsWith("SIM-")
+      );
       setVersion(nextVer);
       setHitlStatus(nextStatus);
       clearWipPreview();
@@ -1403,6 +1413,7 @@ export default function App() {
         committed_order: body.committed_order || null,
         case_memory_id: body.case_memory_id || null,
         pitfall_id: body.pitfall_id || null,
+        sandbox_isolated: isSimDecision,
       });
       setJustFinalizedIncidentId(targetIncId);
       setPipelineState((prev) => ({
@@ -1438,7 +1449,7 @@ export default function App() {
         );
       }
       setLedgerSummary((prev) => {
-        if (!prev || typeof prev !== "object") return prev;
+        if (!prev || typeof prev !== "object" || isSimDecision) return prev;
         const prevPending = Number(prev.awaiting_hitl_count ?? 0);
         return {
           ...prev,
@@ -2177,8 +2188,8 @@ export default function App() {
 
               const viewingDeletedSim =
                 String(activeIncidentScenarioId || "").toUpperCase().startsWith("SIM-") &&
-                hitlStatus !== "approved" &&
-                hitlStatus !== "rejected";
+                !approvalReceipt?.case_memory_id &&
+                !approvalReceipt?.pitfall_id;
               if (viewingDeletedSim) {
                 resetWorkbenchForNewRun();
                 setStageMessage("");

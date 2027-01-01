@@ -865,7 +865,9 @@ export default function DispatchGanttPanel({
     approvalReceipt?.committed_order?.audit_id ||
     (incidentId ? `ORD-${incidentId}` : "ORD-LOCKED");
   const committedCaseId = approvalReceipt?.case_memory_id || "";
-  const committedPitfallId = approvalReceipt?.pitfall_id || "PITFALL-LOGGED";
+  const isSandboxIsolated = Boolean(approvalReceipt?.sandbox_isolated);
+  const committedPitfallId = approvalReceipt?.pitfall_id || (isSandboxIsolated ? "" : "PITFALL-LOGGED");
+  const isSandboxRejected = hitlStatus === "rejected" && isSandboxIsolated && !committedPitfallId;
   const closurePrimaryRootLabel =
     primaryRootKey ||
     (arbitration?.primary_root?.tool_id && arbitration?.primary_root?.chamber_id
@@ -900,12 +902,16 @@ export default function DispatchGanttPanel({
               title={
                 hitlStatus === "approved"
                   ? "处置单已签发落地（A. 过去账已扣留 + B. 未来账已锁定排产）"
+                  : isSandboxRejected
+                  ? "仿真提案已驳回归档（沙箱隔离 · 未写入正式避坑库）"
                   : "提案已驳回归档（已写入避坑飞轮库 · 原方案未下发）"
               }
               className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug sm:truncate"
             >
               {hitlStatus === "approved"
                 ? "处置单已签发落地（A. 过去账已扣留 + B. 未来账已锁定排产）"
+                : isSandboxRejected
+                ? "仿真提案已驳回归档（沙箱隔离 · 未写入正式避坑库）"
                 : "提案已驳回归档（已写入避坑飞轮库 · 原方案未下发）"}
             </h2>
           ) : (
@@ -978,6 +984,8 @@ export default function DispatchGanttPanel({
               <span className="text-xs sm:text-[13px] font-extrabold">
                 {hitlStatus === "approved"
                   ? "MES 围堵与排产指令已签发生效 · 全流程闭环"
+                  : isSandboxRejected
+                  ? "仿真提案已驳回归档 · 沙箱隔离（未写入正式避坑库 · 未下发 MES）"
                   : "提案已驳回归档 · 已写入避坑飞轮库（未下发 MES）"}
               </span>
               <span
@@ -987,7 +995,11 @@ export default function DispatchGanttPanel({
                     : "bg-rose-200/90 text-rose-950 dark:bg-rose-500/30 dark:text-rose-100"
                 }`}
               >
-                {hitlStatus === "approved" ? `执行单号 ${committedOrderId}` : `避坑编号 ${committedPitfallId}`}
+                {hitlStatus === "approved"
+                  ? `执行单号 ${committedOrderId}`
+                  : isSandboxRejected
+                  ? "沙箱隔离归档"
+                  : `避坑编号 ${committedPitfallId}`}
               </span>
               <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-white/80 dark:bg-slate-900/70 border border-current/20">
                 锁定版本 v{version}
@@ -1081,7 +1093,11 @@ export default function DispatchGanttPanel({
                 {hitlStatus === "approved"
                   ? committedCaseId
                     ? `${committedCaseId} 已入长期案例库`
+                    : isSandboxIsolated
+                    ? "仿真沙箱隔离（未写入正式案例库）"
                     : "执行审计链已归档"
+                  : isSandboxRejected
+                  ? "仿真沙箱隔离（未污染避坑库）"
                   : `${committedPitfallId} 已入避坑飞轮`}
               </span>
             </div>
