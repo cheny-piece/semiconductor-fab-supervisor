@@ -107,6 +107,17 @@ _FDC_PROXY_ALLOWLIST: dict[str, tuple[re.Pattern[str], ...]] = {
 }
 
 _FDC_ADMIN_KEY_ROUTES = {("PUT", "api/settings")}
+_FDC_PROMOTE_CASE_RE = re.compile(r"^api/analyses/[A-Za-z0-9_-]+/promote-case$")
+
+
+def _requires_fdc_admin_key(method: str, normalized: str) -> bool:
+    """Return True if the upstream FDC route requires FDC_ADMIN_API_KEY."""
+    m = method.upper()
+    if (m, normalized) in _FDC_ADMIN_KEY_ROUTES:
+        return True
+    if m == "POST" and _FDC_PROMOTE_CASE_RE.fullmatch(normalized):
+        return True
+    return False
 
 _STRIP_REQ_HEADERS = {
     "host",
@@ -435,7 +446,7 @@ async def proxy_fdc_service(request: Request, subpath: str = "") -> Response:
     normalized = subpath.strip("/")
     if (
         fdc_admin_key
-        and (request.method.upper(), normalized) in _FDC_ADMIN_KEY_ROUTES
+        and _requires_fdc_admin_key(request.method.upper(), normalized)
         and (cfg.supervisor_admin_key or cfg.supervisor_approver_key)
     ):
         extra_headers["X-API-Key"] = fdc_admin_key

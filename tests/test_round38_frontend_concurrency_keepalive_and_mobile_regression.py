@@ -58,10 +58,11 @@ def test_round38_happy_path_action_isolation_and_knowledge_keepalive_contracts()
     ):
         assert sym in app_src, f"App.jsx missing '{sym}'"
 
-    # FAB-58: DispatchGanttPanel mutual exclusion across NL constraint & HITL approval controls
+    # FAB-58 & FAB-74: DispatchGanttPanel mutual exclusion across NL constraint & HITL approval controls
     assert "const hitlActionBusy = Boolean(constraintBusy || approveBusy || wipPreviewBusy);" in gantt_src
-    assert "disabled={!canEditOrApproveNow || hitlActionBusy}" in gantt_src
-    assert "disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}" in gantt_src
+    assert "const canEditScheduleNow = canEditOrApproveNow && needsEtchQuarantine;" in gantt_src
+    assert "disabled={!canEditScheduleNow || hitlActionBusy}" in gantt_src
+    assert "disabled={!canEditScheduleNow || hitlActionBusy || !nlInput.trim()}" in gantt_src
     assert "disabled={!canApproveNow || hitlActionBusy}" in gantt_src
     assert "disabled={!canRejectForFlywheel || hitlActionBusy}" in gantt_src
 

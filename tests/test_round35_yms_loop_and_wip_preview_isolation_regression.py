@@ -149,6 +149,10 @@ def test_round35_negative_guards_prevent_sse_suicide_abort_and_hitl_preview_sign
     assert (
         "disabled={!canEditOrApproveNow || constraintBusy}" in gantt_src
         or "disabled={!canEditOrApproveNow || hitlActionBusy}" in gantt_src
+        or (
+            "const canEditScheduleNow = canEditOrApproveNow && needsEtchQuarantine;" in gantt_src
+            and "disabled={!canEditScheduleNow || hitlActionBusy}" in gantt_src
+        )
     )
 
 

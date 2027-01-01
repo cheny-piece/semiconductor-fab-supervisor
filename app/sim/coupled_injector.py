@@ -14,6 +14,7 @@ import csv
 from datetime import datetime, timezone
 import io
 import json
+import os
 import random
 import secrets
 import threading
@@ -28,6 +29,12 @@ from app.db.sqlite_store import SQLiteSupervisorStore, get_sqlite_store
 _SIM_CLIENTS_LOCK = threading.RLock()
 _SIM_LOOP_CLIENTS: Dict[int, Tuple[Any, httpx.AsyncClient]] = {}
 _SIM_SANDBOX_LOCKS: Dict[Tuple[int, str], asyncio.Lock] = {}
+
+
+def _fdc_admin_headers() -> Optional[Dict[str, str]]:
+    """Return X-API-Key header for FDC admin-protected simulation routes when FDC_ADMIN_API_KEY is configured."""
+    key = os.getenv("FDC_ADMIN_API_KEY", "").strip()
+    return {"X-API-Key": key} if key else None
 
 
 def _get_sim_sandbox_lock(store: SQLiteSupervisorStore) -> asyncio.Lock:
@@ -354,6 +361,7 @@ async def _compensate_partial_injection(
         try:
             r_f = await client.delete(
                 f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset",
+                headers=_fdc_admin_headers(),
                 timeout=rollback_timeout,
             )
             if r_f.status_code < 400:
@@ -516,6 +524,7 @@ async def inject_coupled_sim_scenario(
                     fdc_resp = await client.post(
                         f"{cfg.fdc_base_url.rstrip('/')}/api/sim/inject",
                         json=fdc_payload,
+                        headers=_fdc_admin_headers(),
                         timeout=req_timeout,
                     )
                 except Exception as exc:
@@ -888,6 +897,7 @@ async def reset_all_sim_sandboxes(
         try:
             r_f = await client.delete(
                 f"{cfg.fdc_base_url.rstrip('/')}/api/sim/reset",
+                headers=_fdc_admin_headers(),
                 timeout=reset_timeout,
             )
             if r_f.status_code < 400:

@@ -148,6 +148,16 @@ const CONSTRAINT_CODE_META = {
     subtitle: "CP-SAT 超时保护",
     tone: "amber",
   },
+  constraint_edit_infeasible: {
+    title: "追改约束无可行解，已保留原可行方案",
+    subtitle: "CP-SAT 无解保护（未扣次数）",
+    tone: "amber",
+  },
+  constraint_edit_solver_timeout: {
+    title: "追改求解超时，已保留原可行方案",
+    subtitle: "CP-SAT 超时保护（未扣次数）",
+    tone: "amber",
+  },
   preview_failed: {
     title: "负载预览求解未通过",
     subtitle: "只读试算",
@@ -189,6 +199,8 @@ const VIOLATED_RULE_LABELS = {
   dispatch_preview: { label: "负载预览试算", tech: "CP-SAT 预览" },
   dispatch_preview_schema: { label: "预览约束结构校验", tech: "Schema 校验" },
   request_schema: { label: "输入参数格式校验", tech: "Schema 校验" },
+  cpsat_infeasible: { label: "CP-SAT 可行性保护", tech: "保留原方案" },
+  cpsat_solver_timeout: { label: "CP-SAT 超时保护", tech: "保留原方案" },
   transport: { label: "网络通信异常", tech: "请求中断" },
 };
 
@@ -815,6 +827,7 @@ export default function DispatchGanttPanel({
   );
   const canApproveAndEditSchedule = Boolean(incidentId) && arbStatus === "resolved" && !isFinalized;
   const canEditOrApproveNow = canApproveAndEditSchedule && !isWipPreviewActive;
+  const canEditScheduleNow = canEditOrApproveNow && needsEtchQuarantine;
   const canApproveNow = canEditOrApproveNow && !isScheduleInfeasible;
   const canRejectForFlywheel = Boolean(incidentId) && !isFastPass && !isFinalized;
   const canInteractHitl = canApproveAndEditSchedule;
@@ -836,7 +849,7 @@ export default function DispatchGanttPanel({
   const handleSubmitConstraint = (e) => {
     e.preventDefault();
     const trimmed = nlInput.trim();
-    if (!trimmed || !incidentId || !canEditOrApproveNow || hitlActionBusy) return;
+    if (!trimmed || !incidentId || !canEditScheduleNow || hitlActionBusy) return;
     onApplyConstraint(trimmed);
   };
 
@@ -1371,7 +1384,7 @@ export default function DispatchGanttPanel({
                         <button
                           key={chip.text}
                           type="button"
-                          disabled={!canEditOrApproveNow || hitlActionBusy}
+                          disabled={!canEditScheduleNow || hitlActionBusy}
                           onClick={() => handleChipClick(chip.text)}
                           className={`min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md border text-[10px] font-medium transition disabled:opacity-45 disabled:cursor-not-allowed text-left ${
                             chip.adversarial
@@ -1390,12 +1403,14 @@ export default function DispatchGanttPanel({
                         type="text"
                         value={nlInput}
                         onChange={(e) => setNlInput(e.target.value)}
-                        disabled={!canEditOrApproveNow || hitlActionBusy}
+                        disabled={!canEditScheduleNow || hitlActionBusy}
                         placeholder={
                           isWipPreviewActive
                             ? "当前为负载只读预览，请先返回待签批方案再追改排程..."
-                            : canInteractHitl
+                            : canEditScheduleNow
                             ? "输入现场临时排产约束（如：某腔2h后PM保养）..."
+                            : canInteractHitl && !needsEtchQuarantine
+                            ? "无需停用刻蚀腔室（零误停保护生效），无需追改排产约束..."
                             : isEscalated
                             ? "已诚实弃权升级人工会诊，无需排程改派..."
                             : isFastPass
@@ -1406,7 +1421,7 @@ export default function DispatchGanttPanel({
                       />
                       <button
                         type="submit"
-                        disabled={!canEditOrApproveNow || hitlActionBusy || !nlInput.trim()}
+                        disabled={!canEditScheduleNow || hitlActionBusy || !nlInput.trim()}
                         className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shrink-0 flex items-center justify-center gap-1 transition"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${constraintBusy ? "animate-spin" : ""}`} />

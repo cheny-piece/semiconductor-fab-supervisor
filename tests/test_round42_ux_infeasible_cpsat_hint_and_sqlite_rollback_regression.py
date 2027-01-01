@@ -302,7 +302,7 @@ def test_round42_write_readback_infeasible_schedule_blocked_then_recovered_and_a
     inc_id = done_rec["incident_id"]
     assert done_rec["version"] == 1
 
-    # 1) Ban 3 etch chambers so schedule becomes INFEASIBLE (v1 -> v2) and read back persisted schedule
+    # 1) Ban 3 etch chambers -> FAB-74 rejects INFEASIBLE overwrite (422) & preserves feasible v1 schedule
     r_infeas = api_client.post(
         f"/api/supervisor/incidents/{inc_id}/constraints",
         json={
@@ -310,16 +310,34 @@ def test_round42_write_readback_infeasible_schedule_blocked_then_recovered_and_a
             "expected_version": 1,
         },
     )
-    assert r_infeas.status_code == 200, r_infeas.text
-    assert r_infeas.json()["version"] == 2
+    assert r_infeas.status_code == 422, r_infeas.text
+    assert (r_infeas.json().get("detail") or {}).get("code") == "constraint_edit_infeasible"
+    assert (r_infeas.json().get("detail") or {}).get("preserved_version") == 1
 
-    r_get_v2 = api_client.get(f"/api/supervisor/incidents/{inc_id}")
-    assert r_get_v2.status_code == 200
-    sched_v2 = r_get_v2.json().get("schedule") or {}
-    assert sched_v2.get("ok") is False
-    assert str(sched_v2.get("solver_status") or "").upper() == "INFEASIBLE"
+    r_get_v1 = api_client.get(f"/api/supervisor/incidents/{inc_id}")
+    assert r_get_v1.status_code == 200
+    assert r_get_v1.json().get("version") == 1
+    assert (r_get_v1.json().get("schedule") or {}).get("ok") is True
 
-    # 2) Approving an INFEASIBLE schedule MUST be blocked with 422
+    # 2) Defense-in-depth: persist an INFEASIBLE schedule directly and verify /approve STILL blocks with 422
+    from app.config import get_settings
+    from app.db.sqlite_store import get_sqlite_store
+
+    store = get_sqlite_store(get_settings().supervisor_db_path)
+    store.update_incident_constraints_atomic(
+        incident_id=inc_id,
+        expected_version=1,
+        new_constraints={"banned_chambers": ["ETCH-01:CH-A", "ETCH-01:CH-B", "ETCH-02:CH-A"]},
+        new_schedule={
+            "ok": False,
+            "solver_status": "INFEASIBLE",
+            "quarantined_chamber": "ETCH-03:CH-B",
+            "optimized_bars": [],
+        },
+        parsed_summary="注入不可行态验证签批纵深拦截",
+        actor_role="approver",
+    )
+
     r_bad_approve = api_client.post(
         f"/api/supervisor/incidents/{inc_id}/approve",
         json={"decision": "approved", "expected_version": 2, "reviewer_note": "尝试签发无解排程"},

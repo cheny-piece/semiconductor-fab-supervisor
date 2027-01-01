@@ -864,7 +864,7 @@ class SQLiteSupervisorStore:
             try:
                 conn.execute("BEGIN IMMEDIATE;")
                 row = conn.execute(
-                    "SELECT version, status, hitl_status, constraint_edit_count, wip_scenario_id FROM incidents WHERE incident_id = ?;",
+                    "SELECT version, status, hitl_status, constraint_edit_count, wip_scenario_id, quarantined_chamber FROM incidents WHERE incident_id = ?;",
                     (incident_id,),
                 ).fetchone()
                 if row is None:
@@ -880,6 +880,9 @@ class SQLiteSupervisorStore:
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
                 if cur_status in {"escalated_human_council", "fast_pass_normal"}:
+                    _safe_rollback(conn)
+                    raise IncidentStateNotAllowedError(incident_id, cur_status, "update_constraints")
+                if not str(row["quarantined_chamber"] or "").strip():
                     _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "update_constraints")
 

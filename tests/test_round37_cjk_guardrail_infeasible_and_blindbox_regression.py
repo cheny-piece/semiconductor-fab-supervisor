@@ -400,7 +400,7 @@ def test_round37_write_readback_infeasible_approval_blocked_and_recovery_closure
     assert rec["version"] == 1
     assert rec["schedule"]["ok"] is True
 
-    # 2) Ban all 3 RCP_ETCH_GATE qualified chambers -> CP-SAT persists v2 INFEASIBLE (optimized_bars=[])
+    # 2) Ban all 3 RCP_ETCH_GATE qualified chambers -> FAB-74 rejects INFEASIBLE overwrite (422) & preserves feasible v1
     r_ban3 = api_client.post(
         f"/api/supervisor/incidents/{inc_id}/constraints",
         headers={"X-Role": "approver"},
@@ -409,14 +409,38 @@ def test_round37_write_readback_infeasible_approval_blocked_and_recovery_closure
             "expected_version": 1,
         },
     )
-    assert r_ban3.status_code == 200, r_ban3.text
-    ban3_body = r_ban3.json()
-    assert ban3_body["version"] == 2
-    assert ban3_body["schedule"]["ok"] is False
-    assert ban3_body["schedule"]["solver_status"] == "INFEASIBLE"
-    assert ban3_body["schedule"]["optimized_bars"] == []
+    assert r_ban3.status_code == 422, r_ban3.text
+    ban3_detail = r_ban3.json()["detail"]
+    assert ban3_detail["code"] == "constraint_edit_infeasible"
+    assert ban3_detail["solver_status"] == "INFEASIBLE"
+    assert ban3_detail["preserved_version"] == 1
 
-    # 3) Attempt to approve v2 INFEASIBLE schedule -> MUST fail with 422 infeasible_schedule_approval_forbidden
+    # Read-back verifies v1 feasible schedule and constraint_edit_count=0 remain intact
+    rb_preserved = api_client.get(f"/api/supervisor/incidents/{inc_id}").json()
+    assert rb_preserved["hitl_status"] == "pending"
+    assert rb_preserved["version"] == 1
+    assert rb_preserved["constraint_edit_count"] == 0
+    assert rb_preserved["schedule"]["ok"] is True
+    assert len(rb_preserved["schedule"]["optimized_bars"]) > 0
+
+    # 3) Defense-in-depth: if an incident already persisted an INFEASIBLE schedule, /approve MUST still block with 422
+    from app.config import get_settings
+    from app.db.sqlite_store import get_sqlite_store
+
+    store = get_sqlite_store(get_settings().supervisor_db_path)
+    store.update_incident_constraints_atomic(
+        incident_id=inc_id,
+        expected_version=1,
+        new_constraints={"banned_chambers": ["ETCH-01:CH-B", "ETCH-02:CH-A", "ETCH-03:CH-B"]},
+        new_schedule={
+            "ok": False,
+            "solver_status": "INFEASIBLE",
+            "quarantined_chamber": "ETCH-03:CH-B",
+            "optimized_bars": [],
+        },
+        parsed_summary="注入不可行态验证签批纵深拦截",
+        actor_role="approver",
+    )
     r_appr_fail = api_client.post(
         f"/api/supervisor/incidents/{inc_id}/approve",
         headers={"X-Role": "approver"},

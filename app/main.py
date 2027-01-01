@@ -822,6 +822,17 @@ async def update_incident_nl_constraints(
             },
         )
 
+    q_chamber = str(rec.get("quarantined_chamber") or "").strip()
+    if not q_chamber:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "constraint_edit_not_allowed",
+                "status": rec.get("status"),
+                "reason": "当前工单无需停用刻蚀腔室（零误停保护生效），不存在待重排的刻蚀排程方案，禁止追改排产约束。",
+            },
+        )
+
     if int(rec.get("constraint_edit_count") or 0) >= cfg.max_constraint_edits:
         raise HTTPException(
             status_code=422,
@@ -856,9 +867,8 @@ async def update_incident_nl_constraints(
 
     new_constraints = compiled.get("constraints") or {}
     parsed_summary = str(compiled.get("parsed_summary") or "已更新排产约束")
-    q_chamber = rec.get("quarantined_chamber")
     cur_sched = rec.get("schedule") or {}
-    down_min = int(new_constraints.get("down_duration_min") or cur_sched.get("down_duration_min") or (360 if q_chamber else 0))
+    down_min = int(new_constraints.get("down_duration_min") or cur_sched.get("down_duration_min") or 360)
     eff_wip_id = (body.wip_scenario_id or rec.get("wip_scenario_id") or "default").strip() or "default"
 
     new_schedule = await asyncio.to_thread(
@@ -873,6 +883,45 @@ async def update_incident_nl_constraints(
     )
     new_schedule["quarantined_chamber"] = q_chamber
     reclaim_cold_working_set(60.0)
+
+    if is_schedule_infeasible(new_schedule):
+        solver_st = str((new_schedule or {}).get("solver_status") or "INFEASIBLE").upper()
+        is_timeout = solver_st == "SOLVER_TIMEOUT"
+        remaining_edits = max(0, int(cfg.max_constraint_edits) - int(rec.get("constraint_edit_count") or 0))
+        await asyncio.to_thread(
+            store.record_audit_event,
+            actor_role=role,
+            action="blocked_infeasible_constraint_edit",
+            incident_id=incident_id,
+            expected_version=body.expected_version,
+            detail={
+                "instruction": body.instruction[:300],
+                "parsed_summary": parsed_summary,
+                "constraints": new_constraints,
+                "solver_status": solver_st,
+                "preserved_version": rec["version"],
+            },
+            trace_id=trace_id,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": (
+                    "constraint_edit_solver_timeout"
+                    if is_timeout
+                    else "constraint_edit_infeasible"
+                ),
+                "violated_rule": "cpsat_solver_timeout" if is_timeout else "cpsat_infeasible",
+                "solver_status": solver_st,
+                "preserved_version": rec["version"],
+                "remaining_edits": remaining_edits,
+                "reason": (
+                    f"本次追改导致排程求解超时（CP-SAT 返回 SOLVER_TIMEOUT），已保留原可行排程方案（v{rec['version']}）且未消耗追改次数（剩余 {remaining_edits} 次）。请将 PM 窗口对齐 5 分钟整点或精简约束后重试，或直接签发当前方案。"
+                    if is_timeout
+                    else f"本次追改导致排程无可行解（CP-SAT 返回 {solver_st}，有效排产批次为 0），已保留原可行排程方案（v{rec['version']}）且未消耗追改次数（剩余 {remaining_edits} 次）。请放宽禁排腔室或 PM 窗口约束后重试，或直接签发当前方案。"
+                ),
+            },
+        )
 
     try:
         updated = await asyncio.to_thread(
