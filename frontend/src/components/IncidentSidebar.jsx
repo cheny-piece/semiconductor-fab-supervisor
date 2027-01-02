@@ -111,6 +111,27 @@ function checkAgentOnline(agent) {
   return ["online", "online_inprocess", "ok", "healthy", "ready", "live", "connected"].includes(st);
 }
 
+function formatIncidentLocalTime(rawIso) {
+  const s = String(rawIso || "").trim();
+  if (!s) return { short: "", full: "" };
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+  const normalized = hasTz ? s : s.includes("T") ? `${s}Z` : `${s.replace(" ", "T")}Z`;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return { short: "", full: "" };
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return {
+    short: sameDay ? hm : `${md} ${hm}`,
+    full: `${d.getFullYear()}-${md} ${hm}:${pad2(d.getSeconds())}`,
+  };
+}
+
 export default function IncidentSidebar({
   collapsed = false,
   onToggleCollapse,
@@ -535,11 +556,21 @@ export default function IncidentSidebar({
                     </div>
                     <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       <span className="truncate">{inc.primary_root_label || inc.lot_id || "-"}</span>
-                      {inc.rescued_wafers > 0 && (
-                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold shrink-0">
-                          救{inc.rescued_wafers}片
-                        </span>
-                      )}
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        {(() => {
+                          const ts = formatIncidentLocalTime(inc.created_at || inc.updated_at);
+                          return ts.short ? (
+                            <span title={ts.full} className="text-[9px] text-slate-400 dark:text-slate-500">
+                              {ts.short}
+                            </span>
+                          ) : null;
+                        })()}
+                        {inc.rescued_wafers > 0 && (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                            救{inc.rescued_wafers}片
+                          </span>
+                        )}
+                      </span>
                     </div>
                   </button>
                 );
@@ -876,8 +907,21 @@ export default function IncidentSidebar({
                     : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
                 }`}
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{isAwaitingHitl ? "重跑选中场景会诊" : "启动联合排查"}</span>
+                <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                <span className="truncate">
+                  {(() => {
+                    const selId = String(selectedScenarioId || "").trim();
+                    const selUpper = selId.toUpperCase();
+                    if (!selId) return "请选择待排查场景";
+                    const hasRun = scenarioClosureMap.has(selUpper);
+                    if (hasRun) return `重跑该场景会诊（${selId}）`;
+                    const selObj = (Array.isArray(scenarios) ? scenarios : []).find(
+                      (s) => String(s?.scenario_id || "").trim().toUpperCase() === selUpper
+                    );
+                    const isSimSel = Boolean(selObj?.is_simulated) || selUpper.startsWith("SIM-");
+                    return isSimSel ? `启动盲测排查（${selId}）` : `启动联合排查（${selId}）`;
+                  })()}
+                </span>
               </button>
             )}
           </div>

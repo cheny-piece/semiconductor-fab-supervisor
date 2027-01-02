@@ -354,7 +354,9 @@ def test_scen19_composite_blast_radius_provenance_and_three_column_linkage_contr
     assert "回到破案结论" in bar_src and "直达止损签批" in bar_src
     # 3. Collapsible Slim Left Rail with tucked engineering drawer
     assert "onToggleCollapse" in sidebar_src and "联调与节点状态" in sidebar_src
-    assert "isAwaitingHitl" in sidebar_src and "重跑选中场景会诊" in sidebar_src and "启动联合排查" in sidebar_src
+    assert "isAwaitingHitl" in sidebar_src
+    assert "重跑该场景会诊" in sidebar_src and "启动联合排查" in sidebar_src and "启动盲测排查" in sidebar_src
+    assert "formatIncidentLocalTime" in sidebar_src
     # 4. Wide Stage 2 verdict + proof split + primary next-stage CTA + raw-enum text sanitizer
     assert "useState(false)" in swimlane_src and "showCitedIds" in swimlane_src
     assert "下一步：核对方案与签批" in swimlane_src and "onGoToActionStage" in swimlane_src
