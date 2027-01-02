@@ -858,6 +858,22 @@ export default function FdcWorkbenchView({
         ctaAction: null,
       };
     }
+    const isSupervisorApproved = Boolean(
+      activeContext?.matchesIncident && activeContext?.hitlStatus === "approved"
+    );
+    if (isSupervisorApproved) {
+      return {
+        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+        stepTag: "已随总控签发闭环",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: hasAnalysis
+          ? `晶圆 ${analysisResult?.wafer_id || selectedWafer} 所属工单已在总控仲裁签发闭环，无需在此重复审批；可随时核对波形、追问或按需单独沉淀 FDC 案例。`
+          : `晶圆 ${selectedWafer || "--"} 所属工单已在总控仲裁签发闭环，无需重复审批；如需进一步深挖 72 维维修步骤，可按需点击「开始 FDC 排障」。`,
+        ctaLabel: "返回总控查看工单 ↗",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50",
+        ctaAction: "escalate",
+      };
+    }
     if (!hasAnalysis) {
       const rootLabel = upstreamRoots.length
         ? upstreamRoots.map((r) => formatSubsystemLabel(r, r)).join("、")
@@ -873,9 +889,6 @@ export default function FdcWorkbenchView({
         ctaAction: selectedWafer ? "start" : null,
       };
     }
-    const isSupervisorApproved = Boolean(
-      activeContext?.matchesIncident && activeContext?.hitlStatus === "approved"
-    );
     const hasStructuredDiag = Boolean(
       diag &&
         ((Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0) ||
@@ -885,17 +898,6 @@ export default function FdcWorkbenchView({
     const isNormalNoAnomalyDiag = Boolean(
       hasAnalysis && !hasStructuredDiag && (diag?.status === "insufficient_evidence" || det?.is_anomaly === false)
     );
-    if (isSupervisorApproved) {
-      return {
-        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
-        stepTag: "已随总控签发闭环",
-        stepTagCls: "bg-emerald-600 text-white",
-        text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 所属工单已在总控仲裁签发闭环，无需在此重复审批；可随时核对波形、追问或按需单独沉淀 FDC 案例。`,
-        ctaLabel: "返回总控查看工单 ↗",
-        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50",
-        ctaAction: "escalate",
-      };
-    }
     if (isNormalNoAnomalyDiag) {
       return {
         tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100",
