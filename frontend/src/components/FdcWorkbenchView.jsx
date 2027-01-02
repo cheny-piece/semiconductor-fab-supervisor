@@ -56,6 +56,16 @@ function fmtAxis(v, span) {
   return clean.toFixed(0);
 }
 
+function sanitizeFdcTerms(raw) {
+  return String(raw || "")
+    .replace(/\bbottom_rf\b/gi, "底部射频子系统")
+    .replace(/\btcp_rf\b/gi, "顶部射频子系统")
+    .replace(/\bvacuum_pressure\b/gi, "真空压力子系统")
+    .replace(/\bgas_mfc\b/gi, "气体流量子系统")
+    .replace(/\brf_power\b/gi, "射频功率子系统")
+    .replace(/\besc_he\b/gi, "背冷氦气子系统");
+}
+
 function parseFdcSseBuffer(rawBuffer, onEvent) {
   const normalized = rawBuffer.replace(/\r\n/g, "\n");
   const parts = normalized.split("\n\n");
@@ -243,6 +253,7 @@ export default function FdcWorkbenchView({
   const [showMultimodalDetail, setShowMultimodalDetail] = useState(false);
   const [showToolTrace, setShowToolTrace] = useState(false);
   const [showEvidenceMeta, setShowEvidenceMeta] = useState(false);
+  const [showDirectionBox, setShowDirectionBox] = useState(false);
   const [reviewSpotlightTick, setReviewSpotlightTick] = useState(0);
   const [reviewPulse, setReviewPulse] = useState(false);
 
@@ -1144,18 +1155,6 @@ export default function FdcWorkbenchView({
               {p.label}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={handleEscalateCurrentFdc}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
-              isFdcReadyToEscalate
-                ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
-                : "bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200"
-            }`}
-          >
-            <span>联动总控算爆炸半径与重排</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
 
@@ -1468,6 +1467,65 @@ export default function FdcWorkbenchView({
               )}
             </div>
           )}
+
+          {/* Left-Column Closure: FDC 5-Tool Trace (Balanced Left=Evidence/Process, Right=Conclusion/Decision) */}
+          {(() => {
+            const effectiveTrace =
+              toolTrace.length > 0
+                ? toolTrace
+                : Array.isArray(analysisResult?.tool_trace)
+                ? analysisResult.tool_trace
+                : [];
+            if (effectiveTrace.length === 0 && !analysisResult) return null;
+            return (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setShowToolTrace((v) => !v)}
+                  aria-expanded={showToolTrace}
+                  className="w-full flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    {showToolTrace ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    <FileCode2 className="w-3.5 h-3.5 text-indigo-500" />
+                    {effectiveTrace.length > 0
+                      ? `FDC Agent 推理与 5 工具轨迹（${effectiveTrace.length} 次调用）`
+                      : "FDC 确定性检测流水（0 次 LLM 工具调用 · 0-Token 短路）"}
+                  </span>
+                  <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 shrink-0">
+                    {showToolTrace ? "收起明细" : "展开推理明细"}
+                  </span>
+                </button>
+                {showToolTrace && (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1 mt-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                    {effectiveTrace.length === 0 ? (
+                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        本次分析在确定性多模态检测阶段（SVID + PCA T²/SPE，默认 5.5σ 门槛）已直接判定无需单机硬告警，走 0-Token 确定性短路未调用大模型工具（总耗时{" "}
+                        <span className="font-mono font-semibold">
+                          {analysisResult?.latency_ms != null ? `${Number(analysisResult.latency_ms).toFixed(1)} ms` : "--"}
+                        </span>
+                        ）。
+                      </div>
+                    ) : (
+                      effectiveTrace.map((t, i) => (
+                        <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                          <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
+                            <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
+                            <span className="text-[10px] font-sans font-normal text-slate-500">
+                              {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
+                            </span>
+                          </summary>
+                          <pre className="mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                            {JSON.stringify(t.result || t.args || t, null, 2)}
+                          </pre>
+                        </details>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </section>
 
         <section className="lg:col-span-6 flex flex-col gap-3.5">
@@ -1480,52 +1538,70 @@ export default function FdcWorkbenchView({
                 智能排障结论、维修步骤与案例复核
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenKnowledge?.("fdc")}
-              className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
-            >
-              机台手册与阈值配置 ↗
-            </button>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm space-y-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-slate-500">排查方向：</span>
-              {QUESTION_PRESETS.map((qp) => (
+            <div className="flex items-center gap-2.5 shrink-0">
+              {hasAnalysis && (
                 <button
                   type="button"
-                  key={qp.label}
-                  onClick={() => setQuestion(qp.text)}
-                  className="px-2.5 py-0.5 rounded-full bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-500/20 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                  onClick={() => setShowDirectionBox((v) => !v)}
+                  className="text-[11px] text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 font-medium inline-flex items-center gap-0.5 transition"
                 >
-                  {qp.label}
+                  {showDirectionBox ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  <span>调整排查方向</span>
                 </button>
-              ))}
-            </div>
-            <div className="flex gap-2">
-              <input
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && !streaming && selectedWafer) {
-                    e.preventDefault();
-                    runSseAnalysis();
-                  }
-                }}
-                className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                placeholder="输入想让 FDC Agent 重点排查的问题..."
-              />
+              )}
               <button
                 type="button"
-                onClick={() => runSseAnalysis()}
-                disabled={streaming || !selectedWafer}
-                className="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-semibold shrink-0 transition"
+                onClick={() => onOpenKnowledge?.("fdc")}
+                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
               >
-                {streaming ? "推理中..." : "按此方向排查"}
+                机台手册与阈值配置 ↗
               </button>
             </div>
           </div>
+
+          {(!hasAnalysis || showDirectionBox) && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-sm space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500">排查方向：</span>
+                {QUESTION_PRESETS.map((qp) => (
+                  <button
+                    type="button"
+                    key={qp.label}
+                    onClick={() => setQuestion(qp.text)}
+                    className="px-2.5 py-0.5 rounded-full bg-slate-100 hover:bg-indigo-100 dark:bg-slate-800 dark:hover:bg-indigo-500/20 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                  >
+                    {qp.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !streaming && selectedWafer) {
+                      e.preventDefault();
+                      setShowDirectionBox(false);
+                      runSseAnalysis();
+                    }
+                  }}
+                  className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                  placeholder="输入想让 FDC Agent 重点排查的问题..."
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDirectionBox(false);
+                    runSseAnalysis();
+                  }}
+                  disabled={streaming || !selectedWafer}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-semibold shrink-0 transition"
+                >
+                  {streaming ? "推理中..." : "按此方向排查"}
+                </button>
+              </div>
+            </div>
+          )}
 
           {stageMsg && (
             <div
@@ -1538,7 +1614,7 @@ export default function FdcWorkbenchView({
           )}
 
           {analysisResult ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 shadow-sm space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
@@ -1588,16 +1664,16 @@ export default function FdcWorkbenchView({
                   : [];
                 if (hasStructured) {
                   return (
-                    <div className="space-y-3 text-xs">
+                    <div className="space-y-2.5 text-xs">
                       {/* Conclusion-First: Put Root Cause Hypotheses BEFORE verbose observations */}
                       {Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0 && (
-                        <div className="space-y-2">
+                        <div className="space-y-1.5">
                           <div className="font-semibold text-amber-800 dark:text-amber-300">首要根因假设与手册证据链</div>
                           {diag.possible_causes.map((c, i) => (
-                            <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-3">
+                            <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-2.5">
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <span className="font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
-                                  #{i + 1} {typeof c === "string" ? c : c.text}
+                                  #{i + 1} {sanitizeFdcTerms(typeof c === "string" ? c : c.text)}
                                 </span>
                                 <div className="flex flex-wrap gap-1 shrink-0">
                                   {(c.evidence_ids || []).map((eid) => (
@@ -1612,39 +1688,46 @@ export default function FdcWorkbenchView({
                         </div>
                       )}
 
-                      {Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0 && (
-                        <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1.5">
-                          <div className="font-semibold text-slate-800 dark:text-slate-200">建议排查与维护步骤</div>
-                          {diag.recommended_checks.map((chk, i) => (
-                            <div key={i} className="flex flex-wrap items-start justify-between gap-2 text-slate-700 dark:text-slate-300">
-                              <span>• {typeof chk === "string" ? chk : chk.text}</span>
-                              <div className="flex flex-wrap gap-1 shrink-0">
-                                {(chk.evidence_ids || []).map((eid) => (
-                                  <span key={eid} className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
-                                    {eid}
-                                  </span>
-                                ))}
-                              </div>
+                      {(Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0) ||
+                      (Array.isArray(diag.observations) && diag.observations.length > 0) ? (
+                        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
+                          {Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0 && (
+                            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200">建议排查与维护步骤</div>
+                              {diag.recommended_checks.map((chk, i) => (
+                                <div key={i} className="space-y-1 text-slate-700 dark:text-slate-300">
+                                  <div className="leading-relaxed">• {sanitizeFdcTerms(typeof chk === "string" ? chk : chk.text)}</div>
+                                  {Array.isArray(chk.evidence_ids) && chk.evidence_ids.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 pl-2.5">
+                                      {chk.evidence_ids.map((eid) => (
+                                        <span key={eid} className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
+                                          {eid}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
-                      )}
+                          )}
 
-                      {Array.isArray(diag.observations) && diag.observations.length > 0 && (
-                        <div className="bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-                          <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">支撑异常观测</div>
-                          <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400">
-                            {diag.observations.map((obs, i) => (
-                              <li key={i}>{typeof obs === "string" ? obs : obs.text || "异常信号偏移"}</li>
-                            ))}
-                          </ul>
+                          {Array.isArray(diag.observations) && diag.observations.length > 0 && (
+                            <div className="bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                              <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">支撑异常观测</div>
+                              <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400 leading-relaxed">
+                                {diag.observations.map((obs, i) => (
+                                  <li key={i}>{sanitizeFdcTerms(typeof obs === "string" ? obs : obs.text || "异常信号偏移")}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
-                      )}
+                      ) : null}
 
                       {limitations.length > 0 && (
-                        <div className="bg-slate-50/60 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg p-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+                        <div className="bg-slate-50/60 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg p-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                           <span className="font-semibold text-slate-700 dark:text-slate-300">边界说明：</span>
-                          {limitations.join("；")}
+                          {sanitizeFdcTerms(limitations.join("；"))}
                         </div>
                       )}
                     </div>
@@ -1945,64 +2028,6 @@ export default function FdcWorkbenchView({
             </div>
           ) : null}
 
-          {/* Progressive Disclosure: FDC 5-Tool Trace (Hydrated from SSE OR Historical Record, plus 0-Token Fast-Pass Summary) */}
-          {(() => {
-            const effectiveTrace =
-              toolTrace.length > 0
-                ? toolTrace
-                : Array.isArray(analysisResult?.tool_trace)
-                ? analysisResult.tool_trace
-                : [];
-            if (effectiveTrace.length === 0 && !analysisResult) return null;
-            return (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm">
-                <button
-                  type="button"
-                  onClick={() => setShowToolTrace((v) => !v)}
-                  aria-expanded={showToolTrace}
-                  className="w-full flex items-center justify-between gap-2 text-left"
-                >
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    {showToolTrace ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    <FileCode2 className="w-3.5 h-3.5 text-indigo-500" />
-                    {effectiveTrace.length > 0
-                      ? `FDC Agent 推理与 5 工具轨迹（${effectiveTrace.length} 次调用）`
-                      : "FDC 确定性检测流水（0 次 LLM 工具调用 · 0-Token 短路）"}
-                  </span>
-                  <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 shrink-0">
-                    {showToolTrace ? "收起明细" : "展开推理明细"}
-                  </span>
-                </button>
-                {showToolTrace && (
-                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1 mt-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                    {effectiveTrace.length === 0 ? (
-                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        本次分析在确定性多模态检测阶段（SVID + PCA T²/SPE，默认 5.5σ 门槛）已直接判定无需单机硬告警，走 0-Token 确定性短路未调用大模型工具（总耗时{" "}
-                        <span className="font-mono font-semibold">
-                          {analysisResult?.latency_ms != null ? `${Number(analysisResult.latency_ms).toFixed(1)} ms` : "--"}
-                        </span>
-                        ）。
-                      </div>
-                    ) : (
-                      effectiveTrace.map((t, i) => (
-                        <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-                          <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
-                            <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
-                            <span className="text-[10px] font-sans font-normal text-slate-500">
-                              {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
-                            </span>
-                          </summary>
-                          <pre className="mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
-                            {JSON.stringify(t.result || t.args || t, null, 2)}
-                          </pre>
-                        </details>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
         </section>
       </main>
     </div>

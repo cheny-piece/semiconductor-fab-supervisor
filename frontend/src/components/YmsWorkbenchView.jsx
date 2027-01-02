@@ -1495,47 +1495,47 @@ export default function YmsWorkbenchView({
           )}
 
           {report ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col gap-4 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 flex flex-col gap-3 shadow-sm">
               {/* Conclusion-First Hero Verdict Block */}
-              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/35 bg-gradient-to-br from-indigo-50/70 via-white to-slate-50 dark:from-indigo-950/30 dark:via-slate-900 dark:to-slate-950 p-4 space-y-3">
+              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/35 bg-gradient-to-br from-indigo-50/70 via-white to-slate-50 dark:from-indigo-950/30 dark:via-slate-900 dark:to-slate-950 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
-                      核心归因结论（3 秒速览）
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                      核心归因结论
                     </span>
-                    <span className={`text-xs px-2.5 py-0.5 rounded-full border font-semibold ${SEVERITY_BADGE[report.severity] || SEVERITY_BADGE.medium}`}>
+                    <span className={`text-[11px] px-2 py-0.5 rounded-full border font-semibold shrink-0 ${SEVERITY_BADGE[report.severity] || SEVERITY_BADGE.medium}`}>
                       {SEVERITY_ZH[report.severity] || report.severity?.toUpperCase()}
                     </span>
-                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                       {formatDefectPatternLabel(report.defect_pattern)}
-                      {report.is_composite ? "（复合缺陷）" : ""}
+                      {report.is_composite ? "（复合）" : ""}
                     </span>
                     {routeInfo && (
-                      <span className={`text-[11px] px-2 py-0.5 rounded border font-medium ${routeInfo.cls}`}>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium shrink-0 ${routeInfo.cls}`}>
                         {routeInfo.text}
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={handleEscalateCurrentYms}
-                      className={`px-3 py-1 rounded-lg text-xs flex items-center gap-1 font-semibold transition ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 font-semibold transition ${
                         isPendingReview
                           ? "bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200"
                           : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
                       }`}
                     >
-                      <span>送入总控仲裁排程</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <span>送入总控排程</span>
+                      <ArrowUpRight className="w-3 h-3" />
                     </button>
                     <a
                       href={ymsApiUrl(`api/yms/analyses/${doneData.analysis_id}/report.md`)}
                       target="_blank"
                       rel="noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1 font-medium"
+                      className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 font-medium"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3 h-3" />
                       导出 8D
                     </a>
                   </div>

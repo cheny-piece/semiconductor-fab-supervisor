@@ -1922,11 +1922,17 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[auto_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] gap-3">
-          {/* Collapsible Slim Left Rail (~260px expanded / 48px collapsed) */}
+        <div
+          className={`flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-rows-[minmax(0,1fr)] gap-3 ${
+            sidebarCollapsed
+              ? "lg:grid-cols-[48px_minmax(0,1fr)]"
+              : "lg:grid-cols-[276px_minmax(0,1fr)]"
+          }`}
+        >
+          {/* Collapsible Slim Left Rail (276px expanded / 48px collapsed, explicit grid track prevents squishing) */}
           <div
-            className={`min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden transition-[width] duration-200 ${
-              sidebarCollapsed ? "lg:w-12" : "lg:w-[260px]"
+            className={`min-w-0 lg:min-h-0 lg:h-full lg:overflow-hidden ${
+              sidebarCollapsed ? "lg:w-12" : "lg:w-[276px]"
             }`}
           >
             <IncidentSidebar
