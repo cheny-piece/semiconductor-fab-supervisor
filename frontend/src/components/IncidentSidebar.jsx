@@ -378,40 +378,62 @@ export default function IncidentSidebar({
           : "lg:max-h-none"
       }`}
     >
+      {/* Shared Top Bar: Peer Dual-Tab (工单队列 | 发起排查) + Collapse */}
+      <div className="px-2.5 pt-2.5 pb-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 shrink-0">
+        <div
+          role="tablist"
+          aria-label="左侧边栏视图切换"
+          className="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 min-w-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!newTriageOpen}
+            onClick={() => setNewTriageOpen(false)}
+            className={`px-1.5 py-1 rounded-md text-[11px] font-bold inline-flex items-center justify-center gap-1 transition min-w-0 ${
+              !newTriageOpen
+                ? "bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-200 shadow-sm"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <Radio className="w-3 h-3 shrink-0" />
+            <span className="truncate">工单队列</span>
+            <span className="text-[9px] font-mono px-1 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+              {hasActiveHistoryFilter ? `${matchedIncidentCount}/${totalIncidentCount}` : totalIncidentCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={newTriageOpen}
+            onClick={() => setNewTriageOpen(true)}
+            className={`px-1.5 py-1 rounded-md text-[11px] font-bold inline-flex items-center justify-center gap-1 transition min-w-0 ${
+              newTriageOpen
+                ? "bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-200 shadow-sm"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <FlaskConical className="w-3 h-3 shrink-0" />
+            <span className="truncate">发起排查</span>
+          </button>
+        </div>
+        {onToggleCollapse && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="收起左栏以放大主舞台"
+            aria-label="收起场景工单栏"
+            className="min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition inline-flex items-center justify-center shrink-0"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
       {!newTriageOpen ? (
         <>
-          {/* 1. Pure Incident Queue Header */}
+          {/* 1. Incident Queue Filters & Search */}
           <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 min-w-0">
-                <Radio className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                <span className="truncate">工单队列</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-                  {hasActiveHistoryFilter ? `${matchedIncidentCount}/${totalIncidentCount}` : totalIncidentCount}
-                </span>
-              </span>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setNewTriageOpen(true)}
-                  title="打开场景抽屉发起新的异常排查或注入实测单"
-                  className="min-h-[32px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-md border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-[10px] font-bold inline-flex items-center gap-0.5 transition"
-                >
-                  <span>+ 发起新排查</span>
-                </button>
-                {onToggleCollapse && (
-                  <button
-                    type="button"
-                    onClick={onToggleCollapse}
-                    title="收起左栏以放大主舞台"
-                    aria-label="收起场景工单栏"
-                    className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 p-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition inline-flex items-center justify-center"
-                  >
-                    <PanelLeftClose className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
 
             {streaming && (
               <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-500/40">
@@ -691,46 +713,24 @@ export default function IncidentSidebar({
         </>
       ) : (
         <>
-          {/* Inline New Triage Drawer Header */}
+          {/* New Triage & Blind-Test Controls */}
           <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
-            <div className="flex items-center justify-between gap-1.5">
+            {onOpenSimInjector && (
               <button
                 type="button"
-                onClick={() => setNewTriageOpen(false)}
-                className="min-h-[32px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                disabled={streaming}
+                onClick={onOpenSimInjector}
+                title={
+                  streaming
+                    ? "会诊流执行中，请等待完成或中止后再注入/清空仿真数据"
+                    : "按公开工业基准向三系统沙箱注入新测试工单"
+                }
+                className="w-full min-h-[32px] sm:min-h-0 px-2.5 py-1.5 sm:py-1 rounded-lg border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 disabled:opacity-50 disabled:cursor-not-allowed text-indigo-700 dark:text-indigo-200 text-[11px] font-bold inline-flex items-center justify-center gap-1 transition"
               >
-                <span>← 返回工单队列</span>
+                <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                <span>+ 注入实时盲测单（三系统联调）</span>
               </button>
-              <div className="flex items-center gap-1 shrink-0">
-                {onOpenSimInjector && (
-                  <button
-                    type="button"
-                    disabled={streaming}
-                    onClick={onOpenSimInjector}
-                    title={
-                      streaming
-                        ? "会诊流执行中，请等待完成或中止后再注入/清空仿真数据"
-                        : "按公开工业基准向三系统沙箱注入新测试工单"
-                    }
-                    className="min-h-[32px] sm:min-h-0 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-md border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 disabled:opacity-50 disabled:cursor-not-allowed text-indigo-700 dark:text-indigo-200 text-[10px] font-bold inline-flex items-center gap-0.5 transition"
-                  >
-                    <FlaskConical className="w-3 h-3 shrink-0" />
-                    <span>+ 注入实测单</span>
-                  </button>
-                )}
-                {onToggleCollapse && (
-                  <button
-                    type="button"
-                    onClick={onToggleCollapse}
-                    title="收起左栏以放大主舞台"
-                    aria-label="收起场景工单栏"
-                    className="min-h-[32px] min-w-[32px] sm:min-h-0 sm:min-w-0 p-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition inline-flex items-center justify-center"
-                  >
-                    <PanelLeftClose className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
 
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex flex-wrap gap-1 min-w-0">
