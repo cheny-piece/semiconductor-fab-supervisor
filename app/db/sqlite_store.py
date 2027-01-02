@@ -23,6 +23,7 @@ VALID_INCIDENT_STATUS_FILTERS = frozenset(
         "fast_pass_normal",
         "escalated_human_council",
         "running",
+        "cancelled",
     }
 )
 
@@ -599,7 +600,7 @@ class SQLiteSupervisorStore:
                 clauses.append("hitl_status = 'approved'")
             elif norm_status == "rejected":
                 clauses.append("hitl_status = 'rejected'")
-            elif norm_status in {"fast_pass_normal", "escalated_human_council", "running"}:
+            elif norm_status in {"fast_pass_normal", "escalated_human_council", "running", "cancelled"}:
                 clauses.append("status = ?")
                 params.append(norm_status)
             else:
@@ -632,6 +633,54 @@ class SQLiteSupervisorStore:
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where_sql, params
+
+    @staticmethod
+    def is_non_degraded_live_incident(record: Optional[Dict[str, Any]]) -> bool:
+        """Return True iff an incident is a completed Live arbitration with neither YMS nor FDC degraded."""
+        if not isinstance(record, dict):
+            return False
+        if str(record.get("transport_mode") or "").strip().lower() != "live":
+            return False
+        st = str(record.get("status") or "").strip().lower()
+        if st in {"", "running", "cancelled", "failed", "error"}:
+            return False
+        arb = record.get("arbitration") if isinstance(record.get("arbitration"), dict) else {}
+        if bool(arb.get("yms_degraded")) or bool(arb.get("fdc_degraded")):
+            return False
+        return True
+
+    def has_non_degraded_live_incident(self, scenario_id: str) -> bool:
+        """Check whether a scenario has at least one completed non-degraded Live incident."""
+        norm_scen = str(scenario_id or "").strip().upper()
+        if not norm_scen:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT status, transport_mode, arbitration_json
+                    FROM incidents
+                    WHERE scenario_id = ? COLLATE NOCASE
+                      AND LOWER(COALESCE(transport_mode, '')) = 'live';
+                    """,
+                    (norm_scen,),
+                ).fetchall()
+                for row in rows:
+                    st = str(row["status"] or "").strip().lower()
+                    if st in {"", "running", "cancelled", "failed", "error"}:
+                        continue
+                    try:
+                        arb = json.loads(row["arbitration_json"] or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        arb = {}
+                    if not isinstance(arb, dict):
+                        arb = {}
+                    if not bool(arb.get("yms_degraded")) and not bool(arb.get("fdc_degraded")):
+                        return True
+                return False
+            finally:
+                conn.close()
 
     def count_incidents(
         self,
@@ -892,7 +941,7 @@ class SQLiteSupervisorStore:
                     _safe_rollback(conn)
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
-                if cur_status in {"escalated_human_council", "fast_pass_normal"}:
+                if cur_status in {"escalated_human_council", "fast_pass_normal", "running", "cancelled"}:
                     _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "update_constraints")
                 if not str(row["quarantined_chamber"] or "").strip():
@@ -1074,7 +1123,7 @@ class SQLiteSupervisorStore:
                     _safe_rollback(conn)
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
-                if cur_status in {"escalated_human_council", "fast_pass_normal"}:
+                if cur_status in {"escalated_human_council", "fast_pass_normal", "running", "cancelled"}:
                     _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "approve")
                 sched = json.loads(row["schedule_json"] or "{}")
@@ -1200,7 +1249,7 @@ class SQLiteSupervisorStore:
                     _safe_rollback(conn)
                     raise IncidentAlreadyFinalizedError(incident_id, cur_hitl)
                 cur_status = str(row["status"] or "").strip().lower()
-                if cur_status == "fast_pass_normal":
+                if cur_status in {"fast_pass_normal", "running", "cancelled"}:
                     _safe_rollback(conn)
                     raise IncidentStateNotAllowedError(incident_id, cur_status, "reject")
 

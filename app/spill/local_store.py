@@ -311,6 +311,37 @@ class LocalSpillStore:
                 "remaining_bytes": remaining_bytes,
             }
 
+    def delete_session(self, session_id: str) -> Dict[str, Any]:
+        """Remove all spill files and empty directory for a single session (e.g., cancelled/orphan runs)."""
+        deleted_files = 0
+        bytes_reclaimed = 0
+        with self._lock:
+            try:
+                s_dir = self._safe_session_dir(session_id)
+            except ValueError:
+                return {"deleted_files": 0, "bytes_reclaimed": 0}
+            if not s_dir.is_dir():
+                return {"deleted_files": 0, "bytes_reclaimed": 0}
+            for fpath in list(s_dir.iterdir()):
+                if not fpath.is_file():
+                    continue
+                try:
+                    sz = int(fpath.stat().st_size)
+                except OSError:
+                    sz = 0
+                try:
+                    fpath.unlink(missing_ok=True)
+                    deleted_files += 1
+                    bytes_reclaimed += sz
+                except OSError:
+                    pass
+            try:
+                if not any(s_dir.iterdir()):
+                    s_dir.rmdir()
+            except OSError:
+                pass
+        return {"deleted_files": deleted_files, "bytes_reclaimed": bytes_reclaimed}
+
     def get_storage_stats(self) -> Dict[str, Any]:
         """Return lightweight spill directory utilization telemetry without exposing host paths."""
         file_count = 0

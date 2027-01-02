@@ -103,6 +103,9 @@ def calc_blast_radius(
     window_hours: int | None = None,
     lot_id: str = "",
     detection_source: str = "auto",
+    *,
+    allow_sealed_sim: bool = False,
+    store: Any = None,
 ) -> dict[str, Any]:
     """Read-only MCP tool: retrieve lots/wafers processed on suspected (tool, chamber) within Inline (24h) or CP/WAT (96h) window."""
     t_norm, c_norm = _normalize_tool_chamber(tool_id, chamber_id)
@@ -134,9 +137,26 @@ def calc_blast_radius(
         try:
             from app.db.sqlite_store import get_sqlite_store
 
-            sim_rec = get_sqlite_store().get_sim_scenario_by_lot(trigger_lot_norm)
-            if sim_rec and isinstance(sim_rec.get("mes_trackout_rows"), list):
-                sim_history = list(sim_rec["mes_trackout_rows"])
+            active_store = store if store is not None else get_sqlite_store()
+            sim_rec = active_store.get_sim_scenario_by_lot(trigger_lot_norm)
+            if sim_rec:
+                is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
+                if is_sealed and not allow_sealed_sim:
+                    unsealed = bool(active_store.has_non_degraded_live_incident(sim_rec["sim_id"]))
+                    if not unsealed:
+                        return {
+                            "ok": False,
+                            "status_code": 403,
+                            "code": "blind_box_sealed",
+                            "sim_id": sim_rec["sim_id"],
+                            "lot_id": trigger_lot_norm,
+                            "reason": (
+                                f"盲盒场景 {sim_rec['sim_id']} 尚未完成非降级的 Live 联合仲裁，"
+                                "禁止通过外部 MCP 查询仿真过站波及批次以防剧透。"
+                            ),
+                        }
+                if isinstance(sim_rec.get("mes_trackout_rows"), list):
+                    sim_history = list(sim_rec["mes_trackout_rows"])
         except Exception:
             sim_history = None
 
@@ -576,7 +596,13 @@ def _validate_extra_constraints(raw: Any) -> dict[str, Any] | None:
     return normalized
 
 
-def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+def call_mcp_tool(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    allow_sealed_sim: bool = False,
+    store: Any = None,
+) -> dict[str, Any]:
     if arguments is not None and not isinstance(arguments, dict):
         raise MCPInvalidParamsError("Tool 'arguments' must be a JSON object.")
     args = arguments or {}
@@ -597,6 +623,8 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             window_hours=win_h,
             lot_id=str(args.get("lot_id") or ""),
             detection_source=str(raw_src or "auto"),
+            allow_sealed_sim=bool(allow_sealed_sim),
+            store=store,
         )
     if name == "search_ocap_sop":
         top_k = _parse_strict_int(args.get("top_k"), "top_k", 3, min_value=1, max_value=20)
@@ -632,7 +660,7 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
     }
 
 
-def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
+def handle_mcp_jsonrpc(payload: dict[str, Any], *, store: Any = None) -> dict[str, Any]:
     """Standard JSON-RPC 2.0 MCP endpoint supporting initialize, tools/list, and tools/call."""
     if not isinstance(payload, dict) or payload.get("jsonrpc") not in (None, "2.0"):
         return {
@@ -697,10 +725,10 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
                 "id": req_id,
                 "error": {"code": -32602, "message": "Tool 'arguments' must be a JSON object."},
             }
-        # Strip any untrusted callable injection attempt from external JSON-RPC transport
-        safe_args = {k: v for k, v in (raw_args or {}).items() if k != "verifier_cb"}
+        # Strip any untrusted internal-only parameter injection attempt from external JSON-RPC transport
+        safe_args = {k: v for k, v in (raw_args or {}).items() if k not in {"verifier_cb", "allow_sealed_sim", "store"}}
         try:
-            result_obj = call_mcp_tool(tool_name, safe_args)
+            result_obj = call_mcp_tool(tool_name, safe_args, allow_sealed_sim=False, store=store)
         except MCPInvalidParamsError as exc:
             return {
                 "jsonrpc": "2.0",
@@ -712,6 +740,22 @@ def handle_mcp_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32603, "message": f"MCP tool execution error: {type(exc).__name__}"},
+            }
+        if not bool(result_obj.get("ok", True)) and result_obj.get("code") == "blind_box_sealed":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32003,
+                    "message": f"403 blind_box_sealed: {result_obj.get('reason') or 'Blind-box scenario is still sealed.'}",
+                    "data": {
+                        "status": 403,
+                        "code": "blind_box_sealed",
+                        "sim_id": result_obj.get("sim_id"),
+                        "lot_id": result_obj.get("lot_id"),
+                        "reason": result_obj.get("reason"),
+                    },
+                },
             }
         is_err = not bool(result_obj.get("ok", True))
         return {

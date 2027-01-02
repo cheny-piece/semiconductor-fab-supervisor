@@ -350,7 +350,13 @@ def _fallback_schedule(
     }
 
 
-def bridge_call_mcp_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+def bridge_call_mcp_tool(
+    name: str,
+    arguments: Dict[str, Any],
+    *,
+    allow_sealed_sim: bool = False,
+    store: Optional[SQLiteSupervisorStore] = None,
+) -> Dict[str, Any]:
     """Call Team 2's FastMCP tool service dynamically with deterministic contract fallback."""
     try:
         mod = importlib.import_module("app.mcp_server.fab_dispatch_mcp")
@@ -358,7 +364,10 @@ def bridge_call_mcp_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]
         invalid_exc_cls = getattr(mod, "MCPInvalidParamsError", None)
         if callable(fn):
             try:
-                res = fn(name, arguments)
+                try:
+                    res = fn(name, arguments, allow_sealed_sim=allow_sealed_sim, store=store)
+                except TypeError:
+                    res = fn(name, arguments)
             except Exception as exc:
                 if invalid_exc_cls is not None and isinstance(exc, invalid_exc_cls):
                     raise
@@ -627,7 +636,10 @@ def bridge_handle_mcp_jsonrpc(payload: Dict[str, Any], store: Optional[SQLiteSup
 
     if callable(rpc_fn):
         try:
-            out = rpc_fn(payload)
+            try:
+                out = rpc_fn(payload, store=active_store)
+            except TypeError:
+                out = rpc_fn(payload)
             if isinstance(out, dict):
                 return out
         except Exception as exc:
@@ -659,12 +671,28 @@ def bridge_handle_mcp_jsonrpc(payload: Dict[str, Any], store: Optional[SQLiteSup
                 "error": {"code": -32602, "message": "Tool 'arguments' must be a JSON object."},
             }
         try:
-            res = bridge_call_mcp_tool(t_name, dict(raw_t_args or {}))
+            res = bridge_call_mcp_tool(t_name, dict(raw_t_args or {}), allow_sealed_sim=False, store=active_store)
         except Exception as exc:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32602, "message": f"Invalid tool parameters: {exc}"},
+            }
+        if not bool(res.get("ok", True)) and res.get("code") == "blind_box_sealed":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32003,
+                    "message": f"403 blind_box_sealed: {res.get('reason') or 'Blind-box scenario is still sealed.'}",
+                    "data": {
+                        "status": 403,
+                        "code": "blind_box_sealed",
+                        "sim_id": res.get("sim_id"),
+                        "lot_id": res.get("lot_id"),
+                        "reason": res.get("reason"),
+                    },
+                },
             }
         return {
             "jsonrpc": "2.0",
@@ -759,9 +787,19 @@ class _IncidentRunContext:
             "seq_id": self.seq_id,
         }
         payload.update(body)
-        if event_type != "done":
+        if event_type not in {"done", "cancelled"}:
             self.swimlane_events.append(payload)
         self.persisted_events.append(payload)
+        if self.store is not None:
+            try:
+                self.store.append_incident_event(
+                    self.incident_id,
+                    self.seq_id,
+                    event_type,
+                    payload,
+                )
+            except Exception:
+                pass
         self.queue.put_nowait(payload)
         return payload
 
@@ -1593,10 +1631,13 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
         {"tool_name": "calc_blast_radius", "round": 1, "args_summary": sanitize_args_summary(blast_args)},
     )
     t_blast = time.perf_counter()
+    allow_sealed = str(ctx.transport.mode or "").strip().lower() == "live"
     blast = await asyncio.to_thread(
         bridge_call_mcp_tool,
         "calc_blast_radius",
         blast_args,
+        allow_sealed_sim=allow_sealed,
+        store=ctx.store,
     )
     ctx.record_trace(
         "tool_result",
@@ -1675,6 +1716,8 @@ async def _node_dispatch_mcp(state: SupervisorGraphState) -> Dict[str, Any]:
                     "lot_id": state["lot_id"],
                     "detection_source": detection_source,
                 },
+                allow_sealed_sim=allow_sealed,
+                store=ctx.store,
             )
             sec_hold_lots = list(sec_blast.get("hold_lots") or [])
             source_roots.append(
@@ -1959,7 +2002,47 @@ async def stream_supervisor_incident(
         "detection_source": (detection_source or "auto").strip() or "auto",
     }
 
+    skeleton_record: Dict[str, Any] = {
+        "incident_id": incident_id,
+        "scenario_id": scenario_id,
+        "lot_id": None,
+        "wafer_id": None,
+        "defect_pattern": None,
+        "transport_mode": effective_mode,
+        "version": 1,
+        "status": "running",
+        "hitl_status": "pending",
+        "conflict_type": None,
+        "reverify_rounds": 0,
+        "joint_confidence": 0.0,
+        "quarantined_chamber": None,
+        "wip_scenario_id": initial_state["wip_scenario_id"],
+        "detection_source": initial_state["detection_source"],
+        "is_simulated": bool(str(scenario_id).upper().startswith("SIM-")),
+        "active_constraints": {"pm_windows": [], "temp_banned_chambers": [], "priority_boost_lots": []},
+        "constraint_edit_count": 0,
+        "swimlane_events": [],
+        "arbitration": {},
+        "blast_radius": {},
+        "schedule": {},
+        "committed_order": None,
+        "latency_ms": 0.0,
+        "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "llm_calls": 0},
+        "trace_id": active_trace,
+        "created_at": created_at,
+        "updated_at": created_at,
+    }
+    try:
+        await asyncio.to_thread(active_store.create_or_replace_incident, skeleton_record)
+    except Exception:
+        pass
+
+    incident_committed = False
+    runner_finished = False
+    runner_failed = False
+
     async def _runner() -> None:
+        nonlocal incident_committed, runner_finished, runner_failed
         try:
             final_state = await graph.ainvoke(initial_state)
             elapsed_ms = round((time.perf_counter() - ctx.started_perf) * 1000.0, 2)
@@ -2009,6 +2092,7 @@ async def stream_supervisor_incident(
                 record,
                 events=ctx.persisted_events,
             )
+            incident_committed = True
             ctx.record_trace(
                 "session_end",
                 {
@@ -2033,9 +2117,11 @@ async def stream_supervisor_incident(
                 except Exception:
                     pass
             ctx.emit("done", {"record": saved})
+            runner_finished = True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            runner_failed = True
             err_name = type(exc).__name__
             err_msg = f"多 Agent 会诊流执行异常（{err_name}）：{exc}"
             try:
@@ -2098,30 +2184,140 @@ async def stream_supervisor_incident(
     except (asyncio.CancelledError, GeneratorExit):
         raise
     finally:
-        if get_task is not None and not get_task.done():
-            get_task.cancel()
-            try:
-                await get_task
-            except (asyncio.CancelledError, Exception):
-                pass
-        if not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-        with _CTX_LOCK:
-            _ACTIVE_CONTEXTS.pop(incident_id, None)
-        if spill_store is not None:
-            try:
-                await asyncio.to_thread(spill_store.prune_expired, min_interval_sec=300.0)
-            except Exception:
-                pass
-        if trace_store is not None:
-            try:
-                await asyncio.to_thread(trace_store.prune_expired, min_interval_sec=300.0)
-            except Exception:
-                pass
-        reclaim_cold_working_set(60.0)
+        from contextlib import nullcontext
+
+        try:
+            import anyio  # type: ignore
+
+            _shield_cm = lambda: anyio.CancelScope(shield=True)
+        except Exception:
+            _shield_cm = nullcontext
+
+        try:
+            with _shield_cm():
+                if get_task is not None and not get_task.done():
+                    get_task.cancel()
+                    try:
+                        await get_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        pass
+                if not incident_committed:
+                    cancel_reason = "stream_execution_error" if runner_failed else "client_disconnected"
+                    elapsed_ms = round((time.perf_counter() - ctx.started_perf) * 1000.0, 2)
+                    llm_calls_seen = sum(
+                        1
+                        for ev in ctx.trace_events
+                        if ev.get("event_type") == "model_route"
+                        and bool((ev.get("payload") or {}).get("invoked_llm"))
+                    )
+                    if llm_calls_seen > 0:
+                        if not runner_failed:
+                            ctx.emit(
+                                "cancelled",
+                                {
+                                    "code": "stream_cancelled",
+                                    "reason": cancel_reason,
+                                    "latency_ms": elapsed_ms,
+                                },
+                            )
+                        cancelled_record = dict(skeleton_record)
+                        cancelled_record.update(
+                            {
+                                "status": "cancelled",
+                                "hitl_status": "cancelled",
+                                "swimlane_events": list(ctx.swimlane_events),
+                                "latency_ms": elapsed_ms,
+                                "token_usage": {
+                                    "prompt_tokens": 0,
+                                    "completion_tokens": 0,
+                                    "total_tokens": 0,
+                                    "llm_calls": llm_calls_seen,
+                                    "cancelled": True,
+                                },
+                                "updated_at": _utc_now_iso(),
+                            }
+                        )
+                        try:
+                            await asyncio.to_thread(
+                                active_store.create_or_replace_incident,
+                                cancelled_record,
+                                events=ctx.persisted_events,
+                            )
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            await asyncio.to_thread(
+                                active_store.delete_incident,
+                                incident_id,
+                                "system",
+                                active_trace,
+                            )
+                        except Exception:
+                            pass
+                    try:
+                        await asyncio.to_thread(
+                            active_store.record_audit_event,
+                            actor_role="system",
+                            action="stream_consultation_cancelled",
+                            incident_id=incident_id,
+                            detail={
+                                "scenario_id": scenario_id,
+                                "session_id": session_id,
+                                "reason": cancel_reason,
+                                "elapsed_ms": elapsed_ms,
+                                "llm_calls_seen": llm_calls_seen,
+                                "orphan_spill_count": len(ctx.spill_refs),
+                            },
+                            trace_id=active_trace,
+                        )
+                    except Exception:
+                        pass
+                    ctx.record_trace(
+                        "session_end",
+                        {
+                            "status": "cancelled",
+                            "hitl_status": "cancelled",
+                            "reason": cancel_reason,
+                            "latency_ms": elapsed_ms,
+                            "llm_calls_seen": llm_calls_seen,
+                        },
+                    )
+                    if ctx.trace_store is not None and ctx.trace_events:
+                        try:
+                            await asyncio.to_thread(
+                                ctx.trace_store.append_batch,
+                                incident_id=incident_id,
+                                events=list(ctx.trace_events),
+                                session_id=session_id,
+                                trace_id=active_trace,
+                            )
+                        except Exception:
+                            pass
+                    if spill_store is not None:
+                        try:
+                            await asyncio.to_thread(spill_store.delete_session, session_id)
+                        except Exception:
+                            pass
+                if spill_store is not None:
+                    try:
+                        await asyncio.to_thread(spill_store.prune_expired, min_interval_sec=300.0)
+                    except Exception:
+                        pass
+                if trace_store is not None:
+                    try:
+                        await asyncio.to_thread(trace_store.prune_expired, min_interval_sec=300.0)
+                    except Exception:
+                        pass
+        finally:
+            with _CTX_LOCK:
+                _ACTIVE_CONTEXTS.pop(incident_id, None)
+            reclaim_cold_working_set(60.0)

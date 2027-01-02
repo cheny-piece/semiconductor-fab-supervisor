@@ -34,6 +34,7 @@ from app.db.sqlite_store import (
     IncidentAlreadyFinalizedError,
     IncidentStateNotAllowedError,
     OptimisticLockError,
+    SQLiteSupervisorStore,
     VALID_INCIDENT_STATUS_FILTERS,
     get_sqlite_store,
     is_schedule_infeasible,
@@ -853,13 +854,13 @@ async def update_incident_nl_constraints(
             },
         )
 
-    if rec.get("status") in {"escalated_human_council", "fast_pass_normal"}:
+    if rec.get("status") in {"escalated_human_council", "fast_pass_normal", "running", "cancelled"}:
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "constraint_edit_not_allowed",
                 "status": rec.get("status"),
-                "reason": "弃权升级人工会诊或 0-Token 正常快路径工单不存在待签批自动停腔排程提案，禁止追改排产约束。",
+                "reason": "弃权升级人工会诊、0-Token 正常快路径、运行中或已取消工单不存在待签批自动停腔排程提案，禁止追改排产约束。",
             },
         )
 
@@ -1145,13 +1146,13 @@ async def approve_or_reject_incident(
                             "reason": "该工单已完成最终签批/驳回，不可重复提交。",
                         },
                     )
-                if latest.get("status") in {"escalated_human_council", "fast_pass_normal"}:
+                if latest.get("status") in {"escalated_human_council", "fast_pass_normal", "running", "cancelled"}:
                     raise HTTPException(
                         status_code=422,
                         detail={
                             "code": "auto_disposition_not_allowed",
                             "status": latest.get("status"),
-                            "reason": "弃权会诊或正常快路径工单不存在待签批自动停腔/改派提案。",
+                            "reason": "弃权会诊、正常快路径、运行中或已取消工单不存在待签批自动停腔/改派提案。",
                         },
                     )
                 if is_schedule_infeasible(latest.get("schedule")):
@@ -1273,15 +1274,15 @@ async def approve_or_reject_incident(
         )
         return approved_result
 
-    # Rejected branch -> forbid fast_pass_normal (0-Token normal wafer has no fault proposal to reject),
+    # Rejected branch -> forbid fast_pass_normal / running / cancelled,
     # while preserving escalated_human_council rejection to feed the M2 bad-case flywheel.
-    if rec.get("status") == "fast_pass_normal":
+    if rec.get("status") in {"fast_pass_normal", "running", "cancelled"}:
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "rejection_not_allowed",
                 "status": rec.get("status"),
-                "reason": "0-Token 正常快路径放行工单无故障仲裁提案，不允许驳回或写入避坑案例库。",
+                "reason": "0-Token 正常快路径、运行中或已取消工单无待复核故障仲裁提案，不允许驳回或写入避坑案例库。",
             },
         )
 
@@ -2077,17 +2078,32 @@ async def grade_sim_scenario_incident(sim_id: str, incident_id: str) -> Dict[str
             },
         )
     is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
-    if is_sealed and str(inc_rec.get("transport_mode") or "").strip().lower() != "live":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "blind_box_live_required",
-                "sim_id": sim_rec["sim_id"],
-                "incident_id": incident_id,
-                "transport_mode": inc_rec.get("transport_mode"),
-                "reason": f"盲盒场景 {sim_rec['sim_id']} 仅允许通过真实 Live 联合仲裁生成的工单拆封对账，禁止使用 Snapshot/自定义夹具工单提前拆封。",
-            },
-        )
+    if is_sealed:
+        if str(inc_rec.get("transport_mode") or "").strip().lower() != "live":
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "blind_box_live_required",
+                    "sim_id": sim_rec["sim_id"],
+                    "incident_id": incident_id,
+                    "transport_mode": inc_rec.get("transport_mode"),
+                    "reason": f"盲盒场景 {sim_rec['sim_id']} 仅允许通过真实 Live 联合仲裁生成的工单拆封对账，禁止使用 Snapshot/自定义夹具工单提前拆封。",
+                },
+            )
+        if not SQLiteSupervisorStore.is_non_degraded_live_incident(inc_rec):
+            arb_rec = inc_rec.get("arbitration") if isinstance(inc_rec.get("arbitration"), dict) else {}
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "blind_box_degraded_live_rejected",
+                    "sim_id": sim_rec["sim_id"],
+                    "incident_id": incident_id,
+                    "status": inc_rec.get("status"),
+                    "yms_degraded": bool(arb_rec.get("yms_degraded")),
+                    "fdc_degraded": bool(arb_rec.get("fdc_degraded")),
+                    "reason": f"盲盒场景 {sim_rec['sim_id']} 的该次 Live 会诊未完整完成或存在上游 YMS/FDC 降级，不可用于拆封对账，请在上游恢复后重新执行完整 Live 联合仲裁。",
+                },
+            )
     return grade_sim_incident(sim_rec, inc_rec)
 
 
@@ -2100,15 +2116,15 @@ async def download_sim_raw_bundle(sim_id: str) -> Response:
     if sim_rec is None:
         raise HTTPException(status_code=404, detail={"code": "sim_scenario_not_found", "sim_id": sim_id})
     is_sealed = bool((sim_rec.get("provenance") or {}).get("blind_sealed"))
-    if is_sealed and await asyncio.to_thread(
-        store.count_incidents, scenario_id=sim_rec["sim_id"], transport_mode="live"
-    ) == 0:
+    if is_sealed and not await asyncio.to_thread(
+        store.has_non_degraded_live_incident, sim_rec["sim_id"]
+    ):
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "blind_box_sealed",
                 "sim_id": sim_rec["sim_id"],
-                "reason": f"盲盒场景 {sim_rec['sim_id']} 尚未完成 Live 联合仲裁，真值与原始 CSV 验算包已封存以防剧透。",
+                "reason": f"盲盒场景 {sim_rec['sim_id']} 尚未完成非降级的 Live 联合仲裁，真值与原始 CSV 验算包已封存以防剧透。",
             },
         )
     zip_bytes = await asyncio.to_thread(build_sim_bundle_zip, sim_rec)

@@ -688,6 +688,20 @@ async def verify_and_finalize_arbitration(
                     raw_out, usage = await llm_callable(messages)
                 else:
                     raw_out, usage = await _default_deepseek_call(messages, cfg)
+            except asyncio.CancelledError:
+                _emit_trace(
+                    "model_route",
+                    {
+                        "engine_mode": "llm_cancelled_after_quota",
+                        "model": cfg.deepseek_model,
+                        "attempt": attempt,
+                        "invoked_llm": True,
+                        "quota_consumed": True,
+                        "cancelled": True,
+                    },
+                )
+                raise
+            try:
                 call_ms = round((time.perf_counter() - call_t0) * 1000.0, 2)
                 p_tok = int(usage.get("prompt_tokens") or 0)
                 c_tok = int(usage.get("completion_tokens") or 0)
