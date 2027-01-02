@@ -425,7 +425,7 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
           tagTone: "indigo",
           parts: appendPartialDegradedNote(
             [
-              p("放宽细查不是强行凑数，而是证实设备侧确实存在真实异常"),
+              p("复核证实设备侧存在真实物理偏移"),
               ...(r2Z ? [p("（"), p(`${r2Z} ≥ 3.5σ`, { strong: true, mono: true })] : []),
               ...(subLabel
                 ? [p(r2Z ? "，命中 " : "（命中 "), p(subLabel, { strong: true }), p("）")]
@@ -468,7 +468,7 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
           tag: "② 为何反查",
           tagTone: "sky",
           parts: [
-            p("复看设备曲线发现该腔并非风平浪静，已出现 "),
+            p("复看设备曲线发现该腔并非无异常波动，已出现 "),
             p(r1Z || "明显", { strong: true, mono: Boolean(r1Z) }),
             p(" 的早期偏移；怀疑是慢漂移卡在高门槛下方，因此"),
             p("仅针对本次临时放宽门槛至 3.5σ 细查波形与多变量特征", { strong: true }),
@@ -511,7 +511,7 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
                   p("免停好腔", { strong: true }),
                   p("）；顺着同批晶圆跨工序重查后，同批「"),
                   p(defectLabel, { strong: true }),
-                  p("」缺陷共性与电性/保养异常记录双双指向 "),
+                  p("」缺陷共性与电性/保养异常记录形成交叉印证，共同指向 "),
                   p(rootLabel, { strong: true, mono: true }),
                   p("，确认问题不在刻蚀而在前/后道工序（综合可信度 "),
                   p(confPct || "达标", { strong: true, mono: true }),
@@ -565,7 +565,7 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
           tag: "② 为何反查",
           tagTone: "sky",
           parts: [
-            p("设备平稳说明很可能是批次路线重合造成的“统计冤案”，贸然停腔会误伤好机台；因此"),
+            p("设备平稳说明很可能是批次路线重合导致的路由混杂假阳性，贸然停腔会误伤健康机台；因此"),
             p("排除该腔并追问 YMS 改查同批其他工序与电性记录", { strong: true }),
             p("（同步核查邻腔防漏）。"),
           ],

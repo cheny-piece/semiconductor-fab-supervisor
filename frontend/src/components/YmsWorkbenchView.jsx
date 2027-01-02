@@ -27,6 +27,11 @@ import { InlineBoldText } from "../utils/formatText.jsx";
 import { extractReplayFromTrace, extractWaferMapFromTrace } from "../utils/traceReplay.js";
 import { readHttpError } from "../utils/httpError.js";
 import { formatDefectPatternLabel } from "../utils/labels.js";
+import {
+  buildYmsExecutiveBrief,
+  formatToolActionName,
+  sanitizeEngineeringTerms,
+} from "../utils/specialistBrief.js";
 
 const ROUTE_BADGE = {
   onnx_fast_pass: {
@@ -239,6 +244,7 @@ export default function YmsWorkbenchView({
   const [showOnnxDetail, setShowOnnxDetail] = useState(false);
   const [showEvidenceMeta, setShowEvidenceMeta] = useState(false);
   const [showToolTrace, setShowToolTrace] = useState(false);
+  const [showTechDetails, setShowTechDetails] = useState(false);
   const [reviewSpotlightTick, setReviewSpotlightTick] = useState(0);
   const [reviewPulse, setReviewPulse] = useState(false);
 
@@ -592,6 +598,7 @@ export default function YmsWorkbenchView({
     setShowOnnxDetail(false);
     setShowEvidenceMeta(false);
     setShowToolTrace(false);
+    setShowTechDetails(false);
     setYmsFollowups([]);
   };
 
@@ -1562,69 +1569,147 @@ export default function YmsWorkbenchView({
                   </div>
                 )}
 
-                <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                  {report.executive_summary}
-                </p>
-              </div>
-
-              {(report.root_cause_hypotheses || []).length > 0 && (
-                <div>
-                  <h4 className="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">
-                    根因假设与跨系统佐证
-                  </h4>
-                  <div className="space-y-2">
-                    {report.root_cause_hypotheses.map((h, i) => (
-                      <div key={i} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                            #{i + 1} {h.step_id} / {h.tool_id} / {h.chamber_id}
+                {(() => {
+                  const brief = buildYmsExecutiveBrief({
+                    report,
+                    waferMap: currentWaferMap,
+                    commonality: doneData?.commonality || [],
+                    reviewStatus,
+                  });
+                  if (!brief) {
+                    return (
+                      <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                        {sanitizeEngineeringTerms(report.executive_summary)}
+                      </p>
+                    );
+                  }
+                  const tagStyles = {
+                    amber: "bg-amber-100 text-amber-900 dark:bg-amber-500/25 dark:text-amber-200",
+                    sky: "bg-sky-100 text-sky-900 dark:bg-sky-500/25 dark:text-sky-200",
+                    indigo: "bg-indigo-100 text-indigo-900 dark:bg-indigo-500/25 dark:text-indigo-200",
+                    emerald: "bg-emerald-100 text-emerald-900 dark:bg-emerald-500/25 dark:text-emerald-200",
+                  };
+                  return (
+                    <div className="grid grid-cols-1 gap-1.5 text-xs text-slate-800 dark:text-slate-100 pt-0.5">
+                      {brief.steps.map((st) => (
+                        <div key={st.key} className="flex items-start gap-2">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                              tagStyles[st.tagTone] || tagStyles.indigo
+                            }`}
+                          >
+                            {st.tag}
                           </span>
-                          <div className="flex items-center gap-1.5">
-                            {(h.evidence_ids || []).map((eid) => (
-                              <span
-                                key={eid}
-                                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-medium ${
-                                  eid.startsWith("FDC-")
-                                    ? "bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300"
-                                    : "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300"
-                                }`}
-                              >
-                                {eid}
-                              </span>
-                            ))}
-                            {DEFAULT_MAPPED_FDC_TOOLS.has(String(h.tool_id || "").trim().toUpperCase()) && (
-                              <button
-                                type="button"
-                                onClick={() => handleJumpSuspectFdc(h)}
-                                className="px-2 py-0.5 rounded-md bg-sky-100 hover:bg-sky-200 text-sky-800 dark:bg-sky-500/20 dark:hover:bg-sky-500/35 dark:text-sky-200 text-[11px] font-semibold flex items-center gap-1"
-                              >
-                                <Link2 className="w-3 h-3" />
-                                看 FDC 波形
-                              </button>
+                          <span className="leading-relaxed break-words">
+                            {st.parts.map((seg, idx) =>
+                              seg.strong ? (
+                                <strong
+                                  key={idx}
+                                  className={
+                                    seg.mono
+                                      ? "font-mono font-bold text-slate-950 dark:text-white"
+                                      : "font-bold text-slate-950 dark:text-white"
+                                  }
+                                >
+                                  {seg.text}
+                                </strong>
+                              ) : (
+                                <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                              )
                             )}
-                          </div>
+                          </span>
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">{h.rationale}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
 
               {report.eight_d_draft && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
                     <div className="font-semibold text-slate-800 dark:text-slate-200 mb-1">D3 临时围堵措施</div>
                     <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300">
-                      {(report.eight_d_draft.d3_containment || []).map((x, idx) => <li key={idx}>{x}</li>)}
+                      {(report.eight_d_draft.d3_containment || []).map((x, idx) => (
+                        <li key={idx}>{sanitizeEngineeringTerms(x)}</li>
+                      ))}
                     </ul>
                   </div>
                   <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
                     <div className="font-semibold text-slate-800 dark:text-slate-200 mb-1">D5 永久纠正措施</div>
                     <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300">
-                      {(report.eight_d_draft.d5_corrective_actions || []).map((x, idx) => <li key={idx}>{x}</li>)}
+                      {(report.eight_d_draft.d5_corrective_actions || []).map((x, idx) => (
+                        <li key={idx}>{sanitizeEngineeringTerms(x)}</li>
+                      ))}
                     </ul>
                   </div>
+                </div>
+              )}
+
+              {((report.root_cause_hypotheses || []).length > 0 || report.executive_summary) && (
+                <div className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-3 py-2 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowTechDetails((v) => !v)}
+                    aria-expanded={showTechDetails}
+                    className="w-full flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 transition"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {showTechDetails ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      <span>
+                        技术佐证明细（{(report.root_cause_hypotheses || []).length} 项跨系统统计、电性与保养依据）
+                      </span>
+                    </span>
+                    <span className="text-indigo-600 dark:text-indigo-400 shrink-0">
+                      {showTechDetails ? "收起明细" : "展开查看"}
+                    </span>
+                  </button>
+                  {showTechDetails && (
+                    <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-slate-800">
+                      {report.executive_summary && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed bg-white/80 dark:bg-slate-900/70 rounded-md p-2 border border-slate-200/70 dark:border-slate-800">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">完整归因摘要：</span>
+                          {sanitizeEngineeringTerms(report.executive_summary)}
+                        </p>
+                      )}
+                      {(report.root_cause_hypotheses || []).map((h, i) => (
+                        <div key={i} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                              #{i + 1} {h.step_id} / {h.tool_id} / {h.chamber_id}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {(h.evidence_ids || []).map((eid) => (
+                                <span
+                                  key={eid}
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-medium ${
+                                    eid.startsWith("FDC-")
+                                      ? "bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300"
+                                      : "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300"
+                                  }`}
+                                >
+                                  {eid}
+                                </span>
+                              ))}
+                              {DEFAULT_MAPPED_FDC_TOOLS.has(String(h.tool_id || "").trim().toUpperCase()) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleJumpSuspectFdc(h)}
+                                  className="px-2 py-0.5 rounded-md bg-sky-100 hover:bg-sky-200 text-sky-800 dark:bg-sky-500/20 dark:hover:bg-sky-500/35 dark:text-sky-200 text-[11px] font-semibold flex items-center gap-1"
+                                >
+                                  <Link2 className="w-3 h-3" />
+                                  看 FDC 波形
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 mt-1.5 leading-relaxed">
+                            {sanitizeEngineeringTerms(h.rationale)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

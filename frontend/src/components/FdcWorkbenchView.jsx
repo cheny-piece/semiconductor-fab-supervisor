@@ -23,6 +23,11 @@ import { buildApproverHeaders, fdcApiUrl } from "../utils/apiBase.js";
 import { InlineBoldText } from "../utils/formatText.jsx";
 import { readHttpError } from "../utils/httpError.js";
 import { formatSubsystemLabel, formatWaveformShapeLabel } from "../utils/labels.js";
+import {
+  buildFdcExecutiveBrief,
+  formatToolActionName,
+  sanitizeEngineeringTerms,
+} from "../utils/specialistBrief.js";
 
 const MODE_ZH = {
   react_agent: "ReAct 自主工具推理",
@@ -254,6 +259,7 @@ export default function FdcWorkbenchView({
   const [showToolTrace, setShowToolTrace] = useState(false);
   const [showEvidenceMeta, setShowEvidenceMeta] = useState(false);
   const [showDirectionBox, setShowDirectionBox] = useState(false);
+  const [showTechDetails, setShowTechDetails] = useState(false);
   const [reviewSpotlightTick, setReviewSpotlightTick] = useState(0);
   const [reviewPulse, setReviewPulse] = useState(false);
 
@@ -466,6 +472,7 @@ export default function FdcWorkbenchView({
         setReviewStatus("pending");
         setShowToolTrace(false);
         setShowEvidenceMeta(false);
+        setShowTechDetails(false);
       }
     }
 
@@ -1509,9 +1516,14 @@ export default function FdcWorkbenchView({
                     ) : (
                       effectiveTrace.map((t, i) => (
                         <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-                          <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
-                            <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
-                            <span className="text-[10px] font-sans font-normal text-slate-500">
+                          <summary className="cursor-pointer font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              #{i + 1} · {formatToolActionName(t.tool || t.name, "fdc")}{" "}
+                              <span className="font-mono text-[10px] font-normal text-slate-400">
+                                ({t.tool || t.name || "tool_call"})
+                              </span>
+                            </span>
+                            <span className="text-[10px] font-sans font-normal text-slate-500 shrink-0">
                               {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
                             </span>
                           </summary>
@@ -1653,6 +1665,7 @@ export default function FdcWorkbenchView({
               </div>
 
               {(() => {
+                const brief = buildFdcExecutiveBrief({ detail, analysisResult });
                 const hasStructured = Boolean(
                   diag &&
                     ((Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0) ||
@@ -1662,117 +1675,144 @@ export default function FdcWorkbenchView({
                 const limitations = Array.isArray(diag?.limitations)
                   ? diag.limitations.map((x) => String(x || "").trim()).filter(Boolean)
                   : [];
-                if (hasStructured) {
-                  return (
-                    <div className="space-y-2.5 text-xs">
-                      {/* Conclusion-First: Put Root Cause Hypotheses BEFORE verbose observations */}
-                      {Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="font-semibold text-amber-800 dark:text-amber-300">首要根因假设与手册证据链</div>
-                          {diag.possible_causes.map((c, i) => (
-                            <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-2.5">
-                              <div className="flex flex-wrap items-start justify-between gap-2">
-                                <span className="font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
-                                  #{i + 1} {sanitizeFdcTerms(typeof c === "string" ? c : c.text)}
-                                </span>
-                                <div className="flex flex-wrap gap-1 shrink-0">
-                                  {(c.evidence_ids || []).map((eid) => (
-                                    <span key={eid} className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300 font-mono text-[10px]">
-                                      {eid}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                const tagStyles = {
+                  amber: "bg-amber-100 text-amber-900 dark:bg-amber-500/25 dark:text-amber-200",
+                  sky: "bg-sky-100 text-sky-900 dark:bg-sky-500/25 dark:text-sky-200",
+                  indigo: "bg-indigo-100 text-indigo-900 dark:bg-indigo-500/25 dark:text-indigo-200",
+                  emerald: "bg-emerald-100 text-emerald-900 dark:bg-emerald-500/25 dark:text-emerald-200",
+                };
+                const briefBoxTone =
+                  brief?.tone === "amber"
+                    ? "bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-500/45"
+                    : brief?.tone === "emerald"
+                    ? "bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/40"
+                    : "bg-indigo-50/55 dark:bg-indigo-950/25 border-indigo-200/80 dark:border-indigo-500/35";
+                const causesList = Array.isArray(diag?.possible_causes) ? diag.possible_causes : [];
+                const checksList = Array.isArray(diag?.recommended_checks) ? diag.recommended_checks : [];
+                const obsList = Array.isArray(diag?.observations) ? diag.observations : [];
 
-                      {(Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0) ||
-                      (Array.isArray(diag.observations) && diag.observations.length > 0) ? (
-                        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
-                          {Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0 && (
-                            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5">
-                              <div className="font-semibold text-slate-800 dark:text-slate-200">建议排查与维护步骤</div>
-                              {diag.recommended_checks.map((chk, i) => (
-                                <div key={i} className="space-y-1 text-slate-700 dark:text-slate-300">
-                                  <div className="leading-relaxed">• {sanitizeFdcTerms(typeof chk === "string" ? chk : chk.text)}</div>
-                                  {Array.isArray(chk.evidence_ids) && chk.evidence_ids.length > 0 && (
-                                    <div className="flex flex-wrap gap-1 pl-2.5">
-                                      {chk.evidence_ids.map((eid) => (
-                                        <span key={eid} className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
-                                          {eid}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {Array.isArray(diag.observations) && diag.observations.length > 0 && (
-                            <div className="bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
-                              <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">支撑异常观测</div>
-                              <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400 leading-relaxed">
-                                {diag.observations.map((obs, i) => (
-                                  <li key={i}>{sanitizeFdcTerms(typeof obs === "string" ? obs : obs.text || "异常信号偏移")}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                        </div>
-                      ) : null}
-
-                      {limitations.length > 0 && (
-                        <div className="bg-slate-50/60 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg p-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">边界说明：</span>
-                          {sanitizeFdcTerms(limitations.join("；"))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-
-                const maxZVal =
-                  det?.max_abs_z != null && !Number.isNaN(Number(det.max_abs_z)) ? Number(det.max_abs_z) : null;
-                const isNoHardAlarm = det?.is_anomaly === false || diag?.status === "insufficient_evidence";
-                const isSubthreshold = Boolean(isNoHardAlarm && maxZVal != null && maxZVal >= 3.5);
-                const isHealthy = Boolean(isNoHardAlarm && !isSubthreshold);
-                const msgText = isSubthreshold
-                  ? `FDC 单机按全厂防误报高门槛（5.5σ）未触发硬告警，因此不自动生成单机维修单；但实测已超过 3.5σ 早期偏移线，结合 YMS 晶圆缺陷在总控发起无状态 3.5σ 细查即可确证为潜伏漂移。`
-                  : limitations.length > 0
-                  ? limitations.join("；")
-                  : fallbackDiagSummary || "已完成 FDC 波形核验，当前未检出需停腔处理的物理异常。";
                 return (
-                  <div
-                    className={`text-xs leading-relaxed rounded-lg p-3.5 border space-y-1.5 ${
-                      isSubthreshold
-                        ? "bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-500/45 text-amber-950 dark:text-amber-100"
-                        : isHealthy
-                        ? "bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100"
-                        : "bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200"
-                    }`}
-                  >
-                    {isSubthreshold && (
-                      <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                        <span>
-                          亚阈值早期偏移（最大 |Z| = {maxZVal.toFixed(2)}σ，介于 3.5σ 细查线与 5.5σ 常规线之间）
-                        </span>
+                  <div className="space-y-2.5 text-xs">
+                    {brief && (
+                      <div className={`rounded-xl border p-3 space-y-1.5 ${briefBoxTone}`}>
+                        {brief.steps.map((st) => (
+                          <div key={st.key} className="flex items-start gap-2 text-slate-800 dark:text-slate-100">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                                tagStyles[st.tagTone] || tagStyles.indigo
+                              }`}
+                            >
+                              {st.tag}
+                            </span>
+                            <span className="leading-relaxed break-words">
+                              {st.parts.map((seg, idx) =>
+                                seg.strong ? (
+                                  <strong
+                                    key={idx}
+                                    className={
+                                      seg.mono
+                                        ? "font-mono font-bold text-slate-950 dark:text-white"
+                                        : "font-bold text-slate-950 dark:text-white"
+                                    }
+                                  >
+                                    {seg.text}
+                                  </strong>
+                                ) : (
+                                  <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                                )
+                              )}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     )}
-                    {isHealthy && (
-                      <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          物理波形核验平稳（最大 |Z| ={" "}
-                          {maxZVal != null ? `${maxZVal.toFixed(2)}σ` : "--"}
-                          ，未触达异常门槛）
-                        </span>
+
+                    {checksList.length > 0 && (
+                      <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1.5">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">建议排查与维护步骤</div>
+                        {checksList.map((chk, i) => (
+                          <div key={i} className="flex flex-wrap items-start justify-between gap-2 text-slate-700 dark:text-slate-300">
+                            <span className="leading-relaxed">• {sanitizeEngineeringTerms(typeof chk === "string" ? chk : chk.text)}</span>
+                            {Array.isArray(chk.evidence_ids) && chk.evidence_ids.length > 0 && (
+                              <div className="flex flex-wrap gap-1 shrink-0">
+                                {chk.evidence_ids.map((eid) => (
+                                  <span key={eid} className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
+                                    {eid}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
                       </div>
                     )}
-                    <div className="whitespace-pre-wrap">{msgText}</div>
+
+                    {hasStructured && (causesList.length > 0 || obsList.length > 0 || limitations.length > 0) && (
+                      <div className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-3 py-2 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowTechDetails((v) => !v)}
+                          aria-expanded={showTechDetails}
+                          className="w-full flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 transition"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            {showTechDetails ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                            <span>
+                              技术佐证明细（{causesList.length} 项根因假设 · {obsList.length} 项异常观测与边界说明）
+                            </span>
+                          </span>
+                          <span className="text-indigo-600 dark:text-indigo-400 shrink-0">
+                            {showTechDetails ? "收起明细" : "展开查看"}
+                          </span>
+                        </button>
+                        {showTechDetails && (
+                          <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-slate-800">
+                            {causesList.length > 0 && (
+                              <div className="space-y-1.5">
+                                {causesList.map((c, i) => (
+                                  <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-2.5">
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <span className="font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
+                                        #{i + 1} {sanitizeEngineeringTerms(typeof c === "string" ? c : c.text)}
+                                      </span>
+                                      <div className="flex flex-wrap gap-1 shrink-0">
+                                        {(c.evidence_ids || []).map((eid) => (
+                                          <span key={eid} className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300 font-mono text-[10px]">
+                                            {eid}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {obsList.length > 0 && (
+                              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                                <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1">支撑异常观测</div>
+                                <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400 leading-relaxed">
+                                  {obsList.map((obs, i) => (
+                                    <li key={i}>{sanitizeEngineeringTerms(typeof obs === "string" ? obs : obs.text || "异常信号偏移")}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {limitations.length > 0 && (
+                              <div className="bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 rounded-lg p-2 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                                <span className="font-semibold text-slate-700 dark:text-slate-300">边界说明：</span>
+                                {sanitizeEngineeringTerms(limitations.join("；"))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!brief && !hasStructured && (
+                      <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 whitespace-pre-wrap">
+                        {sanitizeEngineeringTerms(fallbackDiagSummary)}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
