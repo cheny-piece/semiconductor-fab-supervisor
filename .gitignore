@@ -7,6 +7,8 @@ __pycache__/
 *.db-shm
 *.db-wal
 logs/
+data/spills/
+data/session_traces/
 frontend/node_modules/
 frontend/dist/
 .DS_Store
