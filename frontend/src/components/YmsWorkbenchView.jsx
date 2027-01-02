@@ -1022,6 +1022,17 @@ export default function YmsWorkbenchView({
         ctaAction: null,
       };
     }
+    if (isSupervisorApproved) {
+      return {
+        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+        stepTag: "已随总控签发闭环",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: `当前批次 ${selectedLot || "--"} 所属工单已在总控仲裁签发闭环，无需在此重复审批；可随时查看晶圆图、8D 明细或按需单独沉淀 YMS 案例。`,
+        ctaLabel: "返回总控查看工单 ↗",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50",
+        ctaAction: "escalate",
+      };
+    }
     if (!report) {
       const targetWafer = selectedWaferId || "待选晶圆";
       return {
@@ -1076,7 +1087,7 @@ export default function YmsWorkbenchView({
       ctaCls: "bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-500/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200",
       ctaAction: "spotlight_review",
     };
-  }, [running, stageMsg, report, reviewStatus, selectedLot, selectedWaferId, topChamberKey]);
+  }, [running, stageMsg, report, reviewStatus, selectedLot, selectedWaferId, topChamberKey, isSupervisorApproved]);
 
   const handleYmsGuideCta = () => {
     switch (ymsNextActionGuide.ctaAction) {

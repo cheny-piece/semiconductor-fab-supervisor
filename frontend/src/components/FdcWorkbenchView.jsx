@@ -44,7 +44,7 @@ const MODE_ZH = {
 
 const FDC_PRESETS = [
   { label: "压力闭环 l2918", waferId: "l2918", q: "分析腔室压力闭环与节流阀异常根因", cls: "border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/30 dark:text-indigo-200" },
-  { label: "RF 异常 l3118", waferId: "l3118", q: "分析 RF 功率/匹配器与 RFM/OES 异常根因", cls: "border-purple-300 bg-purple-50 text-purple-800 hover:bg-purple-100 dark:border-purple-500/40 dark:bg-purple-500/15 dark:hover:bg-purple-500/30 dark:text-purple-200" },
+  { label: "RF 异常 l3120", waferId: "l3120", q: "分析 RF 功率/匹配器与 RFM/OES 异常根因", cls: "border-purple-300 bg-purple-50 text-purple-800 hover:bg-purple-100 dark:border-purple-500/40 dark:bg-purple-500/15 dark:hover:bg-purple-500/30 dark:text-purple-200" },
   { label: "正常参考 l2901", waferId: "l2901", q: "确认该片晶圆是否健康正常", cls: "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/30 dark:text-emerald-200" },
 ];
 
@@ -93,7 +93,7 @@ function parseFdcSseBuffer(rawBuffer, onEvent) {
   return remainder;
 }
 
-function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5 }) {
+function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5, channelAbsZ = null, isWaferAnomaly = true }) {
   if (!points || points.length < 2) return null;
   const sorted = [...points].sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
   const W = 420;
@@ -111,8 +111,11 @@ function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5 })
       peak = { idx, val, absZ, sign: z < 0 ? -1 : 1 };
     }
   });
-  const showThresholdLine = peak.absZ >= 2.5;
-  const crossedThreshold = peak.absZ >= thresholdSigma;
+  const effectiveAbsZ = channelAbsZ != null && Number.isFinite(Number(channelAbsZ)) ? Math.abs(Number(channelAbsZ)) : peak.absZ;
+  const crossedThreshold = Boolean(isWaferAnomaly && effectiveAbsZ >= thresholdSigma);
+  const isElevated = effectiveAbsZ >= 2.5;
+  const showThresholdLine = crossedThreshold || isElevated;
+  const lineColor = crossedThreshold ? "#ef4444" : isElevated ? "#f59e0b" : "#0ea5e9";
 
   const vals = [];
   sorted.forEach((p) => {
@@ -164,14 +167,14 @@ function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5 })
           className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
             crossedThreshold
               ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
-              : peak.absZ >= 2.5
+              : isElevated
               ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
               : "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
           }`}
         >
           {crossedThreshold
             ? `已越 ${thresholdSigma}σ 线`
-            : peak.absZ >= 2.5
+            : isElevated
             ? `偏离基线（未越 ${thresholdSigma}σ）`
             : "基线内平稳"}
         </span>
@@ -190,11 +193,11 @@ function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5 })
         {showThresholdLine && (
           <path d={threshPath} fill="none" stroke={threshColor} strokeWidth="1.15" strokeDasharray="4 3" opacity="0.85" />
         )}
-        <path d={valPath} fill="none" stroke="#ef4444" strokeWidth="1.8" />
-        {peak.absZ >= 2.5 && (
+        <path d={valPath} fill="none" stroke={lineColor} strokeWidth="1.8" />
+        {showThresholdLine && (
           <g>
-            <circle cx={peakX} cy={peakY} r="5" fill="#ef4444" opacity="0.22" />
-            <circle cx={peakX} cy={peakY} r="2.8" fill="#ef4444" stroke="#ffffff" strokeWidth="1.1" />
+            <circle cx={peakX} cy={peakY} r="5" fill={lineColor} opacity="0.22" />
+            <circle cx={peakX} cy={peakY} r="2.8" fill={lineColor} stroke="#ffffff" strokeWidth="1.1" />
           </g>
         )}
         <text x={pad.l - 4} y={pad.t + 8} textAnchor="end" fontSize="9" fill={isDark ? "#94a3b8" : "#64748b"}>
@@ -213,7 +216,7 @@ function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5 })
       <div className="mt-1 flex items-center justify-between gap-2 text-[9px] text-slate-500 dark:text-slate-400">
         <span>绿带: ±2σ基线</span>
         <span>
-          {showThresholdLine ? `虚线: ${thresholdSigma}σ告警线 · 红点: 峰值` : "红线: 实测曲线"}
+          {showThresholdLine ? `虚线: ${thresholdSigma}σ告警线 · 亮点: 峰值` : "蓝线: 平稳实测曲线"}
         </span>
       </div>
     </div>
@@ -939,8 +942,12 @@ export default function FdcWorkbenchView({
         ctaAction: null,
       };
     }
+    const waferMatchesSupervisor =
+      !activeContext?.fdcWaferId ||
+      String(selectedWafer || "").trim().toLowerCase() ===
+        String(activeContext.fdcWaferId).trim().toLowerCase();
     const isSupervisorApproved = Boolean(
-      activeContext?.matchesIncident && activeContext?.hitlStatus === "approved"
+      activeContext?.matchesIncident && activeContext?.hitlStatus === "approved" && waferMatchesSupervisor
     );
     if (isSupervisorApproved) {
       return {
@@ -1250,7 +1257,11 @@ export default function FdcWorkbenchView({
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <span className="text-slate-500">上游根因：</span>
-                  {upstreamRoots.length > 0 ? (
+                  {det?.is_anomaly === false && Number(det?.max_abs_z ?? 0) < 3.5 ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 font-semibold">
+                      设备物理平稳 · 无显著异常子系统
+                    </span>
+                  ) : upstreamRoots.length > 0 ? (
                     upstreamRoots.map((r) => (
                       <span
                         key={r}
@@ -1284,7 +1295,9 @@ export default function FdcWorkbenchView({
                   <div className="text-[10px] text-slate-500">健康指数</div>
                   <div
                     className={`text-lg font-bold leading-tight ${
-                      det.health_index != null && Number(det.health_index) >= 85
+                      det.is_anomaly === false && Number(det.max_abs_z ?? 0) < 3.5
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : det.health_index != null && Number(det.health_index) >= 85
                         ? "text-emerald-600 dark:text-emerald-400"
                         : "text-red-600 dark:text-red-400"
                     }`}
@@ -1371,9 +1384,22 @@ export default function FdcWorkbenchView({
             )}
 
             <div className={`grid grid-cols-1 ${visiblePlots.length === 3 ? "md:grid-cols-1" : "md:grid-cols-2"} gap-3`}>
-              {visiblePlots.map(([name, pts]) => (
-                <WaveformCard key={name} name={name} points={pts} isDark={isDark} />
-              ))}
+              {visiblePlots.map(([name, pts]) => {
+                const matchedContrib = (det.top_contributors || []).find(
+                  (c) => String(c.variable || c.sensor || c.name || "").toLowerCase() === String(name).toLowerCase()
+                );
+                const chAbsZ = matchedContrib?.z_score != null ? Math.abs(Number(matchedContrib.z_score)) : null;
+                return (
+                  <WaveformCard
+                    key={name}
+                    name={name}
+                    points={pts}
+                    isDark={isDark}
+                    channelAbsZ={chAbsZ}
+                    isWaferAnomaly={det?.is_anomaly !== false}
+                  />
+                );
+              })}
             </div>
           </div>
 
