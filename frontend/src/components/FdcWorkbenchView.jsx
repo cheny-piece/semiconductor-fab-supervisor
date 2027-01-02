@@ -895,9 +895,23 @@ export default function FdcWorkbenchView({
           (Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0) ||
           (Array.isArray(diag.observations) && diag.observations.length > 0))
     );
-    const isNormalNoAnomalyDiag = Boolean(
+    const maxZNum = det?.max_abs_z != null && !Number.isNaN(Number(det.max_abs_z)) ? Number(det.max_abs_z) : null;
+    const isNoHardAlarmDiag = Boolean(
       hasAnalysis && !hasStructuredDiag && (diag?.status === "insufficient_evidence" || det?.is_anomaly === false)
     );
+    const isSubthresholdDrift = Boolean(isNoHardAlarmDiag && maxZNum != null && maxZNum >= 3.5);
+    const isNormalNoAnomalyDiag = Boolean(isNoHardAlarmDiag && !isSubthresholdDrift);
+    if (isSubthresholdDrift) {
+      return {
+        tone: "bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-500/45 text-amber-950 dark:text-amber-100",
+        stepTag: "亚阈值偏移 · 需总控联合定案",
+        stepTagCls: "bg-amber-600 text-white",
+        text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 峰值 ${maxZNum.toFixed(2)}σ 未达 FDC 常规 5.5σ 硬告警线，但已超过 3.5σ 早期偏移线；FDC 单机不改全厂常规标准，请返回总控查看 3.5σ 联合裁决。`,
+        ctaLabel: "返回总控查看联合裁决 ↗",
+        ctaCls: "bg-white dark:bg-slate-900 border border-amber-400 dark:border-amber-500/50 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950/50",
+        ctaAction: "escalate",
+      };
+    }
     if (isNormalNoAnomalyDiag) {
       return {
         tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100",
@@ -1564,25 +1578,40 @@ export default function FdcWorkbenchView({
                   );
                 }
 
-                const isHealthy = det?.is_anomaly === false || diag?.status === "insufficient_evidence";
-                const msgText =
-                  limitations.length > 0
-                    ? limitations.join("；")
-                    : fallbackDiagSummary || "已完成 FDC 波形核验，当前未检出需停腔处理的物理异常。";
+                const maxZVal =
+                  det?.max_abs_z != null && !Number.isNaN(Number(det.max_abs_z)) ? Number(det.max_abs_z) : null;
+                const isNoHardAlarm = det?.is_anomaly === false || diag?.status === "insufficient_evidence";
+                const isSubthreshold = Boolean(isNoHardAlarm && maxZVal != null && maxZVal >= 3.5);
+                const isHealthy = Boolean(isNoHardAlarm && !isSubthreshold);
+                const msgText = isSubthreshold
+                  ? `FDC 单机按全厂防误报高门槛（5.5σ）未触发硬告警，因此不自动生成单机维修单；但实测已超过 3.5σ 早期偏移线，结合 YMS 晶圆缺陷在总控发起无状态 3.5σ 细查即可确证为潜伏漂移。`
+                  : limitations.length > 0
+                  ? limitations.join("；")
+                  : fallbackDiagSummary || "已完成 FDC 波形核验，当前未检出需停腔处理的物理异常。";
                 return (
                   <div
                     className={`text-xs leading-relaxed rounded-lg p-3.5 border space-y-1.5 ${
-                      isHealthy
+                      isSubthreshold
+                        ? "bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-500/45 text-amber-950 dark:text-amber-100"
+                        : isHealthy
                         ? "bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100"
-                        : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200"
+                        : "bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200"
                     }`}
                   >
+                    {isSubthreshold && (
+                      <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>
+                          亚阈值早期偏移（最大 |Z| = {maxZVal.toFixed(2)}σ，介于 3.5σ 细查线与 5.5σ 常规线之间）
+                        </span>
+                      </div>
+                    )}
                     {isHealthy && (
                       <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                         <span>
                           物理波形核验平稳（最大 |Z| ={" "}
-                          {det?.max_abs_z != null ? `${Number(det.max_abs_z).toFixed(2)}σ` : "--"}
+                          {maxZVal != null ? `${maxZVal.toFixed(2)}σ` : "--"}
                           ，未触达异常门槛）
                         </span>
                       </div>
