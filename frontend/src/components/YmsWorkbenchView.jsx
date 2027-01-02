@@ -969,7 +969,16 @@ export default function YmsWorkbenchView({
   const topChamberKey =
     topHyp?.tool_id && topHyp?.chamber_id ? `${topHyp.tool_id}:${topHyp.chamber_id}` : activeContext?.chamber || "";
   const hasReport = Boolean(report);
-  const isPendingReview = Boolean(hasReport && reviewStatus !== "fast_pass" && reviewStatus !== "confirmed" && reviewStatus !== "rejected");
+  const isSupervisorApproved = Boolean(
+    activeContext?.matchesIncident && activeContext?.hitlStatus === "approved"
+  );
+  const isPendingReview = Boolean(
+    hasReport &&
+      !isSupervisorApproved &&
+      reviewStatus !== "fast_pass" &&
+      reviewStatus !== "confirmed" &&
+      reviewStatus !== "rejected"
+  );
 
   useEffect(() => {
     if (!reviewSpotlightTick || !reviewPanelRef.current) return;
@@ -1711,8 +1720,16 @@ export default function YmsWorkbenchView({
                         3
                       </span>
                       <span className="font-bold text-slate-900 dark:text-slate-100">人工复核与案例沉淀</span>
-                      <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                        {REVIEW_STATUS_ZH[reviewStatus] || reviewStatus}
+                      <span
+                        className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
+                          isSupervisorApproved && reviewStatus !== "confirmed" && reviewStatus !== "rejected"
+                            ? "bg-emerald-100 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200"
+                            : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-indigo-700 dark:text-indigo-300"
+                        }`}
+                      >
+                        {isSupervisorApproved && reviewStatus !== "confirmed" && reviewStatus !== "rejected"
+                          ? "已随总控签发闭环（无需重复审批）"
+                          : REVIEW_STATUS_ZH[reviewStatus] || reviewStatus}
                       </span>
                       <button
                         type="button"

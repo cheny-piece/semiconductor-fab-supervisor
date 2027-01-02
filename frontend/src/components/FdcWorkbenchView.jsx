@@ -873,6 +873,40 @@ export default function FdcWorkbenchView({
         ctaAction: selectedWafer ? "start" : null,
       };
     }
+    const isSupervisorApproved = Boolean(
+      activeContext?.matchesIncident && activeContext?.hitlStatus === "approved"
+    );
+    const hasStructuredDiag = Boolean(
+      diag &&
+        ((Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0) ||
+          (Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0) ||
+          (Array.isArray(diag.observations) && diag.observations.length > 0))
+    );
+    const isNormalNoAnomalyDiag = Boolean(
+      hasAnalysis && !hasStructuredDiag && (diag?.status === "insufficient_evidence" || det?.is_anomaly === false)
+    );
+    if (isSupervisorApproved) {
+      return {
+        tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
+        stepTag: "已随总控签发闭环",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 所属工单已在总控仲裁签发闭环，无需在此重复审批；可随时核对波形、追问或按需单独沉淀 FDC 案例。`,
+        ctaLabel: "返回总控查看工单 ↗",
+        ctaCls: "bg-white dark:bg-slate-900 border border-indigo-400 dark:border-indigo-500/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50",
+        ctaAction: "escalate",
+      };
+    }
+    if (isNormalNoAnomalyDiag) {
+      return {
+        tone: "bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100",
+        stepTag: "物理平稳 · 免停好腔",
+        stepTagCls: "bg-emerald-600 text-white",
+        text: `晶圆 ${analysisResult?.wafer_id || selectedWafer} 物理传感器波形平稳，未检出超限异常，不生成故障维修单。可返回总控核对跨工序结论。`,
+        ctaLabel: "返回总控核对 ↗",
+        ctaCls: "bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-500/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50",
+        ctaAction: "escalate",
+      };
+    }
     if (reviewStatus === "promoted" || reviewStatus === "confirmed") {
       return {
         tone: "bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/45 text-emerald-950 dark:text-emerald-100",
@@ -906,7 +940,7 @@ export default function FdcWorkbenchView({
         : "bg-indigo-600 hover:bg-indigo-500 text-white",
       ctaAction: analysisId ? "spotlight_review" : "escalate",
     };
-  }, [streaming, stageMsg, hasAnalysis, selectedWafer, det.health_index, upstreamRoots, reviewStatus, analysisResult?.wafer_id, analysisId]);
+  }, [streaming, stageMsg, hasAnalysis, selectedWafer, det.health_index, det?.is_anomaly, upstreamRoots, reviewStatus, analysisResult?.wafer_id, analysisId, activeContext?.matchesIncident, activeContext?.hitlStatus, diag]);
 
   const handleFdcGuideCta = () => {
     switch (fdcNextActionGuide.ctaAction) {
@@ -1453,65 +1487,108 @@ export default function FdcWorkbenchView({
                 )}
               </div>
 
-              {diag && (diag.observations || diag.possible_causes || diag.recommended_checks) ? (
-                <div className="space-y-3 text-xs">
-                  {/* Conclusion-First: Put Root Cause Hypotheses BEFORE verbose observations */}
-                  {Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0 && (
-                    <div className="space-y-2">
-                      <div className="font-semibold text-amber-800 dark:text-amber-300">首要根因假设与手册证据链</div>
-                      {diag.possible_causes.map((c, i) => (
-                        <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-3">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <span className="font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
-                              #{i + 1} {typeof c === "string" ? c : c.text}
-                            </span>
-                            <div className="flex flex-wrap gap-1 shrink-0">
-                              {(c.evidence_ids || []).map((eid) => (
-                                <span key={eid} className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300 font-mono text-[10px]">
-                                  {eid}
+              {(() => {
+                const hasStructured = Boolean(
+                  diag &&
+                    ((Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0) ||
+                      (Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0) ||
+                      (Array.isArray(diag.observations) && diag.observations.length > 0))
+                );
+                const limitations = Array.isArray(diag?.limitations)
+                  ? diag.limitations.map((x) => String(x || "").trim()).filter(Boolean)
+                  : [];
+                if (hasStructured) {
+                  return (
+                    <div className="space-y-3 text-xs">
+                      {/* Conclusion-First: Put Root Cause Hypotheses BEFORE verbose observations */}
+                      {Array.isArray(diag.possible_causes) && diag.possible_causes.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="font-semibold text-amber-800 dark:text-amber-300">首要根因假设与手册证据链</div>
+                          {diag.possible_causes.map((c, i) => (
+                            <div key={i} className="bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-500/35 rounded-lg p-3">
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <span className="font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
+                                  #{i + 1} {typeof c === "string" ? c : c.text}
                                 </span>
-                              ))}
+                                <div className="flex flex-wrap gap-1 shrink-0">
+                                  {(c.evidence_ids || []).map((eid) => (
+                                    <span key={eid} className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300 font-mono text-[10px]">
+                                      {eid}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
                             </div>
-                          </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      )}
 
-                  {Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0 && (
-                    <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1.5">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">建议排查与维护步骤</div>
-                      {diag.recommended_checks.map((chk, i) => (
-                        <div key={i} className="flex flex-wrap items-start justify-between gap-2 text-slate-700 dark:text-slate-300">
-                          <span>• {typeof chk === "string" ? chk : chk.text}</span>
-                          <div className="flex flex-wrap gap-1 shrink-0">
-                            {(chk.evidence_ids || []).map((eid) => (
-                              <span key={eid} className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
-                                {eid}
-                              </span>
+                      {Array.isArray(diag.recommended_checks) && diag.recommended_checks.length > 0 && (
+                        <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1.5">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200">建议排查与维护步骤</div>
+                          {diag.recommended_checks.map((chk, i) => (
+                            <div key={i} className="flex flex-wrap items-start justify-between gap-2 text-slate-700 dark:text-slate-300">
+                              <span>• {typeof chk === "string" ? chk : chk.text}</span>
+                              <div className="flex flex-wrap gap-1 shrink-0">
+                                {(chk.evidence_ids || []).map((eid) => (
+                                  <span key={eid} className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px]">
+                                    {eid}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {Array.isArray(diag.observations) && diag.observations.length > 0 && (
+                        <div className="bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
+                          <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">支撑异常观测</div>
+                          <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400">
+                            {diag.observations.map((obs, i) => (
+                              <li key={i}>{typeof obs === "string" ? obs : obs.text || "异常信号偏移"}</li>
                             ))}
-                          </div>
+                          </ul>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      )}
 
-                  {Array.isArray(diag.observations) && diag.observations.length > 0 && (
-                    <div className="bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-                      <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">支撑异常观测</div>
-                      <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-400">
-                        {diag.observations.map((obs, i) => (
-                          <li key={i}>{typeof obs === "string" ? obs : obs.text || "异常信号偏移"}</li>
-                        ))}
-                      </ul>
+                      {limitations.length > 0 && (
+                        <div className="bg-slate-50/60 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-lg p-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">边界说明：</span>
+                          {limitations.join("；")}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 whitespace-pre-wrap">
-                  {fallbackDiagSummary}
-                </div>
-              )}
+                  );
+                }
+
+                const isHealthy = det?.is_anomaly === false || diag?.status === "insufficient_evidence";
+                const msgText =
+                  limitations.length > 0
+                    ? limitations.join("；")
+                    : fallbackDiagSummary || "已完成 FDC 波形核验，当前未检出需停腔处理的物理异常。";
+                return (
+                  <div
+                    className={`text-xs leading-relaxed rounded-lg p-3.5 border space-y-1.5 ${
+                      isHealthy
+                        ? "bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/40 text-emerald-950 dark:text-emerald-100"
+                        : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200"
+                    }`}
+                  >
+                    {isHealthy && (
+                      <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          物理波形核验平稳（最大 |Z| ={" "}
+                          {det?.max_abs_z != null ? `${Number(det.max_abs_z).toFixed(2)}σ` : "--"}
+                          ，未触达异常门槛）
+                        </span>
+                      </div>
+                    )}
+                    <div className="whitespace-pre-wrap">{msgText}</div>
+                  </div>
+                );
+              })()}
 
               {analysisId && (
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
@@ -1575,6 +1652,11 @@ export default function FdcWorkbenchView({
                         3
                       </span>
                       <span className="font-bold text-slate-900 dark:text-slate-100">EE 复核与案例记忆沉淀</span>
+                      {activeContext?.matchesIncident && activeContext?.hitlStatus === "approved" && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 border border-emerald-300 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold">
+                          已随总控签发闭环（无需重复审批）
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"

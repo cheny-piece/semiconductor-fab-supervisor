@@ -1582,6 +1582,7 @@ export default function App() {
     return {
       incidentId: matchesIncident ? incidentId || "" : "",
       scenarioId: matchesIncident ? selectedScenarioId || "" : "",
+      hitlStatus: matchesIncident ? hitlStatus || "" : "",
       matchesIncident,
       lotId: resolvedLotId,
       waferId: resolvedWaferId,
@@ -1591,7 +1592,7 @@ export default function App() {
       syncToken: contextOverride.syncToken || 0,
       syncSource: contextOverride.syncSource || "supervisor",
     };
-  }, [selectedScenarioObj, arbitration, incidentId, selectedScenarioId, contextOverride]);
+  }, [selectedScenarioObj, arbitration, incidentId, selectedScenarioId, hitlStatus, contextOverride]);
 
   const handleJumpToYms = useCallback(
     ({ lotId, waferId, chamber } = {}) => {
