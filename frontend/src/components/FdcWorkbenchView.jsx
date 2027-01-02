@@ -78,16 +78,34 @@ function parseFdcSseBuffer(rawBuffer, onEvent) {
   return remainder;
 }
 
-function WaveformCard({ name, points, isDark, highlight }) {
+function WaveformCard({ name, points, isDark, highlight, thresholdSigma = 5.5 }) {
   if (!points || points.length < 2) return null;
   const sorted = [...points].sort((a, b) => Number(a.time || 0) - Number(b.time || 0));
   const W = 420;
-  const H = 135;
+  const H = 140;
   const pad = { l: 42, r: 10, t: 10, b: 20 };
+
+  let peak = { idx: 0, val: 0, absZ: 0, sign: 1 };
+  sorted.forEach((p, idx) => {
+    const val = Number(p.value ?? 0);
+    const ref = Number(p.ref ?? val);
+    const std = Math.abs(Number(p.ref_std ?? 0));
+    const z = std > 1e-6 ? (val - ref) / std : 0;
+    const absZ = Math.abs(z);
+    if (absZ >= peak.absZ) {
+      peak = { idx, val, absZ, sign: z < 0 ? -1 : 1 };
+    }
+  });
+  const showThresholdLine = peak.absZ >= 2.5;
+  const crossedThreshold = peak.absZ >= thresholdSigma;
 
   const vals = [];
   sorted.forEach((p) => {
-    vals.push(p.value, p.ref + 2 * (p.ref_std || 0), p.ref - 2 * (p.ref_std || 0));
+    const std = Math.abs(Number(p.ref_std ?? 0));
+    vals.push(p.value, p.ref + 2 * std, p.ref - 2 * std);
+    if (showThresholdLine && std > 1e-6) {
+      vals.push(p.ref + peak.sign * thresholdSigma * std);
+    }
   });
   let minY = Math.min(...vals);
   let maxY = Math.max(...vals);
@@ -106,7 +124,18 @@ function WaveformCard({ name, points, isDark, highlight }) {
     .map((p, ri) => `${sx(sorted.length - 1 - ri).toFixed(1)},${sy(p.ref - 2 * (p.ref_std || 0)).toFixed(1)}`);
   const bandPath = `M ${upper.join(" L ")} L ${lower.join(" L ")} Z`;
   const refPath = sorted.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)},${sy(p.ref).toFixed(1)}`).join(" ");
+  const threshPath = showThresholdLine
+    ? sorted
+        .map((p, i) => {
+          const std = Math.abs(Number(p.ref_std ?? 0));
+          return `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)},${sy(p.ref + peak.sign * thresholdSigma * std).toFixed(1)}`;
+        })
+        .join(" ")
+    : "";
   const valPath = sorted.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)},${sy(p.value).toFixed(1)}`).join(" ");
+  const threshColor = thresholdSigma < 5 ? "#f59e0b" : "#e11d48";
+  const peakX = sx(peak.idx);
+  const peakY = sy(peak.val);
 
   return (
     <div
@@ -114,9 +143,23 @@ function WaveformCard({ name, points, isDark, highlight }) {
         highlight ? "border-indigo-500 ring-2 ring-indigo-500/20" : "border-slate-200 dark:border-slate-800"
       }`}
     >
-      <div className="flex items-center justify-between mb-1.5">
-        <span className="text-xs font-bold font-mono text-slate-800 dark:text-slate-100">{name}</span>
-        <span className="text-[10px] text-slate-500 dark:text-slate-400">红=当前 · 绿虚=基线 (±2σ)</span>
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <span className="text-xs font-bold font-mono text-slate-800 dark:text-slate-100 truncate">{name}</span>
+        <span
+          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
+            crossedThreshold
+              ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
+              : peak.absZ >= 2.5
+              ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
+              : "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+          }`}
+        >
+          {crossedThreshold
+            ? `已越 ${thresholdSigma}σ 线`
+            : peak.absZ >= 2.5
+            ? `偏离基线（未越 ${thresholdSigma}σ）`
+            : "基线内平稳"}
+        </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-36">
         <rect
@@ -129,7 +172,16 @@ function WaveformCard({ name, points, isDark, highlight }) {
         />
         <path d={bandPath} fill={isDark ? "rgba(16,185,129,0.16)" : "rgba(16,185,129,0.18)"} />
         <path d={refPath} fill="none" stroke="#10b981" strokeWidth="1.3" strokeDasharray="4 3" />
+        {showThresholdLine && (
+          <path d={threshPath} fill="none" stroke={threshColor} strokeWidth="1.15" strokeDasharray="4 3" opacity="0.85" />
+        )}
         <path d={valPath} fill="none" stroke="#ef4444" strokeWidth="1.8" />
+        {peak.absZ >= 2.5 && (
+          <g>
+            <circle cx={peakX} cy={peakY} r="5" fill="#ef4444" opacity="0.22" />
+            <circle cx={peakX} cy={peakY} r="2.8" fill="#ef4444" stroke="#ffffff" strokeWidth="1.1" />
+          </g>
+        )}
         <text x={pad.l - 4} y={pad.t + 8} textAnchor="end" fontSize="9" fill={isDark ? "#94a3b8" : "#64748b"}>
           {fmtAxis(maxY, spanY)}
         </text>
@@ -143,6 +195,12 @@ function WaveformCard({ name, points, isDark, highlight }) {
           t={Number(sorted[sorted.length - 1].time ?? sorted.length).toFixed(0)}s
         </text>
       </svg>
+      <div className="mt-1 flex items-center justify-between gap-2 text-[9px] text-slate-500 dark:text-slate-400">
+        <span>绿带: ±2σ基线</span>
+        <span>
+          {showThresholdLine ? `虚线: ${thresholdSigma}σ告警线 · 红点: 峰值` : "红线: 实测曲线"}
+        </span>
+      </div>
     </div>
   );
 }
@@ -184,6 +242,7 @@ export default function FdcWorkbenchView({
   const [showAllWaveforms, setShowAllWaveforms] = useState(false);
   const [showMultimodalDetail, setShowMultimodalDetail] = useState(false);
   const [showToolTrace, setShowToolTrace] = useState(false);
+  const [showEvidenceMeta, setShowEvidenceMeta] = useState(false);
   const [reviewSpotlightTick, setReviewSpotlightTick] = useState(0);
   const [reviewPulse, setReviewPulse] = useState(false);
 
@@ -395,6 +454,7 @@ export default function FdcWorkbenchView({
         setReviewMsgTone("success");
         setReviewStatus("pending");
         setShowToolTrace(false);
+        setShowEvidenceMeta(false);
       }
     }
 
@@ -506,6 +566,9 @@ export default function FdcWorkbenchView({
           const aid = evt.result?.id || evt.result?.analysis_id;
           activeAnalysisIdRef.current = aid ? String(aid) : "";
           setAnalysisResult(evt.result);
+          if (Array.isArray(evt.result?.tool_trace) && evt.result.tool_trace.length > 0) {
+            setToolTrace(evt.result.tool_trace);
+          }
           setStageMsg("");
         } else if (evt.stage === "error") {
           receivedError = true;
@@ -1490,17 +1553,27 @@ export default function FdcWorkbenchView({
                     </span>
                   )}
                 </div>
-                {analysisId && (
-                  <a
-                    href={fdcApiUrl(`api/analyses/${analysisId}/export?format=md`)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 font-medium"
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleEscalateCurrentFdc}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-300 dark:border-indigo-500/40 text-xs text-indigo-700 dark:text-indigo-200 flex items-center gap-1 font-semibold transition"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    导出报告
-                  </a>
-                )}
+                    <span>送入总控仲裁排程</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                  {analysisId && (
+                    <a
+                      href={fdcApiUrl(`api/analyses/${analysisId}/export?format=md`)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 font-medium"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      导出报告
+                    </a>
+                  )}
+                </div>
               </div>
 
               {(() => {
@@ -1617,6 +1690,74 @@ export default function FdcWorkbenchView({
                       </div>
                     )}
                     <div className="whitespace-pre-wrap">{msgText}</div>
+                  </div>
+                );
+              })()}
+
+              {/* Collapsible Evidence Chunks & Latency/Token Telemetry (Parity with YMS) */}
+              {(() => {
+                const evList = Array.isArray(analysisResult?.evidence) ? analysisResult.evidence : [];
+                const latencyMs = analysisResult?.latency_ms;
+                const usage = analysisResult?.token_usage || {};
+                const totalTok =
+                  usage.total_tokens ??
+                  (usage.input_tokens != null || usage.output_tokens != null
+                    ? Number(usage.input_tokens || 0) + Number(usage.output_tokens || 0)
+                    : null);
+                if (evList.length === 0 && latencyMs == null && totalTok == null) return null;
+                return (
+                  <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowEvidenceMeta((v) => !v)}
+                      aria-expanded={showEvidenceMeta}
+                      className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        {showEvidenceMeta ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span>
+                          已校验 {evList.length} 条手册/案例证据引用
+                          {latencyMs != null ? ` · 总耗时 ${Number(latencyMs).toFixed(1)} ms` : ""}
+                          {totalTok != null ? ` · ${totalTok} Tok` : ""}
+                        </span>
+                      </span>
+                      <span className="font-medium text-indigo-600 dark:text-indigo-400">
+                        {showEvidenceMeta ? "收起明细" : "展开引用与算力明细"}
+                      </span>
+                    </button>
+                    {showEvidenceMeta && (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                        {evList.length === 0 ? (
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                            本次检测未触达默认 5.5σ 告警线，未触发手册 RAG 检索。
+                          </div>
+                        ) : (
+                          evList.map((ev, idx) => (
+                            <div
+                              key={ev.chunk_id || idx}
+                              className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                                  [{ev.chunk_id || `EV-${idx + 1}`}] {ev.title || ""}
+                                </span>
+                                {ev.score != null && (
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    相关度 {Number(ev.score).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
+                              {(ev.content || ev.text || ev.snippet) && (
+                                <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap line-clamp-3">
+                                  {ev.content || ev.text || ev.snippet}
+                                </p>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -1804,43 +1945,64 @@ export default function FdcWorkbenchView({
             </div>
           ) : null}
 
-          {/* Progressive Disclosure: Collapse 5-Tool Raw JSON Trace by Default (Redline #1 & #4) */}
-          {toolTrace.length > 0 && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm">
-              <button
-                type="button"
-                onClick={() => setShowToolTrace((v) => !v)}
-                aria-expanded={showToolTrace}
-                className="w-full flex items-center justify-between gap-2 text-left"
-              >
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  {showToolTrace ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                  <FileCode2 className="w-3.5 h-3.5 text-indigo-500" />
-                  FDC 5 工具实时调用轨迹（{toolTrace.length} 次）
-                </span>
-                <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 shrink-0">
-                  {showToolTrace ? "收起轨迹" : "展开调用明细"}
-                </span>
-              </button>
-              {showToolTrace && (
-                <div className="space-y-2 max-h-60 overflow-y-auto pr-1 mt-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                  {toolTrace.map((t, i) => (
-                    <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
-                      <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
-                        <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
-                        <span className="text-[10px] font-sans font-normal text-slate-500">
-                          {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
+          {/* Progressive Disclosure: FDC 5-Tool Trace (Hydrated from SSE OR Historical Record, plus 0-Token Fast-Pass Summary) */}
+          {(() => {
+            const effectiveTrace =
+              toolTrace.length > 0
+                ? toolTrace
+                : Array.isArray(analysisResult?.tool_trace)
+                ? analysisResult.tool_trace
+                : [];
+            if (effectiveTrace.length === 0 && !analysisResult) return null;
+            return (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setShowToolTrace((v) => !v)}
+                  aria-expanded={showToolTrace}
+                  className="w-full flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    {showToolTrace ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    <FileCode2 className="w-3.5 h-3.5 text-indigo-500" />
+                    {effectiveTrace.length > 0
+                      ? `FDC Agent 推理与 5 工具轨迹（${effectiveTrace.length} 次调用）`
+                      : "FDC 确定性检测流水（0 次 LLM 工具调用 · 0-Token 短路）"}
+                  </span>
+                  <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 shrink-0">
+                    {showToolTrace ? "收起明细" : "展开推理明细"}
+                  </span>
+                </button>
+                {showToolTrace && (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1 mt-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                    {effectiveTrace.length === 0 ? (
+                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        本次分析在确定性多模态检测阶段（SVID + PCA T²/SPE，默认 5.5σ 门槛）已直接判定无需单机硬告警，走 0-Token 确定性短路未调用大模型工具（总耗时{" "}
+                        <span className="font-mono font-semibold">
+                          {analysisResult?.latency_ms != null ? `${Number(analysisResult.latency_ms).toFixed(1)} ms` : "--"}
                         </span>
-                      </summary>
-                      <pre className="mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
-                        {JSON.stringify(t.result || t.args || t, null, 2)}
-                      </pre>
-                    </details>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                        ）。
+                      </div>
+                    ) : (
+                      effectiveTrace.map((t, i) => (
+                        <details key={i} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                          <summary className="cursor-pointer font-mono font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
+                            <span>#{i + 1} · {t.tool || t.name || "tool_call"}</span>
+                            <span className="text-[10px] font-sans font-normal text-slate-500">
+                              {t.elapsed_ms != null ? `${t.elapsed_ms}ms · ` : ""}展开详情
+                            </span>
+                          </summary>
+                          <pre className="mt-1.5 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                            {JSON.stringify(t.result || t.args || t, null, 2)}
+                          </pre>
+                        </details>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </section>
       </main>
     </div>
