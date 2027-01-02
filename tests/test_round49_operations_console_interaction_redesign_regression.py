@@ -77,8 +77,8 @@ def test_round49_happy_path_operations_console_redesign() -> None:
     assert "newTriageOpen" in sidebar and "setNewTriageOpen" in sidebar
     assert "工单队列" in sidebar
     assert "发起新排查" in sidebar
-    assert "返回工单队列" in sidebar
-    assert "注入实测单" in sidebar
+    assert "发起排查" in sidebar and 'role="tablist"' in sidebar
+    assert "注入实时盲测单" in sidebar
     assert "setNewTriageOpen(false)" in sidebar
 
     # PipelineStatusBar.jsx: strictly 3 causal steps + standalone right-side ledger toggle

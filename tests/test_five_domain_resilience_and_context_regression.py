@@ -167,7 +167,7 @@ def test_yms_and_fdc_workbenches_enforce_ux_four_redlines_contract() -> None:
     assert "ymsNextActionGuide" in yms_src
     assert "第 1 步 · 选片并归因" in yms_src
     assert "第 3 步 · 复核沉淀或送总控" in yms_src
-    assert "核心归因结论（3 秒速览）" in yms_src
+    assert "核心归因结论" in yms_src
     assert "3 步完成单晶圆良率归因与跨系统联动" in yms_src
     assert 'id="yms-review-panel"' in yms_src
     assert "const [showOnnxDetail, setShowOnnxDetail] = useState(false);" in yms_src

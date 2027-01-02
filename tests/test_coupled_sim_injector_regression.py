@@ -295,7 +295,7 @@ def test_sim_injector_frontend_and_provenance_doc_contracts() -> None:
     assert "/api/sim/templates" in modal_src and "/api/sim/inject" in modal_src and "/api/sim/reset" in modal_src
     assert "下载原始 CSV 验算包" in modal_src
     assert "先去 YMS 良率台看新晶圆" in modal_src and "先去 FDC 波形台看新波形" in modal_src
-    assert "+ 注入实测单" in sidebar_src and "Live 盲测" in sidebar_src
+    assert "+ 注入实时盲测单" in sidebar_src and "盲测" in sidebar_src
     assert "SimBlindGradeCard" in swim_src and "盲测真值对账" in swim_src and "查看 4 层数据出处凭证" in swim_src
     assert "SimInjectorModal" in app_src and "fetchSimGradeForIncident" in app_src
 

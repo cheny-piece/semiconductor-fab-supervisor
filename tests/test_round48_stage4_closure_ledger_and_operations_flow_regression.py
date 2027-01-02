@@ -80,7 +80,7 @@ def test_round48_happy_path_stage4_closure_ledger_and_auto_transition() -> None:
     # Left Sidebar defaults to pure incident queue + inline new triage drawer + full-width ledger shortcut
     assert "工单队列" in sidebar
     assert "发起新排查" in sidebar
-    assert "返回工单队列" in sidebar
+    assert "发起排查" in sidebar and 'role="tablist"' in sidebar
     assert "展开全宽台账" in sidebar
 
 

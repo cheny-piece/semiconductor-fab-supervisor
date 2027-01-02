@@ -160,6 +160,11 @@ class SQLiteSupervisorStore:
                         committed_order_json TEXT,
                         latency_ms REAL NOT NULL DEFAULT 0.0,
                         token_usage_json TEXT NOT NULL DEFAULT '{}',
+                        blast_affected_lots INTEGER NOT NULL DEFAULT 0,
+                        blast_affected_wafers INTEGER NOT NULL DEFAULT 0,
+                        schedule_rescued_wafers INTEGER NOT NULL DEFAULT 0,
+                        schedule_rescued_lots INTEGER NOT NULL DEFAULT 0,
+                        total_tokens INTEGER NOT NULL DEFAULT 0,
                         trace_id TEXT,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
@@ -279,16 +284,63 @@ class SQLiteSupervisorStore:
                         "ALTER TABLE incidents ADD COLUMN pitfall_warning_ids_json TEXT NOT NULL DEFAULT '[]';"
                     )
                     need_pitfall_backfill = True
+                need_metrics_backfill = False
+                for col_name in (
+                    "blast_affected_lots",
+                    "blast_affected_wafers",
+                    "schedule_rescued_wafers",
+                    "schedule_rescued_lots",
+                    "total_tokens",
+                ):
+                    if col_name not in existing_cols:
+                        conn.execute(
+                            f"ALTER TABLE incidents ADD COLUMN {col_name} INTEGER NOT NULL DEFAULT 0;"
+                        )
+                        need_metrics_backfill = True
 
                 # Idempotent backfill for legacy simulated incidents so indexed is_simulated filter is exact
                 conn.execute(
                     """
                     UPDATE incidents
+                    SET is_simulated = 0
+                    WHERE is_simulated IS NULL;
+                    """
+                )
+                conn.execute(
+                    """
+                    UPDATE incidents
                     SET is_simulated = 1
-                    WHERE COALESCE(is_simulated, 0) = 0
+                    WHERE is_simulated = 0
                       AND UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
                     """
                 )
+                if need_metrics_backfill:
+                    metric_rows = conn.execute(
+                        """
+                        SELECT incident_id, blast_radius_json, schedule_json, token_usage_json
+                        FROM incidents;
+                        """
+                    ).fetchall()
+                    metric_updates = []
+                    for r in metric_rows:
+                        b_lots, b_wafers = self._extract_blast_metrics(r["blast_radius_json"])
+                        s_wafers, s_lots = self._extract_schedule_metrics(r["schedule_json"])
+                        tok = self._extract_total_tokens(r["token_usage_json"])
+                        if b_lots or b_wafers or s_wafers or s_lots or tok:
+                            metric_updates.append((b_lots, b_wafers, s_wafers, s_lots, tok, r["incident_id"]))
+                    if metric_updates:
+                        conn.executemany(
+                            """
+                            UPDATE incidents
+                            SET blast_affected_lots = ?,
+                                blast_affected_wafers = ?,
+                                schedule_rescued_wafers = ?,
+                                schedule_rescued_lots = ?,
+                                total_tokens = ?
+                            WHERE incident_id = ?;
+                            """,
+                            metric_updates,
+                        )
                 if need_pitfall_backfill:
                     legacy_rows = conn.execute(
                         """
@@ -375,6 +427,64 @@ class SQLiteSupervisorStore:
                 pids.append(pid)
         return pids
 
+    @staticmethod
+    def _extract_blast_metrics(blast_radius: Any) -> tuple[int, int]:
+        obj = blast_radius
+        if isinstance(obj, str):
+            try:
+                obj = json.loads(obj or "{}")
+            except Exception:
+                return 0, 0
+        if not isinstance(obj, dict):
+            return 0, 0
+        try:
+            lots = int(obj.get("affected_lot_count") or 0)
+        except (TypeError, ValueError):
+            lots = 0
+        try:
+            wafers = int(obj.get("affected_wafer_count") or 0)
+        except (TypeError, ValueError):
+            wafers = 0
+        return max(0, lots), max(0, wafers)
+
+    @staticmethod
+    def _extract_schedule_metrics(schedule: Any) -> tuple[int, int]:
+        obj = schedule
+        if isinstance(obj, str):
+            try:
+                obj = json.loads(obj or "{}")
+            except Exception:
+                return 0, 0
+        if not isinstance(obj, dict):
+            return 0, 0
+        kpis = obj.get("kpis")
+        if not isinstance(kpis, dict):
+            return 0, 0
+        try:
+            wafers = int(kpis.get("q_time_rescued_wafers") or 0)
+        except (TypeError, ValueError):
+            wafers = 0
+        try:
+            lots = int(kpis.get("q_time_rescued_lots") or 0)
+        except (TypeError, ValueError):
+            lots = 0
+        return max(0, wafers), max(0, lots)
+
+    @staticmethod
+    def _extract_total_tokens(token_usage: Any) -> int:
+        obj = token_usage
+        if isinstance(obj, str):
+            try:
+                obj = json.loads(obj or "{}")
+            except Exception:
+                return 0
+        if not isinstance(obj, dict):
+            return 0
+        try:
+            return max(0, int(obj.get("total_tokens") or 0))
+        except (TypeError, ValueError):
+            return 0
+
     def create_or_replace_incident(
         self,
         record: Dict[str, Any],
@@ -385,6 +495,17 @@ class SQLiteSupervisorStore:
         updated_at = str(record.get("updated_at") or now)
         arb_obj = record.get("arbitration") or {}
         pitfall_ids = self._extract_pitfall_warning_ids(arb_obj)
+        blast_obj = record.get("blast_radius") or {}
+        sched_obj = record.get("schedule") or {}
+        token_obj = record.get("token_usage") or {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "llm_calls": 0,
+        }
+        blast_lots, blast_wafers = self._extract_blast_metrics(blast_obj)
+        sched_wafers, sched_lots = self._extract_schedule_metrics(sched_obj)
+        total_tokens = self._extract_total_tokens(token_obj)
         with self._lock:
             conn = self._connect()
             try:
@@ -400,8 +521,10 @@ class SQLiteSupervisorStore:
                         active_constraints_json, constraint_edit_count,
                         swimlane_events_json, arbitration_json, blast_radius_json,
                         schedule_json, committed_order_json, latency_ms,
-                        token_usage_json, trace_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        token_usage_json, blast_affected_lots, blast_affected_wafers,
+                        schedule_rescued_wafers, schedule_rescued_lots, total_tokens,
+                        trace_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         record["incident_id"],
@@ -426,17 +549,18 @@ class SQLiteSupervisorStore:
                         int(record.get("constraint_edit_count", 0)),
                         json.dumps(record.get("swimlane_events") or [], ensure_ascii=False),
                         json.dumps(arb_obj, ensure_ascii=False),
-                        json.dumps(record.get("blast_radius") or {}, ensure_ascii=False),
-                        json.dumps(record.get("schedule") or {}, ensure_ascii=False),
+                        json.dumps(blast_obj, ensure_ascii=False),
+                        json.dumps(sched_obj, ensure_ascii=False),
                         json.dumps(record["committed_order"], ensure_ascii=False)
                         if record.get("committed_order") is not None
                         else None,
                         float(record.get("latency_ms", 0.0)),
-                        json.dumps(
-                            record.get("token_usage")
-                            or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "llm_calls": 0},
-                            ensure_ascii=False,
-                        ),
+                        json.dumps(token_obj, ensure_ascii=False),
+                        blast_lots,
+                        blast_wafers,
+                        sched_wafers,
+                        sched_lots,
+                        total_tokens,
                         record.get("trace_id"),
                         created_at,
                         updated_at,
@@ -488,21 +612,20 @@ class SQLiteSupervisorStore:
                 conn.close()
 
     def list_incident_events(self, incident_id: str, after_seq: int = 0) -> List[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT seq_id, event_type, payload_json, created_at
-                    FROM incident_events
-                    WHERE incident_id = ? AND seq_id > ?
-                    ORDER BY seq_id ASC;
-                    """,
-                    (incident_id, int(after_seq)),
-                ).fetchall()
-                return [json.loads(r["payload_json"]) for r in rows]
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT seq_id, event_type, payload_json, created_at
+                FROM incident_events
+                WHERE incident_id = ? AND seq_id > ?
+                ORDER BY seq_id ASC;
+                """,
+                (incident_id, int(after_seq)),
+            ).fetchall()
+            return [json.loads(r["payload_json"]) for r in rows]
+        finally:
+            conn.close()
 
     @staticmethod
     def _row_to_incident(row: sqlite3.Row) -> Dict[str, Any]:
@@ -539,46 +662,47 @@ class SQLiteSupervisorStore:
         }
 
     def get_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
-                if not row:
-                    return None
-                inc = self._row_to_incident(row)
-                hitl_st = str(inc.get("hitl_status") or "").strip().lower()
-                case_memory_id: Optional[str] = None
-                pitfall_id: Optional[str] = None
-                if hitl_st == "approved":
-                    c_row = conn.execute(
-                        """
-                        SELECT case_memory_id FROM verified_arbitration_cases
-                        WHERE incident_id = ?
-                        ORDER BY created_at DESC, rowid DESC LIMIT 1;
-                        """,
-                        (incident_id,),
-                    ).fetchone()
-                    if c_row:
-                        case_memory_id = str(c_row["case_memory_id"] or "") or None
-                elif hitl_st == "rejected":
-                    p_row = conn.execute(
-                        """
-                        SELECT pitfall_id FROM pitfall_cases
-                        WHERE incident_id = ?
-                        ORDER BY created_at DESC, rowid DESC LIMIT 1;
-                        """,
-                        (incident_id,),
-                    ).fetchone()
-                    if p_row:
-                        pitfall_id = str(p_row["pitfall_id"] or "") or None
-                inc["case_memory_id"] = case_memory_id
-                inc["pitfall_id"] = pitfall_id
-                inc["sandbox_isolated"] = bool(inc.get("is_simulated")) or str(
-                    inc.get("scenario_id") or ""
-                ).upper().startswith("SIM-")
-                return inc
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN;")
+            row = conn.execute("SELECT * FROM incidents WHERE incident_id = ?;", (incident_id,)).fetchone()
+            if not row:
+                return None
+            inc = self._row_to_incident(row)
+            hitl_st = str(inc.get("hitl_status") or "").strip().lower()
+            case_memory_id: Optional[str] = None
+            pitfall_id: Optional[str] = None
+            if hitl_st == "approved":
+                c_row = conn.execute(
+                    """
+                    SELECT case_memory_id FROM verified_arbitration_cases
+                    WHERE incident_id = ?
+                    ORDER BY created_at DESC, rowid DESC LIMIT 1;
+                    """,
+                    (incident_id,),
+                ).fetchone()
+                if c_row:
+                    case_memory_id = str(c_row["case_memory_id"] or "") or None
+            elif hitl_st == "rejected":
+                p_row = conn.execute(
+                    """
+                    SELECT pitfall_id FROM pitfall_cases
+                    WHERE incident_id = ?
+                    ORDER BY created_at DESC, rowid DESC LIMIT 1;
+                    """,
+                    (incident_id,),
+                ).fetchone()
+                if p_row:
+                    pitfall_id = str(p_row["pitfall_id"] or "") or None
+            inc["case_memory_id"] = case_memory_id
+            inc["pitfall_id"] = pitfall_id
+            inc["sandbox_isolated"] = bool(inc.get("is_simulated")) or str(
+                inc.get("scenario_id") or ""
+            ).upper().startswith("SIM-")
+            return inc
+        finally:
+            _safe_rollback(conn)
+            conn.close()
 
     @staticmethod
     def _build_incident_filter_clause(
@@ -612,9 +736,9 @@ class SQLiteSupervisorStore:
             params.append(norm_scen)
 
         if is_simulated is True:
-            clauses.append("(COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')")
+            clauses.append("(is_simulated = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')")
         elif is_simulated is False:
-            clauses.append("(COALESCE(is_simulated, 0) = 0 AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%')")
+            clauses.append("(is_simulated = 0 AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%')")
 
         norm_tm = str(transport_mode or "").strip().lower()
         if norm_tm:
@@ -654,33 +778,32 @@ class SQLiteSupervisorStore:
         norm_scen = str(scenario_id or "").strip().upper()
         if not norm_scen:
             return False
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT status, transport_mode, arbitration_json
-                    FROM incidents
-                    WHERE scenario_id = ? COLLATE NOCASE
-                      AND LOWER(COALESCE(transport_mode, '')) = 'live';
-                    """,
-                    (norm_scen,),
-                ).fetchall()
-                for row in rows:
-                    st = str(row["status"] or "").strip().lower()
-                    if st in {"", "running", "cancelled", "failed", "error"}:
-                        continue
-                    try:
-                        arb = json.loads(row["arbitration_json"] or "{}")
-                    except (TypeError, json.JSONDecodeError):
-                        arb = {}
-                    if not isinstance(arb, dict):
-                        arb = {}
-                    if not bool(arb.get("yms_degraded")) and not bool(arb.get("fdc_degraded")):
-                        return True
-                return False
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT status, transport_mode, arbitration_json
+                FROM incidents
+                WHERE scenario_id = ? COLLATE NOCASE
+                  AND LOWER(COALESCE(transport_mode, '')) = 'live';
+                """,
+                (norm_scen,),
+            ).fetchall()
+            for row in rows:
+                st = str(row["status"] or "").strip().lower()
+                if st in {"", "running", "cancelled", "failed", "error"}:
+                    continue
+                try:
+                    arb = json.loads(row["arbitration_json"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    arb = {}
+                if not isinstance(arb, dict):
+                    arb = {}
+                if not bool(arb.get("yms_degraded")) and not bool(arb.get("fdc_degraded")):
+                    return True
+            return False
+        finally:
+            conn.close()
 
     def count_incidents(
         self,
@@ -698,16 +821,15 @@ class SQLiteSupervisorStore:
             transport_mode=transport_mode,
             q=q,
         )
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    f"SELECT COUNT(*) AS cnt FROM incidents {where_sql};",
-                    tuple(params),
-                ).fetchone()
-                return int(row["cnt"] or 0) if row else 0
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM incidents {where_sql};",
+                tuple(params),
+            ).fetchone()
+            return int(row["cnt"] or 0) if row else 0
+        finally:
+            conn.close()
 
     def list_incidents(
         self,
@@ -725,66 +847,66 @@ class SQLiteSupervisorStore:
             q=q,
         )
         safe_limit = max(1, min(int(limit), 200))
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    f"SELECT * FROM incidents {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT ?;",
-                    (*params, safe_limit),
-                ).fetchall()
-                return [self._row_to_incident(r) for r in rows]
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM incidents {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT ?;",
+                (*params, safe_limit),
+            ).fetchall()
+            return [self._row_to_incident(r) for r in rows]
+        finally:
+            conn.close()
 
     def get_incidents_ledger_summary(self) -> Dict[str, Any]:
         """Compute real-time aggregate disposition KPIs across persisted production (non-simulated) incidents."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    """
-                    SELECT
-                        COUNT(*) AS total_incidents,
-                        SUM(CASE WHEN hitl_status = 'approved' THEN 1 ELSE 0 END) AS approved_count,
-                        SUM(CASE WHEN hitl_status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count,
-                        SUM(CASE WHEN status IN ('awaiting_hitl', 'resolved') AND hitl_status NOT IN ('approved', 'rejected') THEN 1 ELSE 0 END) AS awaiting_hitl_count,
-                        SUM(CASE WHEN status = 'fast_pass_normal' THEN 1 ELSE 0 END) AS fast_pass_count,
-                        SUM(CASE WHEN status = 'escalated_human_council' THEN 1 ELSE 0 END) AS escalated_count,
-                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_lot_count') AS INTEGER), 0) ELSE 0 END) AS approved_hold_lots,
-                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_wafer_count') AS INTEGER), 0) ELSE 0 END) AS approved_hold_wafers,
-                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(schedule_json) THEN COALESCE(CAST(json_extract(schedule_json, '$.kpis.q_time_rescued_wafers') AS INTEGER), 0) ELSE 0 END) AS approved_rescued_wafers,
-                        SUM(CASE WHEN hitl_status = 'approved' AND json_valid(schedule_json) THEN COALESCE(CAST(json_extract(schedule_json, '$.kpis.q_time_rescued_lots') AS INTEGER), 0) ELSE 0 END) AS approved_rescued_lots
-                    FROM incidents
-                    WHERE COALESCE(is_simulated, 0) = 0
-                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%';
-                    """
-                ).fetchone()
-                sim_row = conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt FROM incidents
-                    WHERE COALESCE(is_simulated, 0) = 1
-                       OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
-                    """
-                ).fetchone()
-                v_row = conn.execute("SELECT COUNT(*) AS cnt FROM verified_arbitration_cases;").fetchone()
-                p_row = conn.execute("SELECT COUNT(*) AS cnt FROM pitfall_cases;").fetchone()
-                return {
-                    "total_incidents": int((row["total_incidents"] if row else 0) or 0),
-                    "simulated_incidents_count": int((sim_row["cnt"] if sim_row else 0) or 0),
-                    "approved_count": int((row["approved_count"] if row else 0) or 0),
-                    "rejected_count": int((row["rejected_count"] if row else 0) or 0),
-                    "awaiting_hitl_count": int((row["awaiting_hitl_count"] if row else 0) or 0),
-                    "fast_pass_count": int((row["fast_pass_count"] if row else 0) or 0),
-                    "escalated_count": int((row["escalated_count"] if row else 0) or 0),
-                    "approved_hold_lots": int((row["approved_hold_lots"] if row else 0) or 0),
-                    "approved_hold_wafers": int((row["approved_hold_wafers"] if row else 0) or 0),
-                    "approved_rescued_wafers": int((row["approved_rescued_wafers"] if row else 0) or 0),
-                    "approved_rescued_lots": int((row["approved_rescued_lots"] if row else 0) or 0),
-                    "verified_cases_count": int((v_row["cnt"] if v_row else 0) or 0),
-                    "pitfall_cases_count": int((p_row["cnt"] if p_row else 0) or 0),
-                }
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN;")
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_incidents,
+                    SUM(CASE WHEN hitl_status = 'approved' THEN 1 ELSE 0 END) AS approved_count,
+                    SUM(CASE WHEN hitl_status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count,
+                    SUM(CASE WHEN status IN ('awaiting_hitl', 'resolved') AND hitl_status NOT IN ('approved', 'rejected') THEN 1 ELSE 0 END) AS awaiting_hitl_count,
+                    SUM(CASE WHEN status = 'fast_pass_normal' THEN 1 ELSE 0 END) AS fast_pass_count,
+                    SUM(CASE WHEN status = 'escalated_human_council' THEN 1 ELSE 0 END) AS escalated_count,
+                    SUM(CASE WHEN hitl_status = 'approved' THEN blast_affected_lots ELSE 0 END) AS approved_hold_lots,
+                    SUM(CASE WHEN hitl_status = 'approved' THEN blast_affected_wafers ELSE 0 END) AS approved_hold_wafers,
+                    SUM(CASE WHEN hitl_status = 'approved' THEN schedule_rescued_wafers ELSE 0 END) AS approved_rescued_wafers,
+                    SUM(CASE WHEN hitl_status = 'approved' THEN schedule_rescued_lots ELSE 0 END) AS approved_rescued_lots
+                FROM incidents
+                WHERE is_simulated = 0
+                  AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%';
+                """
+            ).fetchone()
+            sim_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM incidents
+                WHERE is_simulated = 1
+                   OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
+                """
+            ).fetchone()
+            v_row = conn.execute("SELECT COUNT(*) AS cnt FROM verified_arbitration_cases;").fetchone()
+            p_row = conn.execute("SELECT COUNT(*) AS cnt FROM pitfall_cases;").fetchone()
+            return {
+                "total_incidents": int((row["total_incidents"] if row else 0) or 0),
+                "simulated_incidents_count": int((sim_row["cnt"] if sim_row else 0) or 0),
+                "approved_count": int((row["approved_count"] if row else 0) or 0),
+                "rejected_count": int((row["rejected_count"] if row else 0) or 0),
+                "awaiting_hitl_count": int((row["awaiting_hitl_count"] if row else 0) or 0),
+                "fast_pass_count": int((row["fast_pass_count"] if row else 0) or 0),
+                "escalated_count": int((row["escalated_count"] if row else 0) or 0),
+                "approved_hold_lots": int((row["approved_hold_lots"] if row else 0) or 0),
+                "approved_hold_wafers": int((row["approved_hold_wafers"] if row else 0) or 0),
+                "approved_rescued_wafers": int((row["approved_rescued_wafers"] if row else 0) or 0),
+                "approved_rescued_lots": int((row["approved_rescued_lots"] if row else 0) or 0),
+                "verified_cases_count": int((v_row["cnt"] if v_row else 0) or 0),
+                "pitfall_cases_count": int((p_row["cnt"] if p_row else 0) or 0),
+            }
+        finally:
+            _safe_rollback(conn)
+            conn.close()
 
     def list_incidents_summary(
         self,
@@ -803,76 +925,75 @@ class SQLiteSupervisorStore:
             q=q,
         )
         safe_limit = max(1, min(int(limit), 200))
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    f"""
-                    SELECT incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
-                           transport_mode, version, status, hitl_status, conflict_type,
-                           reverify_rounds, joint_confidence, quarantined_chamber,
-                           wip_scenario_id, detection_source, is_simulated,
-                           constraint_edit_count, latency_ms, trace_id, created_at, updated_at,
-                           CASE WHEN json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_lot_count') AS INTEGER), 0) ELSE 0 END AS affected_lot_count,
-                           CASE WHEN json_valid(blast_radius_json) THEN COALESCE(CAST(json_extract(blast_radius_json, '$.affected_wafer_count') AS INTEGER), 0) ELSE 0 END AS affected_wafer_count,
-                           CASE WHEN json_valid(schedule_json) THEN COALESCE(CAST(json_extract(schedule_json, '$.kpis.q_time_rescued_wafers') AS INTEGER), 0) ELSE 0 END AS rescued_wafers,
-                           CASE WHEN json_valid(committed_order_json) THEN json_extract(committed_order_json, '$.order_id') ELSE NULL END AS committed_order_id,
-                           CASE WHEN json_valid(arbitration_json) THEN json_extract(arbitration_json, '$.primary_root.tool_id') ELSE NULL END AS primary_tool_id,
-                           CASE WHEN json_valid(arbitration_json) THEN json_extract(arbitration_json, '$.primary_root.chamber_id') ELSE NULL END AS primary_chamber_id
-                    FROM incidents
-                    {where_sql}
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT ?;
-                    """,
-                    (*params, safe_limit),
-                ).fetchall()
-                out: List[Dict[str, Any]] = []
-                for r in rows:
-                    p_tool = str(r["primary_tool_id"] or "").strip()
-                    p_ch = str(r["primary_chamber_id"] or "").strip()
-                    if p_tool and p_ch:
-                        root_label = f"{p_tool}:{p_ch}"
-                    elif p_tool:
-                        root_label = p_tool
-                    else:
-                        root_label = str(r["quarantined_chamber"] or "")
-                    out.append(
-                        {
-                            "incident_id": r["incident_id"],
-                            "scenario_id": r["scenario_id"],
-                            "lot_id": r["lot_id"],
-                            "wafer_id": r["wafer_id"],
-                            "defect_pattern": r["defect_pattern"],
-                            "transport_mode": r["transport_mode"],
-                            "version": int(r["version"]),
-                            "status": r["status"],
-                            "hitl_status": r["hitl_status"],
-                            "conflict_type": r["conflict_type"],
-                            "reverify_rounds": int(r["reverify_rounds"]),
-                            "joint_confidence": float(r["joint_confidence"]),
-                            "quarantined_chamber": r["quarantined_chamber"],
-                            "primary_root_label": root_label,
-                            "affected_lot_count": int(r["affected_lot_count"] or 0),
-                            "affected_wafer_count": int(r["affected_wafer_count"] or 0),
-                            "rescued_wafers": int(r["rescued_wafers"] or 0),
-                            "committed_order_id": str(r["committed_order_id"] or "") or None,
-                            "wip_scenario_id": str(r["wip_scenario_id"] or "default"),
-                            "detection_source": str(r["detection_source"] or "auto"),
-                            "is_simulated": (
-                                bool(int(r["is_simulated"]))
-                                if r["is_simulated"] is not None
-                                else str(r["scenario_id"] or "").upper().startswith("SIM-")
-                            ),
-                            "constraint_edit_count": int(r["constraint_edit_count"]),
-                            "latency_ms": float(r["latency_ms"]),
-                            "trace_id": r["trace_id"],
-                            "created_at": r["created_at"],
-                            "updated_at": r["updated_at"],
-                        }
-                    )
-                return out
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT incident_id, scenario_id, lot_id, wafer_id, defect_pattern,
+                       transport_mode, version, status, hitl_status, conflict_type,
+                       reverify_rounds, joint_confidence, quarantined_chamber,
+                       wip_scenario_id, detection_source, is_simulated,
+                       constraint_edit_count, latency_ms, trace_id, created_at, updated_at,
+                       blast_affected_lots AS affected_lot_count,
+                       blast_affected_wafers AS affected_wafer_count,
+                       schedule_rescued_wafers AS rescued_wafers,
+                       CASE WHEN json_valid(committed_order_json) THEN json_extract(committed_order_json, '$.order_id') ELSE NULL END AS committed_order_id,
+                       CASE WHEN json_valid(arbitration_json) THEN json_extract(arbitration_json, '$.primary_root.tool_id') ELSE NULL END AS primary_tool_id,
+                       CASE WHEN json_valid(arbitration_json) THEN json_extract(arbitration_json, '$.primary_root.chamber_id') ELSE NULL END AS primary_chamber_id
+                FROM incidents
+                {where_sql}
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?;
+                """,
+                (*params, safe_limit),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                p_tool = str(r["primary_tool_id"] or "").strip()
+                p_ch = str(r["primary_chamber_id"] or "").strip()
+                if p_tool and p_ch:
+                    root_label = f"{p_tool}:{p_ch}"
+                elif p_tool:
+                    root_label = p_tool
+                else:
+                    root_label = str(r["quarantined_chamber"] or "")
+                out.append(
+                    {
+                        "incident_id": r["incident_id"],
+                        "scenario_id": r["scenario_id"],
+                        "lot_id": r["lot_id"],
+                        "wafer_id": r["wafer_id"],
+                        "defect_pattern": r["defect_pattern"],
+                        "transport_mode": r["transport_mode"],
+                        "version": int(r["version"]),
+                        "status": r["status"],
+                        "hitl_status": r["hitl_status"],
+                        "conflict_type": r["conflict_type"],
+                        "reverify_rounds": int(r["reverify_rounds"]),
+                        "joint_confidence": float(r["joint_confidence"]),
+                        "quarantined_chamber": r["quarantined_chamber"],
+                        "primary_root_label": root_label,
+                        "affected_lot_count": int(r["affected_lot_count"] or 0),
+                        "affected_wafer_count": int(r["affected_wafer_count"] or 0),
+                        "rescued_wafers": int(r["rescued_wafers"] or 0),
+                        "committed_order_id": str(r["committed_order_id"] or "") or None,
+                        "wip_scenario_id": str(r["wip_scenario_id"] or "default"),
+                        "detection_source": str(r["detection_source"] or "auto"),
+                        "is_simulated": (
+                            bool(int(r["is_simulated"]))
+                            if r["is_simulated"] is not None
+                            else str(r["scenario_id"] or "").upper().startswith("SIM-")
+                        ),
+                        "constraint_edit_count": int(r["constraint_edit_count"]),
+                        "latency_ms": float(r["latency_ms"]),
+                        "trace_id": r["trace_id"],
+                        "created_at": r["created_at"],
+                        "updated_at": r["updated_at"],
+                    }
+                )
+            return out
+        finally:
+            conn.close()
 
     def delete_incident(self, incident_id: str, actor_role: str = "admin", trace_id: str = "") -> bool:
         now = _utc_now_iso()
@@ -951,6 +1072,7 @@ class SQLiteSupervisorStore:
                 new_ver = cur_ver + 1
                 new_edit_count = int(row["constraint_edit_count"]) + 1
                 eff_wip = str(new_wip_scenario_id or row["wip_scenario_id"] or "default")
+                new_rescued_wafers, new_rescued_lots = self._extract_schedule_metrics(new_schedule)
                 cur = conn.execute(
                     """
                     UPDATE incidents
@@ -958,6 +1080,8 @@ class SQLiteSupervisorStore:
                         wip_scenario_id = ?,
                         active_constraints_json = ?,
                         schedule_json = ?,
+                        schedule_rescued_wafers = ?,
+                        schedule_rescued_lots = ?,
                         constraint_edit_count = ?,
                         updated_at = ?
                     WHERE incident_id = ? AND version = ? AND hitl_status NOT IN ('approved', 'rejected');
@@ -967,6 +1091,8 @@ class SQLiteSupervisorStore:
                         eff_wip,
                         json.dumps(new_constraints, ensure_ascii=False),
                         json.dumps(new_schedule, ensure_ascii=False),
+                        new_rescued_wafers,
+                        new_rescued_lots,
                         new_edit_count,
                         now,
                         incident_id,
@@ -1371,29 +1497,28 @@ class SQLiteSupervisorStore:
         where_sql = " OR ".join(clauses)
         score_sql = " + ".join(score_terms) if score_terms else "0"
         query_params = [*score_params, *where_params, max(1, int(limit))]
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    f"""
-                    SELECT pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
-                           conflict_type, reject_category, reviewer_note, created_at,
-                           ({score_sql}) AS match_score
-                    FROM pitfall_cases
-                    WHERE {where_sql}
-                    ORDER BY match_score DESC, created_at DESC, rowid DESC
-                    LIMIT ?;
-                    """,
-                    tuple(query_params),
-                ).fetchall()
-                out: List[Dict[str, Any]] = []
-                for r in rows:
-                    item = dict(r)
-                    item.pop("match_score", None)
-                    out.append(item)
-                return out
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT pitfall_id, incident_id, scenario_id, lot_id, defect_pattern,
+                       conflict_type, reject_category, reviewer_note, created_at,
+                       ({score_sql}) AS match_score
+                FROM pitfall_cases
+                WHERE {where_sql}
+                ORDER BY match_score DESC, created_at DESC, rowid DESC
+                LIMIT ?;
+                """,
+                tuple(query_params),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item.pop("match_score", None)
+                out.append(item)
+            return out
+        finally:
+            conn.close()
 
     def get_matching_verified_cases(
         self,
@@ -1415,74 +1540,71 @@ class SQLiteSupervisorStore:
 
         where_sql = " OR ".join(clauses)
         params.append(max(1, int(limit)))
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    f"""
-                    SELECT case_memory_id, incident_id, scenario_id, defect_pattern, conflict_type,
-                           primary_root_json, joint_confidence, executive_summary, reviewer_note, created_at
-                    FROM verified_arbitration_cases
-                    WHERE {where_sql}
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT ?;
-                    """,
-                    tuple(params),
-                ).fetchall()
-                out: List[Dict[str, Any]] = []
-                for r in rows:
-                    d = dict(r)
-                    d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
-                    out.append(d)
-                return out
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT case_memory_id, incident_id, scenario_id, defect_pattern, conflict_type,
+                       primary_root_json, joint_confidence, executive_summary, reviewer_note, created_at
+                FROM verified_arbitration_cases
+                WHERE {where_sql}
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?;
+                """,
+                tuple(params),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
+                out.append(d)
+            return out
+        finally:
+            conn.close()
 
     def list_verified_cases(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT * FROM verified_arbitration_cases ORDER BY created_at DESC, rowid DESC;"
-                ).fetchall()
-                out: List[Dict[str, Any]] = []
-                for r in rows:
-                    d = dict(r)
-                    d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
-                    d["secondary_roots"] = json.loads(d.pop("secondary_roots_json") or "[]")
-                    d["falsified_suspects"] = json.loads(d.pop("falsified_suspects_json") or "[]")
-                    out.append(d)
-                return out
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM verified_arbitration_cases ORDER BY created_at DESC, rowid DESC;"
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["primary_root"] = json.loads(d.pop("primary_root_json") or "{}")
+                d["secondary_roots"] = json.loads(d.pop("secondary_roots_json") or "[]")
+                d["falsified_suspects"] = json.loads(d.pop("falsified_suspects_json") or "[]")
+                out.append(d)
+            return out
+        finally:
+            conn.close()
 
     def export_bad_cases(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT * FROM pitfall_cases ORDER BY created_at ASC, rowid ASC;"
-                ).fetchall()
-                items: List[Dict[str, Any]] = []
-                for r in rows:
-                    items.append(
-                        {
-                            "pitfall_id": r["pitfall_id"],
-                            "incident_id": r["incident_id"],
-                            "scenario_id": r["scenario_id"],
-                            "lot_id": r["lot_id"],
-                            "defect_pattern": r["defect_pattern"],
-                            "conflict_type": r["conflict_type"],
-                            "reject_category": r["reject_category"],
-                            "reviewer_note": r["reviewer_note"],
-                            "rejected_arbitration": json.loads(r["rejected_arbitration_json"] or "{}"),
-                            "rejected_schedule": json.loads(r["rejected_schedule_json"] or "{}"),
-                            "created_at": r["created_at"],
-                        }
-                    )
-                return items
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM pitfall_cases ORDER BY created_at ASC, rowid ASC;"
+            ).fetchall()
+            items: List[Dict[str, Any]] = []
+            for r in rows:
+                items.append(
+                    {
+                        "pitfall_id": r["pitfall_id"],
+                        "incident_id": r["incident_id"],
+                        "scenario_id": r["scenario_id"],
+                        "lot_id": r["lot_id"],
+                        "defect_pattern": r["defect_pattern"],
+                        "conflict_type": r["conflict_type"],
+                        "reject_category": r["reject_category"],
+                        "reviewer_note": r["reviewer_note"],
+                        "rejected_arbitration": json.loads(r["rejected_arbitration_json"] or "{}"),
+                        "rejected_schedule": json.loads(r["rejected_schedule_json"] or "{}"),
+                        "created_at": r["created_at"],
+                    }
+                )
+            return items
+        finally:
+            conn.close()
 
     def record_audit_event(
         self,
@@ -1523,27 +1645,26 @@ class SQLiteSupervisorStore:
                 conn.close()
 
     def list_audit_events(self, incident_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                if incident_id:
-                    rows = conn.execute(
-                        "SELECT * FROM audit_events WHERE incident_id = ? ORDER BY audit_id ASC LIMIT ?;",
-                        (incident_id, int(limit)),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT * FROM audit_events ORDER BY audit_id DESC LIMIT ?;",
-                        (int(limit),),
-                    ).fetchall()
-                out: List[Dict[str, Any]] = []
-                for r in rows:
-                    d = dict(r)
-                    d["detail"] = json.loads(d.pop("detail_json") or "{}")
-                    out.append(d)
-                return out
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            if incident_id:
+                rows = conn.execute(
+                    "SELECT * FROM audit_events WHERE incident_id = ? ORDER BY audit_id ASC LIMIT ?;",
+                    (incident_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_events ORDER BY audit_id DESC LIMIT ?;",
+                    (int(limit),),
+                ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["detail"] = json.loads(d.pop("detail_json") or "{}")
+                out.append(d)
+            return out
+        finally:
+            conn.close()
 
     # ---------------- Atomic Daily LLM Quota ----------------
 
@@ -1679,12 +1800,11 @@ class SQLiteSupervisorStore:
         }
 
     def get_quota_status(self, daily_limit: int, quota_date: Optional[str] = None) -> Dict[str, Any]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                return self._get_quota_status_on_conn(conn, daily_limit=daily_limit, quota_date=quota_date)
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            return self._get_quota_status_on_conn(conn, daily_limit=daily_limit, quota_date=quota_date)
+        finally:
+            conn.close()
 
     def _get_flywheel_observability_summary_on_conn(self, conn: sqlite3.Connection) -> Dict[str, Any]:
         v_row = conn.execute(
@@ -1720,7 +1840,7 @@ class SQLiteSupervisorStore:
             SELECT incident_id, pitfall_warning_ids_json, created_at
             FROM incidents
             WHERE has_pitfall_warnings = 1
-              AND COALESCE(is_simulated, 0) = 0
+              AND is_simulated = 0
               AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%';
             """
         ).fetchall()
@@ -1764,12 +1884,13 @@ class SQLiteSupervisorStore:
 
     def get_flywheel_observability_summary(self) -> Dict[str, Any]:
         """Compute M2 bad-case flywheel metrics: verified/pitfall counts, pitfall injection hits, category breakdown, and zero-pollution check."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                return self._get_flywheel_observability_summary_on_conn(conn)
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN;")
+            return self._get_flywheel_observability_summary_on_conn(conn)
+        finally:
+            _safe_rollback(conn)
+            conn.close()
 
     @staticmethod
     def _row_to_sim_scenario(row: sqlite3.Row) -> Dict[str, Any]:
@@ -1856,81 +1977,76 @@ class SQLiteSupervisorStore:
                 conn.close()
 
     def list_sim_scenarios(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT * FROM sim_scenarios ORDER BY created_at DESC, rowid DESC;"
-                ).fetchall()
-                return [self._row_to_sim_scenario(r) for r in rows]
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM sim_scenarios ORDER BY created_at DESC, rowid DESC;"
+            ).fetchall()
+            return [self._row_to_sim_scenario(r) for r in rows]
+        finally:
+            conn.close()
 
     def list_sim_scenarios_summary(self) -> List[Dict[str, Any]]:
         """Project lightweight sim metadata only (skips raw_bundle_json, mes_trackout_json, and sealed_ground_truth_json)."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT sim_id, lot_id, wafer_id, template_id, category, title, description,
-                           fdc_wafer_map_json, provenance_json, created_at
-                    FROM sim_scenarios
-                    ORDER BY created_at DESC, rowid DESC;
-                    """
-                ).fetchall()
-                return [
-                    {
-                        "sim_id": r["sim_id"],
-                        "scenario_id": r["sim_id"],
-                        "lot_id": r["lot_id"],
-                        "wafer_id": r["wafer_id"],
-                        "template_id": r["template_id"],
-                        "category": r["category"],
-                        "title": r["title"],
-                        "description": r["description"],
-                        "fdc_wafer_map": json.loads(r["fdc_wafer_map_json"] or "{}"),
-                        "provenance": json.loads(r["provenance_json"] or "{}"),
-                        "created_at": r["created_at"],
-                        "is_simulated": True,
-                    }
-                    for r in rows
-                ]
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT sim_id, lot_id, wafer_id, template_id, category, title, description,
+                       fdc_wafer_map_json, provenance_json, created_at
+                FROM sim_scenarios
+                ORDER BY created_at DESC, rowid DESC;
+                """
+            ).fetchall()
+            return [
+                {
+                    "sim_id": r["sim_id"],
+                    "scenario_id": r["sim_id"],
+                    "lot_id": r["lot_id"],
+                    "wafer_id": r["wafer_id"],
+                    "template_id": r["template_id"],
+                    "category": r["category"],
+                    "title": r["title"],
+                    "description": r["description"],
+                    "fdc_wafer_map": json.loads(r["fdc_wafer_map_json"] or "{}"),
+                    "provenance": json.loads(r["provenance_json"] or "{}"),
+                    "created_at": r["created_at"],
+                    "is_simulated": True,
+                }
+                for r in rows
+            ]
+        finally:
+            conn.close()
 
     def count_sim_scenarios(self) -> int:
         """O(1) count of active simulation scenarios without reading or parsing multi-MB CSV bundle blobs."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                return int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            return int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
+        finally:
+            conn.close()
 
     def get_sim_scenario(self, sim_id: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT * FROM sim_scenarios WHERE UPPER(sim_id) = UPPER(?);",
-                    (sim_id,),
-                ).fetchone()
-                return self._row_to_sim_scenario(row) if row else None
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM sim_scenarios WHERE UPPER(sim_id) = UPPER(?);",
+                (sim_id,),
+            ).fetchone()
+            return self._row_to_sim_scenario(row) if row else None
+        finally:
+            conn.close()
 
     def get_sim_scenario_by_lot(self, lot_id: str) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT * FROM sim_scenarios WHERE UPPER(lot_id) = UPPER(?);",
-                    (lot_id,),
-                ).fetchone()
-                return self._row_to_sim_scenario(row) if row else None
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM sim_scenarios WHERE UPPER(lot_id) = UPPER(?);",
+                (lot_id,),
+            ).fetchone()
+            return self._row_to_sim_scenario(row) if row else None
+        finally:
+            conn.close()
 
     def clear_sim_scenarios(self) -> Dict[str, int]:
         """Clear ONLY isolated simulation sandbox scenarios/incidents; never touch production or case-memory rows."""
@@ -1942,7 +2058,7 @@ class SQLiteSupervisorStore:
                 sim_inc_rows = conn.execute(
                     """
                     SELECT incident_id FROM incidents
-                    WHERE (COALESCE(is_simulated, 0) = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')
+                    WHERE (is_simulated = 1 OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%')
                       AND incident_id NOT IN (SELECT incident_id FROM verified_arbitration_cases)
                       AND incident_id NOT IN (SELECT incident_id FROM pitfall_cases);
                     """
@@ -2020,12 +2136,13 @@ class SQLiteSupervisorStore:
 
     def get_storage_telemetry(self, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
         """Return SQLite on-disk size (db + wal + shm) and per-table row counts for 2GB ECS 7x24 governance."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                return self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
-            finally:
-                conn.close()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN;")
+            return self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
+        finally:
+            _safe_rollback(conn)
+            conn.close()
 
     def prune_old_records(
         self,
@@ -2071,9 +2188,14 @@ class SQLiteSupervisorStore:
                 prune_inc_ids = [
                     iid for iid in all_inc_ids if iid not in recent_keep and iid not in protected_ids
                 ]
+                old_protected_ids = [
+                    iid for iid in all_inc_ids if iid not in recent_keep and iid in protected_ids
+                ]
                 prune_chunks = _iter_chunks(prune_inc_ids, eff_chunk)
+                old_protected_chunks = _iter_chunks(old_protected_ids, eff_chunk)
 
                 prune_events_cnt = 0
+                compacted_protected_events_cnt = 0
                 stale_tokens_cnt = int(
                     conn.execute(
                         "SELECT COUNT(*) AS c FROM approval_tokens WHERE consumed = 1 OR expires_at < ?;",
@@ -2097,6 +2219,14 @@ class SQLiteSupervisorStore:
                             (now_ts, *chunk),
                         ).fetchone()["c"]
                     )
+                for chunk in old_protected_chunks:
+                    ph = ",".join("?" for _ in chunk)
+                    compacted_protected_events_cnt += int(
+                        conn.execute(
+                            f"SELECT COUNT(*) AS c FROM incident_events WHERE incident_id IN ({ph});",
+                            tuple(chunk),
+                        ).fetchone()["c"]
+                    )
                 prune_tokens_cnt = stale_tokens_cnt + active_pruned_tokens_cnt
 
                 audit_total = int(conn.execute("SELECT COUNT(*) AS c FROM audit_events;").fetchone()["c"])
@@ -2111,6 +2241,7 @@ class SQLiteSupervisorStore:
                         "max_audit_events": keep_audit,
                         "pruned_incidents": len(prune_inc_ids),
                         "pruned_incident_events": prune_events_cnt,
+                        "compacted_protected_events": compacted_protected_events_cnt,
                         "pruned_audit_events": prune_audit_cnt,
                         "pruned_approval_tokens": prune_tokens_cnt,
                         "protected_case_incidents": len(protected_ids),
@@ -2119,6 +2250,7 @@ class SQLiteSupervisorStore:
                     }
 
                 deleted_events = 0
+                deleted_protected_events = 0
                 deleted_incidents = 0
                 deleted_tokens = int(
                     conn.execute(
@@ -2151,6 +2283,15 @@ class SQLiteSupervisorStore:
                         ).rowcount
                         or 0
                     )
+                for chunk in old_protected_chunks:
+                    ph = ",".join("?" for _ in chunk)
+                    deleted_protected_events += int(
+                        conn.execute(
+                            f"DELETE FROM incident_events WHERE incident_id IN ({ph});",
+                            tuple(chunk),
+                        ).rowcount
+                        or 0
+                    )
 
                 deleted_audits = 0
                 if prune_audit_cnt > 0:
@@ -2180,6 +2321,7 @@ class SQLiteSupervisorStore:
                                 "max_audit_events": keep_audit,
                                 "pruned_incidents": deleted_incidents,
                                 "pruned_incident_events": deleted_events,
+                                "compacted_protected_events": deleted_protected_events,
                                 "pruned_audit_events": deleted_audits,
                                 "pruned_approval_tokens": deleted_tokens,
                                 "protected_case_incidents": len(protected_ids),
@@ -2214,6 +2356,7 @@ class SQLiteSupervisorStore:
             "max_audit_events": keep_audit,
             "pruned_incidents": deleted_incidents,
             "pruned_incident_events": deleted_events,
+            "compacted_protected_events": deleted_protected_events,
             "pruned_audit_events": deleted_audits,
             "pruned_approval_tokens": deleted_tokens,
             "protected_case_incidents": len(protected_ids),
@@ -2222,150 +2365,144 @@ class SQLiteSupervisorStore:
         }
 
     def get_observability_stats(self, daily_limit: int, storage_budget_mb: float = 64.0) -> Dict[str, Any]:
-        """Collect all observability, flywheel, quota, and storage stats over a single SQLite connection."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                status_rows = conn.execute(
-                    """
-                    SELECT status, COUNT(*) AS cnt FROM incidents
-                    WHERE COALESCE(is_simulated, 0) = 0
-                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
-                    GROUP BY status;
-                    """
-                ).fetchall()
-                routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
+        """Collect all observability, flywheel, quota, and storage stats over a single WAL read snapshot."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN;")
+            status_rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt FROM incidents
+                WHERE is_simulated = 0
+                  AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
+                GROUP BY status;
+                """
+            ).fetchall()
+            routing_breakdown = {r["status"]: int(r["cnt"]) for r in status_rows}
 
-                conflict_rows = conn.execute(
-                    """
-                    SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents
-                    WHERE COALESCE(is_simulated, 0) = 0
-                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
-                    GROUP BY ctype;
-                    """
-                ).fetchall()
-                conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
+            conflict_rows = conn.execute(
+                """
+                SELECT COALESCE(conflict_type, 'NONE_OR_ALIGNED') AS ctype, COUNT(*) AS cnt FROM incidents
+                WHERE is_simulated = 0
+                  AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
+                GROUP BY ctype;
+                """
+            ).fetchall()
+            conflict_stats = {r["ctype"]: int(r["cnt"]) for r in conflict_rows}
 
-                sim_inc_cnt = int(
-                    conn.execute(
-                        """
-                        SELECT COUNT(*) AS c FROM incidents
-                        WHERE COALESCE(is_simulated, 0) = 1
-                           OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
-                        """
-                    ).fetchone()["c"]
+            sim_inc_cnt = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM incidents
+                    WHERE is_simulated = 1
+                       OR UPPER(COALESCE(scenario_id, '')) LIKE 'SIM-%';
+                    """
+                ).fetchone()["c"]
+            )
+            sim_scen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
+
+            flywheel = self._get_flywheel_observability_summary_on_conn(conn)
+            flywheel["simulated_incidents_count"] = sim_inc_cnt
+            flywheel["active_sim_scenarios_count"] = sim_scen_cnt
+
+            recent_rows = conn.execute(
+                """
+                SELECT incident_id, scenario_id, status, conflict_type, joint_confidence,
+                       latency_ms, total_tokens, created_at
+                FROM incidents
+                WHERE is_simulated = 0
+                  AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 30;
+                """
+            ).fetchall()
+            trends: List[Dict[str, Any]] = []
+            latencies: List[float] = []
+            for r in recent_rows:
+                lat = float(r["latency_ms"])
+                latencies.append(lat)
+                trends.append(
+                    {
+                        "incident_id": r["incident_id"],
+                        "scenario_id": r["scenario_id"],
+                        "status": r["status"],
+                        "conflict_type": r["conflict_type"],
+                        "joint_confidence": float(r["joint_confidence"]),
+                        "latency_ms": round(lat, 2),
+                        "total_tokens": int(r["total_tokens"] or 0),
+                        "created_at": r["created_at"],
+                    }
                 )
-                sim_scen_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM sim_scenarios;").fetchone()["c"])
+            s_lat = sorted(latencies)
+            avg_lat = round(sum(s_lat) / len(s_lat), 2) if s_lat else 0.0
+            p95_lat = (
+                round(s_lat[min(len(s_lat) - 1, int(round(0.95 * (len(s_lat) - 1))))], 2)
+                if s_lat
+                else 0.0
+            )
+            quota = self._get_quota_status_on_conn(conn, daily_limit=daily_limit)
+            all_quota_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(used_calls), 0) AS all_calls,
+                       COALESCE(SUM(prompt_tokens), 0) AS all_prompt_tokens,
+                       COALESCE(SUM(completion_tokens), 0) AS all_completion_tokens
+                FROM daily_llm_quota;
+                """
+            ).fetchone()
+            all_quota_calls = int(all_quota_row["all_calls"]) if all_quota_row else 0
+            all_quota_tokens = (
+                int(all_quota_row["all_prompt_tokens"]) + int(all_quota_row["all_completion_tokens"])
+                if all_quota_row
+                else 0
+            )
 
-                flywheel = self._get_flywheel_observability_summary_on_conn(conn)
-                flywheel["simulated_incidents_count"] = sim_inc_cnt
-                flywheel["active_sim_scenarios_count"] = sim_scen_cnt
+            token_agg = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN total_tokens > 0 THEN total_tokens ELSE 0 END), 0) AS incident_total_tokens,
+                    SUM(CASE WHEN total_tokens > 0 THEN 1 ELSE 0 END) AS llm_invoked_incidents
+                FROM incidents
+                WHERE is_simulated = 0
+                  AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%';
+                """
+            ).fetchone()
+            incident_total_tokens = int((token_agg["incident_total_tokens"] if token_agg else 0) or 0)
+            llm_invoked_incidents = int((token_agg["llm_invoked_incidents"] if token_agg else 0) or 0)
 
-                recent_rows = conn.execute(
-                    """
-                    SELECT incident_id, scenario_id, status, conflict_type, joint_confidence,
-                           latency_ms, token_usage_json, created_at
-                    FROM incidents
-                    WHERE COALESCE(is_simulated, 0) = 0
-                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%'
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT 30;
-                    """
-                ).fetchall()
-                trends: List[Dict[str, Any]] = []
-                latencies: List[float] = []
-                for r in recent_rows:
-                    tu = json.loads(r["token_usage_json"] or "{}")
-                    lat = float(r["latency_ms"])
-                    latencies.append(lat)
-                    trends.append(
-                        {
-                            "incident_id": r["incident_id"],
-                            "scenario_id": r["scenario_id"],
-                            "status": r["status"],
-                            "conflict_type": r["conflict_type"],
-                            "joint_confidence": float(r["joint_confidence"]),
-                            "latency_ms": round(lat, 2),
-                            "total_tokens": int(tu.get("total_tokens", 0)),
-                            "created_at": r["created_at"],
-                        }
-                    )
-                s_lat = sorted(latencies)
-                avg_lat = round(sum(s_lat) / len(s_lat), 2) if s_lat else 0.0
-                p95_lat = (
-                    round(s_lat[min(len(s_lat) - 1, int(round(0.95 * (len(s_lat) - 1))))], 2)
-                    if s_lat
-                    else 0.0
-                )
-                quota = self._get_quota_status_on_conn(conn, daily_limit=daily_limit)
-                all_quota_row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(used_calls), 0) AS all_calls,
-                           COALESCE(SUM(prompt_tokens), 0) AS all_prompt_tokens,
-                           COALESCE(SUM(completion_tokens), 0) AS all_completion_tokens
-                    FROM daily_llm_quota;
-                    """
-                ).fetchone()
-                all_quota_calls = int(all_quota_row["all_calls"]) if all_quota_row else 0
-                all_quota_tokens = (
-                    int(all_quota_row["all_prompt_tokens"]) + int(all_quota_row["all_completion_tokens"])
-                    if all_quota_row
-                    else 0
-                )
+            prod_total_incidents = sum(routing_breakdown.values())
+            quota["all_time_calls"] = all_quota_calls
+            quota["all_time_tokens"] = max(all_quota_tokens, incident_total_tokens)
+            quota["llm_invoked_incidents"] = llm_invoked_incidents
+            quota["deterministic_incidents"] = max(0, prod_total_incidents - llm_invoked_incidents)
 
-                token_rows = conn.execute(
-                    """
-                    SELECT token_usage_json FROM incidents
-                    WHERE COALESCE(is_simulated, 0) = 0
-                      AND UPPER(COALESCE(scenario_id, '')) NOT LIKE 'SIM-%';
-                    """
-                ).fetchall()
-                incident_total_tokens = 0
-                llm_invoked_incidents = 0
-                for tr in token_rows:
-                    try:
-                        tu_obj = json.loads(tr["token_usage_json"] or "{}")
-                    except Exception:
-                        tu_obj = {}
-                    tok = int(tu_obj.get("total_tokens") or 0) if isinstance(tu_obj, dict) else 0
-                    if tok > 0:
-                        incident_total_tokens += tok
-                        llm_invoked_incidents += 1
-
-                prod_total_incidents = sum(routing_breakdown.values())
-                quota["all_time_calls"] = all_quota_calls
-                quota["all_time_tokens"] = max(all_quota_tokens, incident_total_tokens)
-                quota["llm_invoked_incidents"] = llm_invoked_incidents
-                quota["deterministic_incidents"] = max(0, prod_total_incidents - llm_invoked_incidents)
-
-                storage = self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
-                return {
-                    "quota": quota,
-                    "routing_breakdown": routing_breakdown,
-                    "conflict_stats": conflict_stats,
-                    "memory_flywheel": {
-                        "verified_cases_count": flywheel["verified_cases_count"],
-                        "pitfall_cases_count": flywheel["pitfall_cases_count"],
-                        "audit_events_count": flywheel["audit_events_count"],
-                        "pitfall_injected_incidents_count": flywheel["pitfall_injected_incidents_count"],
-                        "total_pitfall_hits": flywheel["total_pitfall_hits"],
-                        "reject_category_breakdown": flywheel["reject_category_breakdown"],
-                        "zero_verified_pollution": flywheel["zero_verified_pollution"],
-                        "latest_verified_at": flywheel["latest_verified_at"],
-                        "latest_pitfall_at": flywheel["latest_pitfall_at"],
-                        "simulated_incidents_count": flywheel["simulated_incidents_count"],
-                        "active_sim_scenarios_count": flywheel["active_sim_scenarios_count"],
-                    },
-                    "latency_summary": {
-                        "sample_count": len(s_lat),
-                        "avg_latency_ms": avg_lat,
-                        "p95_latency_ms": p95_lat,
-                    },
-                    "storage": storage,
-                    "recent_incidents": trends,
-                }
-            finally:
-                conn.close()
+            storage = self._get_storage_telemetry_on_conn(conn, storage_budget_mb=storage_budget_mb)
+            return {
+                "quota": quota,
+                "routing_breakdown": routing_breakdown,
+                "conflict_stats": conflict_stats,
+                "memory_flywheel": {
+                    "verified_cases_count": flywheel["verified_cases_count"],
+                    "pitfall_cases_count": flywheel["pitfall_cases_count"],
+                    "audit_events_count": flywheel["audit_events_count"],
+                    "pitfall_injected_incidents_count": flywheel["pitfall_injected_incidents_count"],
+                    "total_pitfall_hits": flywheel["total_pitfall_hits"],
+                    "reject_category_breakdown": flywheel["reject_category_breakdown"],
+                    "zero_verified_pollution": flywheel["zero_verified_pollution"],
+                    "latest_verified_at": flywheel["latest_verified_at"],
+                    "latest_pitfall_at": flywheel["latest_pitfall_at"],
+                    "simulated_incidents_count": flywheel["simulated_incidents_count"],
+                    "active_sim_scenarios_count": flywheel["active_sim_scenarios_count"],
+                },
+                "latency_summary": {
+                    "sample_count": len(s_lat),
+                    "avg_latency_ms": avg_lat,
+                    "p95_latency_ms": p95_lat,
+                },
+                "storage": storage,
+                "recent_incidents": trends,
+            }
+        finally:
+            _safe_rollback(conn)
+            conn.close()
 
 
 _STORE_CACHE_LOCK = threading.RLock()

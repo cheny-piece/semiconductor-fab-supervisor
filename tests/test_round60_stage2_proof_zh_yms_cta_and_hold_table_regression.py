@@ -82,7 +82,7 @@ def test_round60_happy_path_stage2_proof_yms_cta_and_hold_table_wiring() -> None
     assert "primaryYmsArtifact.secondary_pattern" in swimlane
     assert "+ {formatDefectPattern(primaryYmsArtifact.secondary_pattern)}" in swimlane
     assert "formatYmsProofSummary(primaryYmsArtifact)" in swimlane
-    assert "formatFdcProofSummary(primaryFdcArtifact)" in swimlane
+    assert "fdcReadingNote" in swimlane and "看图结论：" in swimlane
 
     yms = _read_frontend("components/YmsWorkbenchView.jsx")
     guide_match = re.search(
