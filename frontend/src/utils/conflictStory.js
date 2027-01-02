@@ -76,6 +76,61 @@ export function formatChamberShort(entity) {
   return String(entity.step_id || "").trim();
 }
 
+export function formatWatPmPlain(rawNote) {
+  const s = String(rawNote || "").trim();
+  if (!s) return { runHours: "", pmReason: "", watNote: "" };
+  const hoursMatch = s.match(/(?:rf\/run|rf|run)\s*hours\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*h/i);
+  const runHours = hoursMatch ? `${Math.round(Number(hoursMatch[1]))}h` : "";
+
+  const lower = s.toLowerCase();
+  let pmReason = "";
+  if (lower.includes("pad conditioning overdue")) pmReason = "抛光垫修整超期";
+  else if (lower.includes("pad life")) pmReason = "抛光垫寿命超限";
+  else if (lower.includes("slurry filter")) pmReason = "研磨液滤芯压差偏高";
+  else if (lower.includes("focus ring wear")) pmReason = "聚焦环耗损";
+  else if (lower.includes("showerhead")) pmReason = "喷淋头沉积/堵塞异常";
+  else if (lower.includes("chuck") || lower.includes("focus drift") || lower.includes("stage"))
+    pmReason = "卡盘/焦深偏移异常";
+  else if (lower.includes("esc he") || lower.includes("helium")) pmReason = "背冷氦气流量异常";
+  else if (lower.includes("scratch excursion")) pmReason = "机械划伤异常波动";
+
+  const watParts = [];
+  const resMatch = s.match(/contact_res\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*ohm/i);
+  if (resMatch) watParts.push(`接触电阻 ${resMatch[1]}Ω`);
+  const cdMatch = s.match(/edge_cd\s*shift\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*nm/i);
+  if (cdMatch) watParts.push(`边缘线宽 ${cdMatch[1]}nm`);
+
+  return { runHours, pmReason, watNote: watParts.join("、") };
+}
+
+export function extractSuspectEvidence(cardEvents, targetKey) {
+  const normTarget = String(targetKey || "").trim().toUpperCase();
+  if (!normTarget) return null;
+  const events = Array.isArray(cardEvents) ? cardEvents : [];
+  const ymsCards = events.filter((e) => e?.event === "agent_report" && e?.agent_id === "yms-agent");
+  for (let i = ymsCards.length - 1; i >= 0; i--) {
+    const suspects = Array.isArray(ymsCards[i]?.artifact?.suspects) ? ymsCards[i].artifact.suspects : [];
+    const hit = suspects.find((s) => formatChamberShort(s).toUpperCase() === normTarget);
+    if (hit) {
+      const cov = hit.abn_coverage != null && !Number.isNaN(Number(hit.abn_coverage))
+        ? `${Math.round(Number(hit.abn_coverage) * 100)}%`
+        : "";
+      const yDelta = hit.yield_delta != null && !Number.isNaN(Number(hit.yield_delta))
+        ? `${Number(hit.yield_delta).toFixed(1)}%`
+        : "";
+      const pm = formatWatPmPlain(hit.wat_pm_note);
+      return {
+        chamber: formatChamberShort(hit),
+        stepId: String(hit.step_id || "").toUpperCase(),
+        coveragePct: cov,
+        yieldDeltaPct: yDelta,
+        ...pm,
+      };
+    }
+  }
+  return null;
+}
+
 function isEtchChamber(entity) {
   if (!entity || typeof entity !== "object") return false;
   const s = String(entity.step_id || "").toUpperCase();
@@ -434,6 +489,12 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
     const r1Z = fmtSigma(r1Fdc?.max_abs_z);
     const rootLabel = ctx.primaryKey || "次优真实根因";
     const isNonEtchRoot = Boolean(ctx.primaryRoot) && !isEtchChamber(ctx.primaryRoot);
+    const rootFdc = (ctx.primaryKey && ctx.fdcLatestByKey[ctx.primaryKey.toUpperCase()]) || null;
+    const rootFdcZ = fmtSigma(rootFdc?.max_abs_z);
+    const rootSubLabel = formatSubsystemPlain(
+      rootFdc?.primary_subsystem || decision?.primary_root?.primary_subsystem
+    );
+    const defectLabel = formatDefectPlain(ctx.ymsLatest?.defect_pattern || ctx.ymsR1?.defect_pattern);
 
     const verdictStep = isDegradedOrEscalated
       ? buildDegradedOrEscalatedStep3(decision, ctx, { hadConflict: true })
@@ -442,21 +503,42 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
           tag: "③ 凭何确认",
           tagTone: "indigo",
           parts: appendPartialDegradedNote(
-            [
-              p("系统先给运行平稳的 "),
-              p(falsifiedKey, { strong: true, mono: true }),
-              p(" 施加物理证伪扣分使其出局（"),
-              p("免停好腔", { strong: true }),
-              p("）；排除重查后 "),
-              p(rootLabel, { strong: true, mono: true }),
-              p(
-                isNonEtchRoot
-                  ? " 的良率共性与电性/保养证据双双对上号，综合可信度达 "
-                  : " 的设备与良率证据交叉印证达标，综合可信度达 "
-              ),
-              p(confPct || "达标", { strong: true, mono: true }),
-              p(`（≥ ${LOCK_THRESHOLD_PCT}% 锁定线），由此锁定真凶。`),
-            ],
+            isNonEtchRoot
+              ? [
+                  p("系统先给运行平稳的 "),
+                  p(falsifiedKey, { strong: true, mono: true }),
+                  p(" 施加物理证伪扣分使其出局（"),
+                  p("免停好腔", { strong: true }),
+                  p("）；顺着同批晶圆跨工序重查后，同批「"),
+                  p(defectLabel, { strong: true }),
+                  p("」缺陷共性与电性/保养异常记录双双指向 "),
+                  p(rootLabel, { strong: true, mono: true }),
+                  p("，确认问题不在刻蚀而在前/后道工序（综合可信度 "),
+                  p(confPct || "达标", { strong: true, mono: true }),
+                  p(` ≥ ${LOCK_THRESHOLD_PCT}% 锁定线），由此锁定真凶。`),
+                ]
+              : [
+                  p("系统先给运行平稳的 "),
+                  p(falsifiedKey, { strong: true, mono: true }),
+                  p(" 施加物理证伪扣分使其出局（"),
+                  p("免停好腔", { strong: true }),
+                  p("）；顺着同批晶圆重查后，发现真正异常的是 "),
+                  p(rootLabel, { strong: true, mono: true }),
+                  ...(rootFdcZ
+                    ? [
+                        p("——设备传感器实测飙至 "),
+                        p(rootFdcZ, { strong: true, mono: true }),
+                        ...(rootSubLabel
+                          ? [p("（命中 "), p(rootSubLabel, { strong: true }), p("，右图红线明显越过异常门槛）")]
+                          : [p("（右图红线明显越过异常门槛）")]),
+                      ]
+                    : [p("，其设备物理波形与良率统计均指向异常")]),
+                  p("，且同批「"),
+                  p(defectLabel, { strong: true }),
+                  p("」缺陷共性也指向该腔，综合可信度达 "),
+                  p(confPct || "达标", { strong: true, mono: true }),
+                  p(`（≥ ${LOCK_THRESHOLD_PCT}% 锁定线），由此锁定真凶。`),
+                ],
             decision
           ),
         };
@@ -504,6 +586,16 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
     const rootLabel = ctx.primaryKey || "主根因机台";
     const secLabel = ctx.secondaryKeys.join("、");
     const rootFdcZ = fmtSigma(ctx.primaryFdc?.max_abs_z);
+    const secEv = ctx.secondaryKeys[0] ? extractSuspectEvidence(cardEvents, ctx.secondaryKeys[0]) : null;
+    const secDetailParts = [];
+    if (secEv?.coveragePct) secDetailParts.push(`${secEv.coveragePct} 异常片流经`);
+    if (secEv?.yieldDeltaPct) secDetailParts.push(`良率骤降 ${secEv.yieldDeltaPct}`);
+    if (secEv?.pmReason) {
+      secDetailParts.push(secEv.runHours ? `运行 ${secEv.runHours} 触发${secEv.pmReason}` : secEv.pmReason);
+    } else if (secEv?.runHours) {
+      secDetailParts.push(`连续运行 ${secEv.runHours}`);
+    }
+    const secDetailText = secDetailParts.length > 0 ? `（${secDetailParts.join("、")}）` : "";
 
     const verdictStep = isDegradedOrEscalated
       ? buildDegradedOrEscalatedStep3(decision, ctx, { hadConflict: true })
@@ -517,7 +609,11 @@ export function buildConflictStory({ conflictEvent = null, decision = null, card
               p(rootLabel, { strong: true, mono: true }),
               ...(rootFdcZ ? [p("（"), p(rootFdcZ, { strong: true, mono: true }), p("）")] : []),
               ...(secLabel
-                ? [p("，良率与电性侧同时锁定次生来源 "), p(secLabel, { strong: true, mono: true })]
+                ? [
+                    p("，跨工序侧同时锁定次生来源 "),
+                    p(secLabel, { strong: true, mono: true }),
+                    ...(secDetailText ? [p(secDetailText)] : []),
+                  ]
                 : [p("，并同步剥离出跨工序叠加分量")]),
               p("；联合可信度达 "),
               p(confPct || "达标", { strong: true, mono: true }),

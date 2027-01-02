@@ -10,7 +10,13 @@ import {
   formatWaveformShapeLabel,
   formatYmsProofSummary,
 } from "../utils/labels.js";
-import { buildConflictStory } from "../utils/conflictStory.js";
+import {
+  buildConflictStory,
+  extractSuspectEvidence,
+  formatChamberShort,
+  formatDefectPlain,
+  formatSubsystemPlain,
+} from "../utils/conflictStory.js";
 import {
   Activity,
   AlertTriangle,
@@ -247,15 +253,88 @@ function WaferSnapshotCanvas({ snapshot, isDark, compact = false }) {
   );
 }
 
-function FdcSparklineSvg({ sparkline, isAnomaly }) {
+const WAFER_VISUAL_GEOM_MAP = {
+  "edge-ring": "图上边缘一圈红点密集分布（边缘环状）",
+  "edge-loc": "图上晶圆边缘局部红点聚集（边缘局部）",
+  scratch: "图上可见斜向/弧形红色划痕（机械划伤）",
+  center: "图上晶圆中心区域红斑聚集（中心圆斑）",
+  donut: "图上中环圈状红点分布（环形圆斑）",
+  loc: "图上局部块状红点聚集（局部聚集）",
+  random: "图上全片零散红点分布（无明显机台聚集）",
+  "near-full": "图上整片大面积红色失效（整片失效）",
+};
+
+function describeWaferVisualAnchor({ ymsArtifact, arbitration }) {
+  if (!ymsArtifact) return "";
+  if (
+    ymsArtifact.status === "yms_unreachable" ||
+    ymsArtifact.vision_route === "degraded_unreachable"
+  ) {
+    return "YMS 服务离线，当前未获取到晶圆图与批次统计，已触发安全降级。";
+  }
+  const patRaw = String(ymsArtifact.defect_pattern || "").trim();
+  const patNorm = patRaw.toLowerCase();
+  const yieldStr =
+    ymsArtifact.yield_pct != null ? `${Number(ymsArtifact.yield_pct).toFixed(1)}%` : "";
+
+  if (ymsArtifact.status === "normal" || patNorm === "none") {
+    return `看图对应：整片以绿色良片为主，无异常红点聚集${yieldStr ? `（良率 ${yieldStr} 达标放行）` : ""}。`;
+  }
+
+  const primaryRootKey = formatChamberShort(arbitration?.primary_root);
+  const secRoots = Array.isArray(arbitration?.secondary_roots)
+    ? arbitration.secondary_roots.map((s) => formatChamberShort(s)).filter(Boolean)
+    : [];
+  const secPatRaw = String(ymsArtifact.secondary_pattern || "").trim();
+
+  if (secRoots.length > 0 || (ymsArtifact.is_composite && secPatRaw)) {
+    const p1 = patRaw.includes("+") ? patRaw.split("+")[0].trim() : patRaw;
+    const p2 = secPatRaw || (patRaw.includes("+") ? patRaw.split("+")[1].trim() : "");
+    const p1Plain = formatDefectPlain(p1);
+    const p2Plain = p2 ? formatDefectPlain(p2) : "次生叠加缺陷";
+    const leftMap = primaryRootKey ? `${p1Plain} → ${primaryRootKey}` : p1Plain;
+    const rightMap = secRoots.length > 0 ? `${p2Plain} → ${secRoots.join("、")}` : p2Plain;
+    return `看图对应：片面同时出现两类红点形态（${leftMap}；${rightMap}）${yieldStr ? `，良率跌至 ${yieldStr}` : ""}。`;
+  }
+
+  const geom = WAFER_VISUAL_GEOM_MAP[patNorm] || `图上检出「${formatDefectPlain(patRaw)}」红色失效聚集`;
+  const targetKey =
+    primaryRootKey ||
+    formatChamberShort(Array.isArray(ymsArtifact.suspects) ? ymsArtifact.suspects[0] : null);
+  const yieldPart = yieldStr ? `，良率跌至 ${yieldStr}` : "";
+  const targetPart =
+    arbitration?.status === "escalated_human_council"
+      ? "，但跨机台共性证据不足，待人工会诊"
+      : targetKey
+      ? `，同批流经统计指向 ${targetKey}`
+      : "";
+  return `看图对应：${geom}${yieldPart}${targetPart}。`;
+}
+
+function FdcSparklineSvg({ sparkline, isAnomaly, thresholdSigma = 5.5 }) {
   const points = Array.isArray(sparkline?.points) ? sparkline.points : [];
   if (points.length === 0) return null;
 
   // Duplicate single point if length === 1 so polyline still renders cleanly
   const pts = points.length === 1 ? [points[0], points[0]] : points;
   const W = 310;
-  const H = 64;
-  const pad = { l: 6, r: 6, t: 6, b: 6 };
+  const H = 70;
+  const pad = { l: 6, r: 6, t: 8, b: 8 };
+
+  let peak = { idx: 0, val: 0, ref: 0, std: 0.5, z: 0, absZ: 0, sign: 1 };
+  pts.forEach((p, idx) => {
+    const val = Number(p.value ?? p.val ?? 0);
+    const ref = Number(p.ref ?? p.mean ?? val);
+    const std = Math.abs(Number(p.ref_std ?? p.std ?? 0.5));
+    const z = std > 1e-6 ? (val - ref) / std : 0;
+    const absZ = Math.abs(z);
+    if (absZ >= peak.absZ) {
+      peak = { idx, val, ref, std, z, absZ, sign: z < 0 ? -1 : 1 };
+    }
+  });
+
+  const showThresholdLine = peak.absZ >= thresholdSigma * 0.65 || isAnomaly;
+  const crossedThreshold = peak.absZ >= thresholdSigma;
 
   const allY = [];
   pts.forEach((p) => {
@@ -263,6 +342,9 @@ function FdcSparklineSvg({ sparkline, isAnomaly }) {
     const ref = Number(p.ref ?? p.mean ?? val);
     const std = Math.abs(Number(p.ref_std ?? p.std ?? 0.5));
     allY.push(val, ref + 2 * std, ref - 2 * std);
+    if (showThresholdLine) {
+      allY.push(ref + peak.sign * thresholdSigma * std);
+    }
   });
 
   let minY = Math.min(...allY);
@@ -293,27 +375,68 @@ function FdcSparklineSvg({ sparkline, isAnomaly }) {
   const refD = pts
     .map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)},${sy(Number(p.ref ?? p.mean ?? 0)).toFixed(1)}`)
     .join(" ");
+  const threshD = showThresholdLine
+    ? pts
+        .map((p, i) => {
+          const ref = Number(p.ref ?? p.mean ?? 0);
+          const std = Math.abs(Number(p.ref_std ?? p.std ?? 0.5));
+          return `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)},${sy(ref + peak.sign * thresholdSigma * std).toFixed(1)}`;
+        })
+        .join(" ")
+    : "";
   const valD = pts
     .map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)},${sy(Number(p.value ?? p.val ?? 0)).toFixed(1)}`)
     .join(" ");
 
   const lineColor = isAnomaly ? "#ef4444" : "#0ea5e9";
+  const threshColor = thresholdSigma < 5 ? "#f59e0b" : "#e11d48";
+  const threshName = thresholdSigma < 5 ? `${thresholdSigma}σ细查线` : `${thresholdSigma}σ异常线`;
+  const peakX = sx(peak.idx);
+  const peakY = sy(peak.val);
 
   return (
-    <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-      <div className="flex items-center justify-between gap-2 text-[10px] mb-1">
+    <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+      <div className="flex items-center justify-between gap-2 text-[10px]">
         <span className="font-mono font-bold text-slate-800 dark:text-slate-100 truncate">
           {sparkline.name || "传感器时序波形"}
         </span>
-        <span className="text-slate-500 dark:text-slate-400 shrink-0">
-          绿带: ±2σ基线 · {isAnomaly ? "红: 偏移实测" : "蓝: 平稳实测"}
+        <span
+          className={`px-1.5 py-0.5 rounded font-mono font-bold shrink-0 ${
+            crossedThreshold
+              ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
+              : peak.absZ >= 2.5
+              ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
+              : "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+          }`}
+        >
+          {crossedThreshold
+            ? `已越 ${thresholdSigma}σ 线`
+            : peak.absZ >= 2.5
+            ? `偏离基线（未越 ${thresholdSigma}σ）`
+            : "基线内平稳"}
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-14 overflow-visible">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-16 overflow-visible">
         <path d={bandD} fill="rgba(16, 185, 129, 0.18)" />
         <path d={refD} fill="none" stroke="#10b981" strokeWidth="1.1" strokeDasharray="3 2" />
+        {showThresholdLine && (
+          <path d={threshD} fill="none" stroke={threshColor} strokeWidth="1.1" strokeDasharray="4 3" opacity="0.85" />
+        )}
         <path d={valD} fill="none" stroke={lineColor} strokeWidth="1.8" strokeLinecap="round" />
+        {(peak.absZ >= 2.5 || isAnomaly) && (
+          <g>
+            <circle cx={peakX} cy={peakY} r="4.5" fill={lineColor} opacity="0.22" />
+            <circle cx={peakX} cy={peakY} r="2.6" fill={lineColor} stroke="#ffffff" strokeWidth="1.1" />
+          </g>
+        )}
       </svg>
+      <div className="flex items-center justify-between gap-2 text-[9px] text-slate-500 dark:text-slate-400">
+        <span>绿带: ±2σ正常基线</span>
+        <span>
+          {showThresholdLine ? `虚线: ${threshName} · ` : ""}
+          {isAnomaly ? "红点: 越线峰值" : "蓝线: 平稳实测"}
+        </span>
+      </div>
     </div>
   );
 }
@@ -1612,7 +1735,7 @@ export default function ArbitrationSwimlane({
   }, [cardEvents.length, arbitration, streaming]);
 
   // Extract the single best YMS & FDC artifacts for wide Stage 2 visual proof panel
-  const { primaryYmsArtifact, primaryFdcArtifact, conflictEvent } = useMemo(() => {
+  const { primaryYmsArtifact, primaryFdcArtifact, falsifiedFdcSummary, conflictEvent } = useMemo(() => {
     const ymsCards = cardEvents.filter((e) => e.event === "agent_report" && e.agent_id === "yms-agent");
     const fdcCards = cardEvents.filter((e) => e.event === "agent_report" && e.agent_id === "fdc-agent");
     const conf = cardEvents.find((e) => e.event === "conflict_detected") || null;
@@ -1637,9 +1760,31 @@ export default function ArbitrationSwimlane({
       const anomalyFdc = [...fdcCards].reverse().find((c) => c.artifact?.is_anomaly);
       matchedFdc = anomalyFdc?.artifact || (fdcCards.length > 0 ? fdcCards[fdcCards.length - 1].artifact : null);
     }
+
+    let falsifiedFdc = null;
+    const falsifiedFirst = Array.isArray(arbitration?.falsified_suspects)
+      ? arbitration.falsified_suspects[0]
+      : null;
+    const falsifiedKey = formatChamberShort(falsifiedFirst);
+    if (falsifiedKey) {
+      const found = fdcCards.find((c) => {
+        const art = c.artifact || {};
+        const key = c.target || [art.tool_id, art.chamber_id].filter(Boolean).join(":");
+        return key.toUpperCase() === falsifiedKey.toUpperCase();
+      });
+      if (found?.artifact) {
+        falsifiedFdc = {
+          chamber: falsifiedKey,
+          maxAbsZ: found.artifact.max_abs_z != null ? Number(found.artifact.max_abs_z) : null,
+          isAnomaly: Boolean(found.artifact.is_anomaly),
+        };
+      }
+    }
+
     return {
       primaryYmsArtifact: latestYms,
       primaryFdcArtifact: matchedFdc,
+      falsifiedFdcSummary: falsifiedFdc,
       conflictEvent: conf,
     };
   }, [cardEvents, arbitration]);
@@ -1906,9 +2051,11 @@ export default function ArbitrationSwimlane({
                         <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate">
                           批次 {primaryYmsArtifact.lot_id || "-"} · {primaryYmsArtifact.wafer_id || "-"}
                         </div>
-                        {formatYmsProofSummary(primaryYmsArtifact) && (
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
-                            {formatYmsProofSummary(primaryYmsArtifact)}
+                        {(describeWaferVisualAnchor({ ymsArtifact: primaryYmsArtifact, arbitration }) ||
+                          formatYmsProofSummary(primaryYmsArtifact)) && (
+                          <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                            {describeWaferVisualAnchor({ ymsArtifact: primaryYmsArtifact, arbitration }) ||
+                              formatYmsProofSummary(primaryYmsArtifact)}
                           </p>
                         )}
                       </div>
@@ -1926,6 +2073,34 @@ export default function ArbitrationSwimlane({
                     fdcSubRaw,
                     fdcUnreachable ? "FDC 探针离线（安全降级）" : "全通道平稳"
                   );
+                  const fdcSubPlain = formatSubsystemPlain(fdcSubRaw);
+                  const fdcMaxZ =
+                    primaryFdcArtifact.max_abs_z != null ? Number(primaryFdcArtifact.max_abs_z) : null;
+                  const cType = String(conflictEvent?.conflict_type || "").toUpperCase();
+                  const fdcThresholdSigma =
+                    primaryFdcArtifact.z_threshold_used != null &&
+                    Number(primaryFdcArtifact.z_threshold_used) > 0
+                      ? Number(primaryFdcArtifact.z_threshold_used)
+                      : (cType === "CONFLICT_B_SUBTHRESHOLD" || cType === "CONFLICT_C_COMPOSITE") &&
+                        Boolean(primaryFdcArtifact.is_anomaly) &&
+                        fdcMaxZ != null &&
+                        fdcMaxZ < 5.5
+                      ? 3.5
+                      : 5.5;
+                  const threshLabel = fdcThresholdSigma < 5 ? `${fdcThresholdSigma}σ 细查线` : `${fdcThresholdSigma}σ 异常线`;
+                  const showFalsifiedContrast =
+                    Boolean(falsifiedFdcSummary) &&
+                    falsifiedFdcSummary.chamber.toUpperCase() !== String(fdcChamberLabel || "").toUpperCase() &&
+                    !fdcUnreachable;
+                  const fdcReadingNote = fdcUnreachable
+                    ? "看图结论：该腔室 FDC 探针当前离线，无实时物理曲线，系统已按红线暂缓自动停腔。"
+                    : primaryFdcArtifact.is_anomaly
+                    ? `看图结论：红线尖峰冲出 ±2σ 正常绿带并越过 ${threshLabel}${
+                        fdcMaxZ != null ? `（峰值 ${fdcMaxZ.toFixed(2)}σ）` : ""
+                      }，实证${fdcSubPlain ? `「${fdcSubPlain}」` : "该腔室"}存在真实物理异常。`
+                    : `看图结论：实测曲线全程贴近 ±2σ 正常绿带${
+                        fdcMaxZ != null ? `（峰值仅 ${fdcMaxZ.toFixed(2)}σ，远低于 ${threshLabel}）` : ""
+                      }，证实该腔室物理运行平稳、无异常。`;
                   return (
                   <div
                     className={`rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2 ${
@@ -1980,16 +2155,35 @@ export default function ArbitrationSwimlane({
                       >
                         {fdcUnreachable
                           ? "探针离线 · 峰值 max|Z| = --"
-                          : `峰值 max|Z| = ${
-                              primaryFdcArtifact.max_abs_z != null
-                                ? `${Number(primaryFdcArtifact.max_abs_z).toFixed(2)}σ`
-                                : "--"
-                            }`}
+                          : fdcMaxZ != null
+                          ? primaryFdcArtifact.is_anomaly
+                            ? `峰值 ${fdcMaxZ.toFixed(2)}σ（已破 ${threshLabel}）`
+                            : `峰值 ${fdcMaxZ.toFixed(2)}σ（低于 ${threshLabel} · 平稳）`
+                          : "峰值 max|Z| = --"}
                       </span>
                       <span className="text-slate-600 dark:text-slate-400">
                         子系统：{fdcSubLabel}
                       </span>
                     </div>
+                    {showFalsifiedContrast && (
+                      <div className="px-2 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-[10px] flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <span>免停好腔</span>
+                          <span className="font-mono font-bold">{falsifiedFdcSummary.chamber}</span>
+                          <span className="font-mono">
+                            ({falsifiedFdcSummary.maxAbsZ != null ? `${falsifiedFdcSummary.maxAbsZ.toFixed(2)}σ` : "平稳"} 未越线)
+                          </span>
+                        </span>
+                        <span className="text-slate-400 font-mono">vs</span>
+                        <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 font-semibold">
+                          <span>锁定真凶</span>
+                          <span className="font-mono font-bold">{fdcChamberLabel}</span>
+                          <span className="font-mono">
+                            ({fdcMaxZ != null ? `${fdcMaxZ.toFixed(2)}σ` : "异常"} 越线实锤)
+                          </span>
+                        </span>
+                      </div>
+                    )}
                     {fdcSparklines.length > 0 ? (
                       <div className="space-y-1.5">
                         {fdcSparklines.slice(0, 2).map((sp, idx) => (
@@ -1997,16 +2191,108 @@ export default function ArbitrationSwimlane({
                             key={`${sp.name || "sp"}-${idx}`}
                             sparkline={sp}
                             isAnomaly={Boolean(primaryFdcArtifact.is_anomaly)}
+                            thresholdSigma={fdcThresholdSigma}
                           />
                         ))}
                       </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                        {formatFdcProofSummary(primaryFdcArtifact) || "点击右上角进入 FDC 波形台核验 72 维传感器曲线"}
-                      </div>
-                    )}
+                    ) : null}
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {fdcReadingNote}
+                    </p>
                   </div>
                   );
+                })()}
+
+                {/* Non-Etch Cross-Process Proof Card (e.g., CMP-01:PLATEN-2, CVD-02:CH-A, SCAN-04:STAGE-1) */}
+                {(() => {
+                  const isNonEtchEntity = (ent) => {
+                    if (!ent || typeof ent !== "object") return false;
+                    const st = String(ent.step_id || "").toUpperCase();
+                    const tl = String(ent.tool_id || "").toUpperCase();
+                    return Boolean(st || tl) && !st.startsWith("ETCH") && !tl.startsWith("ETCH");
+                  };
+                  const nonEtchTargets = [];
+                  if (arbitration?.status === "resolved") {
+                    if (isNonEtchEntity(arbitration.primary_root)) {
+                      nonEtchTargets.push({ entity: arbitration.primary_root, role: "主根因" });
+                    }
+                    const secs = Array.isArray(arbitration.secondary_roots) ? arbitration.secondary_roots : [];
+                    secs.forEach((sr) => {
+                      if (isNonEtchEntity(sr)) nonEtchTargets.push({ entity: sr, role: "次生根因" });
+                    });
+                  }
+                  if (nonEtchTargets.length === 0) return null;
+
+                  const processNameOf = (ent) => {
+                    const s = `${ent?.step_id || ""} ${ent?.tool_id || ""}`.toUpperCase();
+                    if (s.includes("CMP")) return "研磨 CMP";
+                    if (s.includes("CVD")) return "薄膜 CVD";
+                    if (s.includes("LITHO") || s.includes("SCAN")) return "光刻 LITHO";
+                    return "跨工序";
+                  };
+
+                  return nonEtchTargets.map(({ entity, role }) => {
+                    const key = formatChamberShort(entity);
+                    const ev = extractSuspectEvidence(cardEvents, key);
+                    const procName = processNameOf(entity);
+                    const patRaw =
+                      role === "次生根因" && primaryYmsArtifact?.secondary_pattern
+                        ? primaryYmsArtifact.secondary_pattern
+                        : primaryYmsArtifact?.defect_pattern;
+                    const patPlain = patRaw ? formatDefectPlain(patRaw) : "对应晶圆缺陷";
+                    const proofPieces = [`图上「${patPlain}」形态`];
+                    if (ev?.coveragePct) proofPieces.push(`${ev.coveragePct} 异常片流经共性`);
+                    if (ev?.pmReason) {
+                      proofPieces.push(ev.runHours ? `${ev.runHours} ${ev.pmReason}保养记录` : `${ev.pmReason}保养记录`);
+                    } else if (ev?.watNote) {
+                      proofPieces.push(`电性异常（${ev.watNote}）`);
+                    }
+
+                    return (
+                      <div
+                        key={`${role}-${key}`}
+                        className="rounded-xl border border-purple-200/90 dark:border-purple-500/35 bg-purple-50/45 dark:bg-purple-950/20 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-purple-900 dark:text-purple-200 min-w-0">
+                            <Layers className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
+                            <span className="truncate">
+                              跨工序统计与保养实证 · <span className="font-mono">{key}</span>
+                            </span>
+                          </div>
+                          <span className="px-1.5 py-0.5 rounded bg-purple-200/80 dark:bg-purple-500/30 text-purple-900 dark:text-purple-200 text-[10px] font-bold shrink-0">
+                            {procName} · {role}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                          {ev?.coveragePct && (
+                            <span className="px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-500/20 text-purple-900 dark:text-purple-200 font-bold">
+                              异常片流经 {ev.coveragePct}
+                            </span>
+                          )}
+                          {ev?.yieldDeltaPct && (
+                            <span className="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 font-bold">
+                              良率变化 {ev.yieldDeltaPct}
+                            </span>
+                          )}
+                          {(ev?.pmReason || ev?.runHours) && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 font-bold">
+                              {[ev.runHours ? `运行 ${ev.runHours}` : "", ev.pmReason].filter(Boolean).join(" · ")}
+                            </span>
+                          )}
+                          {ev?.watNote && (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                              电性：{ev.watNote}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                          看图结论：{procName}工序无刻蚀 FDC 波形，由「{proofPieces.join(" + ")}」交叉锁定
+                          {role === "次生根因" ? "，需与刻蚀主根因联合围堵。" : "，确认无需误停刻蚀腔。"}
+                        </p>
+                      </div>
+                    );
+                  });
                 })()}
 
                 {/* Next-Step Prominent Primary CTA Card (Guides Stage 2 -> Stage 3 OR Shows Finalized Closure) */}

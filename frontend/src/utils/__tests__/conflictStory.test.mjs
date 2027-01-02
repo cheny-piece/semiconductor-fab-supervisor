@@ -149,8 +149,59 @@ test("CONFLICT_A_CONFOUNDER explains falsification of healthy chamber and lockin
   assert.match(story.plainText, /ETCH-01:CH-A/);
   assert.match(story.plainText, /1\.20σ/);
   assert.match(story.plainText, /免停好腔/);
+  assert.match(story.plainText, /边缘局部/);
   assert.match(story.plainText, /LITHO-02:CH-A/);
   assert.match(story.plainText, /84%/);
+});
+
+test("CONFLICT_A_CONFOUNDER locking another etch chamber cites concrete sigma, subsystem, and defect pattern", () => {
+  const story = buildConflictStory({
+    conflictEvent: { conflict_type: "CONFLICT_A_CONFOUNDER" },
+    decision: {
+      status: "resolved",
+      joint_confidence: 0.966,
+      allow_auto_quarantine: true,
+      primary_root: { step_id: "ETCH_MAIN", tool_id: "ETCH-03", chamber_id: "CH-B" },
+      falsified_suspects: [{ step_id: "ETCH_BARC", tool_id: "ETCH-02", chamber_id: "CH-A" }],
+    },
+    cardEvents: [
+      {
+        event: "agent_report",
+        agent_id: "yms-agent",
+        artifact: {
+          defect_pattern: "Edge-Ring",
+          suspects: [{ step_id: "ETCH_BARC", tool_id: "ETCH-02", chamber_id: "CH-A" }],
+        },
+      },
+      {
+        event: "agent_report",
+        agent_id: "fdc-agent",
+        target: "ETCH-02:CH-A",
+        artifact: { tool_id: "ETCH-02", chamber_id: "CH-A", is_anomaly: false, max_abs_z: 1.64 },
+      },
+      {
+        event: "agent_report",
+        agent_id: "fdc-agent",
+        target: "ETCH-03:CH-B",
+        artifact: {
+          tool_id: "ETCH-03",
+          chamber_id: "CH-B",
+          is_anomaly: true,
+          max_abs_z: 6.61,
+          primary_subsystem: "vacuum_pressure",
+        },
+      },
+    ],
+  });
+
+  assertCleanStory(story);
+  assert.match(story.plainText, /ETCH-02:CH-A/);
+  assert.match(story.plainText, /1\.64σ/);
+  assert.match(story.plainText, /ETCH-03:CH-B/);
+  assert.match(story.plainText, /6\.61σ/);
+  assert.match(story.plainText, /真空压力子系统/);
+  assert.match(story.plainText, /边缘环状/);
+  assert.match(story.plainText, /97%/);
 });
 
 test("CONFLICT_C_COMPOSITE explains dual-source split and combined verdict", () => {
@@ -171,6 +222,16 @@ test("CONFLICT_C_COMPOSITE explains dual-source split and combined verdict", () 
           defect_pattern: "Edge-Ring+Scratch",
           secondary_pattern: "Scratch",
           is_composite: true,
+          suspects: [
+            {
+              step_id: "CMP_POLISH",
+              tool_id: "CMP-01",
+              chamber_id: "PLATEN-1",
+              abn_coverage: 0.9167,
+              yield_delta: -20.15,
+              wat_pm_note: "RF/run hours=290.0h (Pad Conditioning Overdue), contact_res +6.7ohm",
+            },
+          ],
         },
       },
       {
@@ -186,6 +247,9 @@ test("CONFLICT_C_COMPOSITE explains dual-source split and combined verdict", () 
   assert.match(story.plainText, /边缘环状 \+ 机械划伤/);
   assert.match(story.plainText, /ETCH-01:CH-B/);
   assert.match(story.plainText, /CMP-01:PLATEN-1/);
+  assert.match(story.plainText, /92%/);
+  assert.match(story.plainText, /-20\.[12]%/);
+  assert.match(story.plainText, /抛光垫修整超期/);
   assert.match(story.plainText, /88%/);
 });
 
