@@ -305,7 +305,7 @@ def build_deterministic_executive_summary(
 
     if status == "fast_pass_normal":
         return _finalize(
-            f"批次 {lot_id} 经 ONNX 0-Token 快路径核验良率与晶圆空间分布正常，关联刻蚀腔室无活跃物理告警，直接放行归档{cite_tag}。"
+            f"批次 {lot_id} 经 ONNX 0-Token 快路径初筛判定良率与晶圆空间形态正常，未触发 FDC 深度追查与停腔动作，直接放行归档{cite_tag}。"
         )
 
     if status == "escalated_human_council":
@@ -379,7 +379,15 @@ def build_deterministic_executive_summary(
             f"（其余非竞争腔室 {deg_label} 探针瞬断，已按局部降级保留主根因保护）。"
         )
     else:
-        parts.append(f"YMS 统计共性与 FDC 物理因果证据高度一致，锁定根因实体 {p_desc}。")
+        p_step = str(primary.get("step_id") or "").upper()
+        p_tool = str(primary.get("tool_id") or "").upper()
+        if not (p_step.startswith("ETCH") or p_tool.startswith("ETCH")):
+            parts.append(
+                f"YMS 统计共性与跨工序工艺证据锁定非刻蚀根因实体 {p_desc}"
+                f"（该非刻蚀工序未接入刻蚀 FDC 探针，基于统计共性与 OCAP 规程锁定，不触发刻蚀腔室误停）。"
+            )
+        else:
+            parts.append(f"YMS 统计共性与 FDC 物理因果证据高度一致，锁定根因实体 {p_desc}。")
 
     sops = decision.get("ocap_sops") or []
     if sops:

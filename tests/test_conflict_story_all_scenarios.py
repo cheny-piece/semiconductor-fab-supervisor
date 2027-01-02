@@ -120,6 +120,11 @@ process.stdout.write(JSON.stringify(outputs));
 
         if not should_show:
             assert story is None, f"{sid} has no conflict/degradation and must not render story card"
+            if decision.get("status") == "fast_pass_normal":
+                summary_txt = str(decision.get("executive_summary") or "")
+                assert "无活跃物理告警" not in summary_txt, (
+                    f"{sid} fast_pass_normal skipped FDC and must not claim no active physical alarms: {summary_txt}"
+                )
             hidden_count += 1
             continue
 
@@ -134,14 +139,20 @@ process.stdout.write(JSON.stringify(outputs));
         for pat in FORBIDDEN_PATTERNS:
             assert not pat.search(plain), f"{sid} leaked forbidden token {pat.pattern} in:\n{plain}"
 
-        # Primary root chamber/tool must appear in resolved narrative
+        # Primary root chamber/tool must appear in resolved narrative; non-etch roots must not claim etch FDC match
         primary = decision.get("primary_root")
         if decision.get("status") == "resolved" and isinstance(primary, dict):
             tool = str(primary.get("tool_id") or "").strip()
             ch = str(primary.get("chamber_id") or "").strip()
+            step = str(primary.get("step_id") or "").strip()
             key = f"{tool}:{ch}" if tool and ch else tool
             if key:
                 assert key in plain, f"{sid} resolved primary root {key} missing from story:\n{plain}"
+            if not (step.upper().startswith("ETCH") or tool.upper().startswith("ETCH")):
+                summary_txt = str(decision.get("executive_summary") or "")
+                assert "与 FDC 物理因果证据高度一致" not in summary_txt, (
+                    f"{sid} non-etch root {step}/{tool} must not claim etch FDC match: {summary_txt}"
+                )
 
     # Verify broad coverage across all 3 conflict classes + hidden clean/normal scenarios
     assert shown_count >= 10, f"Expected broad conflict/edge coverage, only saw {shown_count} shown"
