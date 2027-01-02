@@ -10,6 +10,7 @@ import {
   formatWaveformShapeLabel,
   formatYmsProofSummary,
 } from "../utils/labels.js";
+import { buildConflictStory } from "../utils/conflictStory.js";
 import {
   Activity,
   AlertTriangle,
@@ -751,6 +752,7 @@ function ArbitrationDecisionCard({
   primaryYmsArtifact,
   primaryFdcArtifact,
   conflictEvent,
+  cardEvents = [],
   isDark,
   onJumpToYms,
   onJumpToFdc,
@@ -758,6 +760,12 @@ function ArbitrationDecisionCard({
   const [expandedSopIds, setExpandedSopIds] = useState({});
   const [showScoreDetail, setShowScoreDetail] = useState(false);
   const [showCitedIds, setShowCitedIds] = useState(false);
+  const [showRawSummary, setShowRawSummary] = useState(false);
+
+  const conflictStory = useMemo(
+    () => buildConflictStory({ conflictEvent, decision, cardEvents }),
+    [conflictEvent, decision, cardEvents]
+  );
 
   if (!decision) return null;
 
@@ -1017,11 +1025,19 @@ function ArbitrationDecisionCard({
           </div>
         )}
 
-        {/* Executive Summary (What happened in plain Chinese) */}
-        {decision.executive_summary && (
-          <div className="p-2.5 rounded-lg bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-500/30 text-xs text-slate-800 dark:text-slate-100 leading-relaxed break-words">
-            {sanitizeDisplayText(decision.executive_summary)}
-          </div>
+        {/* Primary Causal Explanation: 3-Step Conflict/Degradation Story takes priority;
+            only show compact executive_summary inline for clean Round-1 / fast-pass cases */}
+        {conflictStory ? (
+          <ConflictStoryStrip story={conflictStory} />
+        ) : (
+          decision.executive_summary && (
+            <div className="p-2.5 rounded-lg bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-500/30 text-xs text-slate-800 dark:text-slate-100 leading-relaxed break-words">
+              {sanitizeDisplayText(decision.executive_summary).replace(
+                /（证据链：[^）]*）\s*$/,
+                ""
+              )}
+            </div>
+          )
         )}
 
         {/* Key Visual Proof Pair: Wafer Map + Culprit Waveform + Direct Jump CTAs */}
@@ -1253,6 +1269,28 @@ function ArbitrationDecisionCard({
           </div>
         )}
 
+        {/* Collapsible Raw Audit Executive Summary when 3-Step Conflict Story is shown */}
+        {conflictStory && decision.executive_summary && (
+          <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setShowRawSummary((v) => !v)}
+              aria-expanded={showRawSummary}
+              className="w-full flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition"
+            >
+              <span className="inline-flex items-center gap-1">
+                {showRawSummary ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                完整审计裁决原文（留档摘要 · 点击展开）
+              </span>
+            </button>
+            {showRawSummary && (
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                {sanitizeDisplayText(decision.executive_summary)}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Namespaced Cited Evidence IDs (Collapsible to keep first screen clean) */}
         {citedIds.length > 0 && (
           <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1.5">
@@ -1288,55 +1326,61 @@ function ArbitrationDecisionCard({
   );
 }
 
-function ConflictStoryStrip({ conflictEvent, decision }) {
-  if (!conflictEvent) return null;
-  const cType = conflictEvent.conflict_type || "CONFLICT_DETECTED";
-  const meta = CONFLICT_META[cType] || {
-    title: `跨 Agent 证据冲突 (${cType})`,
-    badge: "证据冲突",
-    desc: "捕获到跨工序统计与物理证据矛盾。",
-  };
-  const actions = Array.isArray(conflictEvent.followup_actions) ? conflictEvent.followup_actions : [];
-  const rootLabel = decision?.primary_root ? formatEntityLabel(decision.primary_root) : "完成裁决";
-  const secLabels = Array.isArray(decision?.secondary_roots)
-    ? decision.secondary_roots.map((s) => formatEntityLabel(s)).filter(Boolean)
-    : [];
-  const combinedRootText = secLabels.length > 0 ? `${rootLabel} + ${secLabels.join(" + ")}` : rootLabel;
+const STEP_TAG_STYLES = {
+  amber: "bg-amber-200/80 dark:bg-amber-500/30 text-amber-950 dark:text-amber-100",
+  sky: "bg-sky-200/80 dark:bg-sky-500/30 text-sky-900 dark:text-sky-200",
+  indigo: "bg-indigo-200/80 dark:bg-indigo-500/30 text-indigo-900 dark:text-indigo-200",
+};
+
+function ConflictStoryStrip({ story: storyProp = null, conflictEvent, decision, cardEvents = [] }) {
+  const computedStory = useMemo(
+    () => (storyProp ? null : buildConflictStory({ conflictEvent, decision, cardEvents })),
+    [storyProp, conflictEvent, decision, cardEvents]
+  );
+  const story = storyProp || computedStory;
+  if (!story) return null;
 
   return (
-    <div className="rounded-xl border border-amber-300 dark:border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30 p-2.5 space-y-1.5">
+    <div className="rounded-xl border border-amber-300 dark:border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30 p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-950 dark:text-amber-100">
           <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-400 shrink-0" />
-          <span>3 步交锋脉络：{meta.badge}</span>
+          <span>{story.title}</span>
         </div>
-        <span className="text-[10px] font-mono text-amber-800 dark:text-amber-300">
-          R1 冲突 → R2 反查 → 裁决
+        <span className="px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-500/25 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+          {story.badge}
         </span>
       </div>
-      <div className="grid grid-cols-1 gap-1 text-[11px] text-amber-950/90 dark:text-amber-100/90">
-        <div className="flex items-start gap-1.5">
-          <span className="px-1 py-0.5 rounded bg-amber-200/80 dark:bg-amber-500/30 font-mono text-[10px] font-bold shrink-0">
-            ① 冲突
-          </span>
-          <span className="leading-snug break-words">{sanitizeDisplayText(conflictEvent.summary || meta.desc)}</span>
-        </div>
-        {actions.length > 0 && (
-          <div className="flex items-start gap-1.5">
-            <span className="px-1 py-0.5 rounded bg-sky-200/80 dark:bg-sky-500/30 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-bold shrink-0">
-              ② 反查
+      <div className="grid grid-cols-1 gap-1.5 text-[11px] text-amber-950/90 dark:text-amber-100/90">
+        {story.steps.map((step) => (
+          <div key={step.key} className="flex items-start gap-2">
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                STEP_TAG_STYLES[step.tagTone] || STEP_TAG_STYLES.amber
+              }`}
+            >
+              {step.tag}
             </span>
-            <span className="leading-snug break-words">{sanitizeDisplayText(actions[0])}</span>
+            <span className="leading-relaxed break-words">
+              {step.parts.map((seg, idx) =>
+                seg.strong ? (
+                  <strong
+                    key={idx}
+                    className={
+                      seg.mono
+                        ? "font-mono font-bold text-slate-950 dark:text-white"
+                        : "font-bold text-slate-950 dark:text-white"
+                    }
+                  >
+                    {seg.text}
+                  </strong>
+                ) : (
+                  <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                )
+              )}
+            </span>
           </div>
-        )}
-        <div className="flex items-start gap-1.5">
-          <span className="px-1 py-0.5 rounded bg-indigo-200/80 dark:bg-indigo-500/30 text-indigo-900 dark:text-indigo-200 font-mono text-[10px] font-bold shrink-0">
-            ③ 结论
-          </span>
-          <span className="leading-snug break-words">
-            物理加权锁定 <strong className="font-mono">{combinedRootText}</strong>，下一步进入「止损方案与签批」核对过去账扣留与未来账重排
-          </span>
-        </div>
+        ))}
       </div>
     </div>
   );
@@ -1772,12 +1816,11 @@ export default function ArbitrationSwimlane({
                   primaryYmsArtifact={null}
                   primaryFdcArtifact={null}
                   conflictEvent={conflictEvent}
+                  cardEvents={cardEvents}
                   isDark={isDark}
                   onJumpToYms={onJumpToYms}
                   onJumpToFdc={onJumpToFdc}
                 />
-
-                <ConflictStoryStrip conflictEvent={conflictEvent} decision={arbitration} />
 
                 {simGrade && <SimBlindGradeCard simGrade={simGrade} />}
 
