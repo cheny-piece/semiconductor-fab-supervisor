@@ -1572,7 +1572,9 @@ export default function YmsWorkbenchView({
                 {(() => {
                   const brief = buildYmsExecutiveBrief({
                     report,
-                    waferMap: currentWaferMap,
+                    waferMap: {
+                      yield_pct: classifyData?.feature_summary?.yield_pct ?? waferDetail?.yield_pct ?? null,
+                    },
                     commonality: doneData?.commonality || [],
                     reviewStatus,
                   });
